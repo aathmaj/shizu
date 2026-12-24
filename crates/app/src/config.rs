@@ -13,6 +13,7 @@ pub enum ThemeMode {
 
 impl ThemeMode {
     /// Cycles through `PureBlack -> Dark -> Light -> PureBlack`.
+    #[allow(dead_code)]
     pub fn cycle(&mut self) {
         *self = match self {
             Self::PureBlack => Self::Dark,
@@ -22,6 +23,7 @@ impl ThemeMode {
     }
 
     /// Short display label for the bottom utility strip.
+    #[allow(dead_code)]
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {

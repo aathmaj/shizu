@@ -211,6 +211,7 @@ pub fn paint_shield(painter: &Painter, center: Pos2, size: f32, color: Color32, 
 }
 
 /// Theme icon for PureBlack (half-circle), Dark (moon), or Light (sun).
+#[allow(dead_code)]
 pub fn paint_theme(painter: &Painter, center: Pos2, size: f32, color: Color32, mode: ThemeMode) {
     let c = snap(center);
     let r = (size * 0.34).round();

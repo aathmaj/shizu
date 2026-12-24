@@ -1,5 +1,7 @@
 //! Reactive `egui` 0.38.1 browser shell using direct `winit` + `egui-wgpu` (no `eframe`).
 
+#[cfg(feature = "cef")]
+mod cef_host;
 mod config;
 mod theme;
 mod ui;
@@ -10,15 +12,21 @@ use std::time::{Duration, Instant};
 
 use adblock_engine::{extract_host, AdblockEngine};
 use core::{BrowserState, DiscardPolicy, TabLifecycle};
-use egui::{Context, ViewportId};
+use egui::{ColorImage, Context, Rect, TextureHandle, TextureOptions, ViewportId};
 use egui_wgpu::winit::Painter;
 use egui_wgpu::{RendererOptions, WgpuConfiguration};
 use egui_winit::winit::application::ApplicationHandler;
 use egui_winit::winit::dpi::LogicalSize;
-use egui_winit::winit::event::{ElementState, KeyEvent, WindowEvent};
-use egui_winit::winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use egui_winit::winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use egui_winit::winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use egui_winit::winit::keyboard::{Key, ModifiersState, NamedKey};
 use egui_winit::winit::window::{Window, WindowAttributes, WindowId};
+
+#[cfg(feature = "cef")]
+use cef_host::{AppEvent, CefHost};
+#[cfg(not(feature = "cef"))]
+#[derive(Clone, Debug)]
+enum AppEvent {}
 
 use config::UiConfig;
 use theme::{apply_theme, load_fonts, Palette};
@@ -32,18 +40,26 @@ struct BrowserApp {
     egui_state: Option<egui_winit::State>,
     window: Option<Arc<Window>>,
     modifiers: ModifiersState,
+    #[allow(dead_code)]
+    proxy: EventLoopProxy<AppEvent>,
 
     state: BrowserState,
-    adblock: AdblockEngine,
+    adblock: Arc<AdblockEngine>,
     config: UiConfig,
     url_draft: String,
     focus_url: bool,
     active_popover: Option<UtilityPopover>,
     next_repaint_at: Option<Instant>,
+
+    viewport_rect: Rect,
+    pointer_pos: (f32, f32),
+    cef_texture: Option<TextureHandle>,
+    #[cfg(feature = "cef")]
+    cef_host: Option<CefHost>,
 }
 
 impl BrowserApp {
-    fn new() -> Self {
+    fn new(proxy: EventLoopProxy<AppEvent>) -> Self {
         let egui_ctx = Context::default();
         load_fonts(&egui_ctx);
 
@@ -58,7 +74,7 @@ impl BrowserApp {
         ));
 
         let state = seed_mock_state();
-        let adblock = AdblockEngine::with_default_rules();
+        let adblock = Arc::new(AdblockEngine::with_default_rules());
         let url_draft = active_tab_url(&state);
 
         Self {
@@ -67,6 +83,7 @@ impl BrowserApp {
             egui_state: None,
             window: None,
             modifiers: ModifiersState::empty(),
+            proxy,
             state,
             adblock,
             config,
@@ -74,7 +91,64 @@ impl BrowserApp {
             focus_url: false,
             active_popover: None,
             next_repaint_at: None,
+            viewport_rect: Rect::NOTHING,
+            pointer_pos: (0.0, 0.0),
+            cef_texture: None,
+            #[cfg(feature = "cef")]
+            cef_host: None,
         }
+    }
+
+    #[cfg(feature = "cef")]
+    fn poll_cef_updates(&mut self) {
+        let Some(cef) = &self.cef_host else {
+            return;
+        };
+        let (frame, title, url, loading) = cef.take_updates();
+
+        if let Some(frame) = frame {
+            let mut rgba = frame.bgra;
+            for px in rgba.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+            let image =
+                ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &rgba);
+            match &mut self.cef_texture {
+                Some(handle) => handle.set(image, TextureOptions::LINEAR),
+                None => {
+                    self.cef_texture = Some(self.egui_ctx.load_texture(
+                        "cef_osr",
+                        image,
+                        TextureOptions::LINEAR,
+                    ));
+                }
+            }
+        }
+
+        if let Some(tab_id) = self.state.active_tab_id() {
+            if let Some(new_title) = title {
+                if let Some(tab) = self.state.tab_mut(tab_id) {
+                    tab.title = new_title;
+                }
+            }
+            if let Some(new_url) = url {
+                if let Some(tab) = self.state.tab_mut(tab_id) {
+                    tab.url = new_url;
+                }
+                self.sync_url_draft();
+            }
+            if let Some(is_loading) = loading {
+                if let Some(tab) = self.state.tab_mut(tab_id) {
+                    tab.protection.is_loading = is_loading;
+                }
+            }
+        }
+    }
+
+    #[cfg(not(feature = "cef"))]
+    fn poll_cef_updates(&mut self) {
+        let _ = ColorImage::default();
+        let _ = TextureOptions::LINEAR;
     }
 
     fn apply_actions(&mut self, actions: Vec<UiAction>) -> bool {
@@ -83,12 +157,25 @@ impl BrowserApp {
         for action in actions {
             changed = true;
             match action {
-                UiAction::Back | UiAction::Forward => {
-                    // Navigation history hooks will wire to CEF in Day 3+.
+                UiAction::Back => {
+                    #[cfg(feature = "cef")]
+                    if let Some(cef) = &self.cef_host {
+                        cef.go_back();
+                    }
+                }
+                UiAction::Forward => {
+                    #[cfg(feature = "cef")]
+                    if let Some(cef) = &self.cef_host {
+                        cef.go_forward();
+                    }
                 }
                 UiAction::Reload => {
                     if let Some(tab_id) = self.state.active_tab_id() {
                         self.state.activate_tab(tab_id);
+                    }
+                    #[cfg(feature = "cef")]
+                    if let Some(cef) = &self.cef_host {
+                        cef.reload();
                     }
                 }
                 UiAction::ToggleSidebar => {
@@ -110,18 +197,24 @@ impl BrowserApp {
                         } else {
                             let ws = self.state.active_workspace_id();
                             let title = display_title_from_url(&normalized);
-                            self.state.open_tab(ws, title, normalized, true);
+                            self.state.open_tab(ws, title, normalized.clone(), true);
                         }
                         self.sync_url_draft();
+                        #[cfg(feature = "cef")]
+                        if let Some(cef) = &self.cef_host {
+                            cef.navigate(&normalized);
+                        }
                     }
                 }
                 UiAction::ActivateEssential(slot_idx) => {
                     self.state.activate_essential(slot_idx);
                     self.sync_url_draft();
+                    self.navigate_cef_to_active();
                 }
                 UiAction::SwitchWorkspace(ws_id) => {
                     self.state.switch_workspace(ws_id);
                     self.sync_url_draft();
+                    self.navigate_cef_to_active();
                 }
                 UiAction::NewTab => {
                     let ws = self.state.active_workspace_id();
@@ -132,10 +225,12 @@ impl BrowserApp {
                 UiAction::ActivateTab(tab_id) => {
                     self.state.activate_tab(tab_id);
                     self.sync_url_draft();
+                    self.navigate_cef_to_active();
                 }
                 UiAction::CloseTab(tab_id) => {
                     self.state.close_tab(tab_id);
                     self.sync_url_draft();
+                    self.navigate_cef_to_active();
                 }
                 UiAction::ToggleSiteBlocking => {
                     let host = self
@@ -178,6 +273,16 @@ impl BrowserApp {
         changed
     }
 
+    fn navigate_cef_to_active(&self) {
+        #[cfg(feature = "cef")]
+        if let Some(cef) = &self.cef_host {
+            let url = active_tab_url(&self.state);
+            if !url.is_empty() {
+                cef.navigate(&url);
+            }
+        }
+    }
+
     fn sync_url_draft(&mut self) {
         self.url_draft = active_tab_url(&self.state);
     }
@@ -207,9 +312,62 @@ impl BrowserApp {
             _ => false,
         }
     }
+
+    #[cfg(feature = "cef")]
+    fn forward_viewport_event(&self, event: &WindowEvent, scale: f32) {
+        let Some(cef) = &self.cef_host else {
+            return;
+        };
+        if self.egui_ctx.egui_wants_keyboard_input() {
+            return;
+        }
+
+        let (px, py) = self.pointer_pos;
+        let logical_pt = egui::pos2(px / scale, py / scale);
+        let in_viewport = self.viewport_rect.contains(logical_pt);
+        let vx = (logical_pt.x - self.viewport_rect.left()).round() as i32;
+        let vy = (logical_pt.y - self.viewport_rect.top()).round() as i32;
+
+        match event {
+            WindowEvent::CursorMoved { .. } if in_viewport => {
+                cef.send_mouse_move(vx, vy);
+            }
+            WindowEvent::MouseInput { state, button, .. } if in_viewport => {
+                let btn = match button {
+                    MouseButton::Left => cef::MouseButtonType::LEFT,
+                    MouseButton::Middle => cef::MouseButtonType::MIDDLE,
+                    MouseButton::Right => cef::MouseButtonType::RIGHT,
+                    _ => return,
+                };
+                cef.send_mouse_click(vx, vy, btn, *state == ElementState::Released);
+            }
+            WindowEvent::MouseWheel { delta, .. } if in_viewport => {
+                let (dx, dy) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => ((*x * 40.0) as i32, (*y * 40.0) as i32),
+                    MouseScrollDelta::PixelDelta(p) => (p.x as i32, p.y as i32),
+                };
+                cef.send_mouse_wheel(vx, vy, dx, dy);
+            }
+            WindowEvent::KeyboardInput { event: key_ev, .. }
+                if key_ev.state == ElementState::Pressed =>
+            {
+                if let Some(txt) = &key_ev.text {
+                    for ch in txt.chars() {
+                        cef.send_char(ch);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[cfg(not(feature = "cef"))]
+    fn forward_viewport_event(&self, _event: &WindowEvent, _scale: f32) {
+        let _ = (MouseButton::Left, MouseScrollDelta::LineDelta(0.0, 0.0));
+    }
 }
 
-impl ApplicationHandler for BrowserApp {
+impl ApplicationHandler<AppEvent> for BrowserApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -240,9 +398,43 @@ impl ApplicationHandler for BrowserApp {
             None,
         );
 
+        #[cfg(feature = "cef")]
+        {
+            let size = window.inner_size();
+            let scale = window.scale_factor() as f32;
+            let initial_url = active_tab_url(&self.state);
+            let url = if initial_url.is_empty() {
+                "https://en.wikipedia.org/wiki/Rust"
+            } else {
+                &initial_url
+            };
+            match CefHost::new(
+                Arc::clone(&self.adblock),
+                self.proxy.clone(),
+                url,
+                size.width.saturating_sub(248),
+                size.height,
+                scale,
+            ) {
+                Ok(host) => self.cef_host = Some(host),
+                Err(err) => eprintln!("CEF initialization error: {err}"),
+            }
+        }
+
         self.egui_state = Some(egui_state);
         window.request_redraw();
         self.window = Some(window);
+    }
+
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppEvent) {
+        match event {
+            #[cfg(feature = "cef")]
+            AppEvent::CefDirty => {
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
+        }
     }
 
     fn window_event(
@@ -258,6 +450,9 @@ impl ApplicationHandler for BrowserApp {
         if let WindowEvent::ModifiersChanged(new_mods) = &event {
             self.modifiers = new_mods.state();
         }
+        if let WindowEvent::CursorMoved { position, .. } = &event {
+            self.pointer_pos = (position.x as f32, position.y as f32);
+        }
 
         if let WindowEvent::KeyboardInput { event: key_ev, .. } = &event {
             if self.handle_shortcut(key_ev) {
@@ -272,8 +467,14 @@ impl ApplicationHandler for BrowserApp {
             needs_redraw |= resp.repaint;
         }
 
+        self.forward_viewport_event(&event, window.scale_factor() as f32);
+
         match event {
             WindowEvent::CloseRequested => {
+                #[cfg(feature = "cef")]
+                if let Some(cef) = self.cef_host.take() {
+                    cef.shutdown();
+                }
                 event_loop.exit();
                 return;
             }
@@ -286,11 +487,14 @@ impl ApplicationHandler for BrowserApp {
                 needs_redraw = true;
             }
             WindowEvent::RedrawRequested => {
+                self.poll_cef_updates();
+
                 let Some(egui_state) = self.egui_state.as_mut() else {
                     return;
                 };
                 let raw_input = egui_state.take_egui_input(&window);
                 let mut actions = Vec::new();
+                let tex_id = self.cef_texture.as_ref().map(TextureHandle::id);
 
                 let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
                     show_sidebar(
@@ -303,8 +507,22 @@ impl ApplicationHandler for BrowserApp {
                         &mut self.active_popover,
                         &mut actions,
                     );
-                    show_viewport(ui, &self.state, &self.config, &mut actions);
+                    self.viewport_rect = show_viewport(
+                        ui,
+                        &self.state,
+                        &self.config,
+                        tex_id,
+                        &mut actions,
+                    );
                 });
+
+                #[cfg(feature = "cef")]
+                if let Some(cef) = &self.cef_host {
+                    let scale = window.scale_factor() as f32;
+                    let w = (self.viewport_rect.width() * scale).round().max(1.0) as u32;
+                    let h = (self.viewport_rect.height() * scale).round().max(1.0) as u32;
+                    cef.resize(w, h, scale);
+                }
 
                 egui_state.handle_platform_output(&window, full_output.platform_output);
 
@@ -409,9 +627,14 @@ fn seed_mock_state() -> BrowserState {
 
     state.open_tab(ws_personal, "Fastmail", "https://mail.example", false);
     state.open_tab(ws_personal, "Hacker News", "https://news.ycombinator.com", false);
-    state.open_tab(ws_personal, "Wikipedia — Rust", "https://en.wikipedia.org/wiki/Rust", false);
     state.open_tab(ws_personal, "Arch Wiki", "https://wiki.archlinux.org", false);
-    state.open_tab(ws_personal, "Rust Docs", "https://doc.rust-lang.org/std/", true);
+    state.open_tab(ws_personal, "Rust Docs", "https://doc.rust-lang.org/std/", false);
+    state.open_tab(
+        ws_personal,
+        "Rust — Wikipedia",
+        "https://en.wikipedia.org/wiki/Rust",
+        true,
+    );
 
     // Work workspace tabs (4 tabs)
     let t_code = state
@@ -437,9 +660,17 @@ fn seed_mock_state() -> BrowserState {
 }
 
 fn main() {
-    let event_loop = EventLoop::new().expect("failed to create winit event loop");
+    #[cfg(feature = "cef")]
+    if let Some(exit_code) = cef_host::try_execute_subprocess() {
+        std::process::exit(exit_code);
+    }
+
+    let event_loop = EventLoop::<AppEvent>::with_user_event()
+        .build()
+        .expect("failed to create winit event loop");
     event_loop.set_control_flow(ControlFlow::Wait);
 
-    let mut app = BrowserApp::new();
+    let proxy = event_loop.create_proxy();
+    let mut app = BrowserApp::new(proxy);
     event_loop.run_app(&mut app).expect("event loop failed");
 }

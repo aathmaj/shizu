@@ -26,7 +26,11 @@ else
 fi
 
 VERSION_HEADER="${CEF_PATH}/include/cef_version.h"
-if [[ -f "${VERSION_HEADER}" ]]; then
+if [[ ! -f "${VERSION_HEADER}" ]]; then
+    VERSION_HEADER="$(find "${CEF_PATH}" -maxdepth 4 -path "*/${PINNED_CEF_VERSION}*/include/cef_version.h" 2>/dev/null | head -n 1 || true)"
+fi
+
+if [[ -n "${VERSION_HEADER}" && -f "${VERSION_HEADER}" ]]; then
     if ! grep -Eq "CEF_VERSION_MAJOR[[:space:]]+158" "${VERSION_HEADER}" || \
        ! grep -Eq "CEF_VERSION_MINOR[[:space:]]+0" "${VERSION_HEADER}" || \
        ! grep -Eq "CEF_VERSION_PATCH[[:space:]]+7" "${VERSION_HEADER}"; then

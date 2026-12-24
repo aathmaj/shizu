@@ -1,19 +1,23 @@
-//! Sharp-cornered main webview placeholder (`0px` corner radius, `0px` outer padding).
+//! Sharp-cornered main webview viewport (`0px` corner radius, `0px` outer padding).
 
 use core::{BrowserState, TabLifecycle};
-use egui::{Button, CentralPanel, CornerRadius, Frame, Margin, RichText, Stroke, Ui, Vec2};
+use egui::{
+    pos2, Button, CentralPanel, Color32, CornerRadius, Frame, Margin, Rect, RichText, Sense,
+    Stroke, TextureId, Ui, Vec2,
+};
 
 use crate::config::UiConfig;
 use crate::theme::{Palette, CHROME_RADIUS, VIEWPORT_RADIUS};
 use crate::ui::UiAction;
 
-/// Renders the sharp-cornered main viewport area.
+/// Renders the sharp-cornered main viewport area and returns its `Rect` in logical points.
 pub fn show_viewport(
     ui: &mut Ui,
     state: &BrowserState,
     config: &UiConfig,
+    cef_texture: Option<TextureId>,
     actions: &mut Vec<UiAction>,
-) {
+) -> Rect {
     let p = Palette::for_mode(config.theme);
 
     let frame = Frame::new()
@@ -22,21 +26,33 @@ pub fn show_viewport(
         .outer_margin(Margin::ZERO)
         .corner_radius(CornerRadius::same(VIEWPORT_RADIUS as u8));
 
-    CentralPanel::default().frame(frame).show(ui, |ui| {
+    let resp = CentralPanel::default().frame(frame).show(ui, |ui| {
+        let avail_rect = ui.available_rect_before_wrap();
+        let active_tab = state.active_tab_id().and_then(|id| state.tab(id));
+
+        if let (Some(tex_id), Some(tab)) = (cef_texture, active_tab) {
+            if !tab.url.is_empty() && !tab.is_discarded() {
+                let (rect, _) = ui.allocate_exact_size(avail_rect.size(), Sense::click_and_drag());
+                ui.painter().image(
+                    tex_id,
+                    rect,
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                return;
+            }
+        }
+
         ui.centered_and_justified(|ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.35);
 
-                let Some(tab_id) = state.active_tab_id() else {
+                let Some(tab) = active_tab else {
                     ui.label(
                         RichText::new("No active tab — press Ctrl+T to open one")
                             .size(15.0)
                             .color(p.text_secondary),
                     );
-                    return;
-                };
-
-                let Some(tab) = state.tab(tab_id) else {
                     return;
                 };
 
@@ -100,10 +116,12 @@ pub fn show_viewport(
                     .min_size(Vec2::new(150.0, 32.0));
 
                     if ui.add(wake_btn).clicked() {
-                        actions.push(UiAction::ActivateTab(tab_id));
+                        actions.push(UiAction::ActivateTab(tab.id));
                     }
                 }
             });
         });
     });
+
+    resp.response.rect
 }
