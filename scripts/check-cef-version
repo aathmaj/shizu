@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PINNED_CEF_VERSION="158.0.7"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+LOCK_FILE="${REPO_ROOT}/Cargo.lock"
+
+if [[ -z "${CEF_PATH:-}" ]]; then
+    echo "error: CEF_PATH is not set. Point CEF_PATH to a prebuilt CEF ${PINNED_CEF_VERSION} directory." >&2
+    exit 1
+fi
+
+if [[ ! -d "${CEF_PATH}" ]]; then
+    echo "error: CEF_PATH does not exist or is not a directory: ${CEF_PATH}" >&2
+    exit 1
+fi
+
+if [[ -f "${LOCK_FILE}" ]]; then
+    if ! grep -Eq "158\.1\.1\+${PINNED_CEF_VERSION}" "${LOCK_FILE}"; then
+        echo "error: Cargo.lock does not contain pinned CEF version +${PINNED_CEF_VERSION}." >&2
+        exit 1
+    fi
+else
+    echo "warning: Cargo.lock not found at ${LOCK_FILE}; checking against pinned ${PINNED_CEF_VERSION}." >&2
+fi
+
+VERSION_HEADER="${CEF_PATH}/include/cef_version.h"
+if [[ -f "${VERSION_HEADER}" ]]; then
+    if ! grep -Eq "CEF_VERSION_MAJOR[[:space:]]+158" "${VERSION_HEADER}" || \
+       ! grep -Eq "CEF_VERSION_MINOR[[:space:]]+0" "${VERSION_HEADER}" || \
+       ! grep -Eq "CEF_VERSION_PATCH[[:space:]]+7" "${VERSION_HEADER}"; then
+        echo "error: ${VERSION_HEADER} does not match pinned CEF ${PINNED_CEF_VERSION}." >&2
+        exit 1
+    fi
+elif [[ "$(basename "${CEF_PATH}")" != *"${PINNED_CEF_VERSION}"* ]]; then
+    echo "error: CEF_PATH (${CEF_PATH}) has no include/cef_version.h and path does not contain ${PINNED_CEF_VERSION}." >&2
+    exit 1
+fi
+
+echo "OK: CEF_PATH (${CEF_PATH}) matches pinned CEF ${PINNED_CEF_VERSION}."

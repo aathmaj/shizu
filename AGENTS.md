@@ -1,0 +1,63 @@
+# AGENTS.md — Resource-Conscious Rust Browser
+
+This file defines the non-negotiable architecture, performance rules, and pinned stack versions for all agents working in this repository. Keep `CLAUDE.md` symlinked to this file (`ln -s AGENTS.md CLAUDE.md`).
+
+## 1. Mission & Product Scope
+We are building a cross-platform (Linux + Windows 10/11) resource-conscious desktop browser in pure Rust (`GPL-3.0-or-later`):
+- **Look:** Zen-inspired slim vertical-tab left sidebar (nav row, compact URL pill, 3-across Essentials grid, workspace header, `+ New Tab`, vertical tab rows with dimmed `Discarded` state, bottom utility strip) with flat light/dark palettes (including a crisp `#000000` pure-black dark option and sharp inner webview corners).
+- **Performance:** Blink/V8 speed from prebuilt CEF, reactive `egui` (zero idle CPU/GPU), native in-process `adblock-rust`, and proactive LRU tab discarding so 30–50 tabs stay flat on RAM.
+
+### Explicitly Dropped in v1 (Do Not Build)
+- Local Chromium compilation (always link prebuilt CEF via `CEF_PATH`).
+- Rounded inner webview corners or outer padded frame around web pages.
+- `backdrop-filter: blur()`, glass/translucency, idle animations, or hover width-slide animations on the sidebar.
+- Glance previews, Mods store, gradient builder.
+- Split View grouped tab rows (deferred to v2).
+
+## 2. Pinned Stack (Exact Versions)
+- **Browser engine:** `tauri-apps/cef-rs` `v158.1.1+158.0.7` (`cef` + `cef-dll-sys` pinned to exact `+158.0.7`), `Alloy` style (no Chrome toolbar UI).
+- **UI shell:** `egui` `v0.38.1` (reactive mode only).
+- **Ad & tracker blocking:** `adblock` `v0.13.9` (`brave/adblock-rust`, MPL-2.0).
+- **UI reference:** `../zen-ref` (`zen-browser/desktop`, read-only sibling clone). Use strictly as a visual/layout token reference — never copy XUL/CSS/JS directly.
+- **Media fallback (stock CEF):** System `mpv --hwdec=auto --demuxer-max-bytes=10M <url>`.
+- **License:** `GPL-3.0-or-later` (replace all Zen, Brave, and Chromium trademarks).
+
+## 3. Repository Layout & Strict Boundaries
+```text
+crates/
+├── core/        # ZERO CEF or egui deps. Tab metadata, workspaces, Essentials, LRU discarder, persistence.
+├── adblock/     # adblock-rust wrapper, FlatBuffers disk cache, async list updater, allowlist.
+└── app/         # Reactive egui UI, cef-rs host, subprocess entry, mpv handoff.
+    └── src/platform/  # linux.rs (DMA-BUF) & windows.rs (D3D11 shared handle)
+scripts/         # CEF_PATH version guard & export/bundle helpers
+artifacts/       # Build logs, benchmarks, zen-ui-spec.md (gitignored)
+```
+- `crates/core` MUST compile and pass `cargo test -p core` in under a second with zero CEF/egui dependencies.
+- All platform-specific GPU import code stays under `crates/app/src/platform/`.
+- Never commit anything from `../zen-ref` or `artifacts/`.
+
+## 4. Non-Negotiable Technical Gotchas
+1. **CEF Subprocess Hook First:** When CEF is enabled, call CEF's subprocess execution hook at the very top of `main()` before initializing `egui`, logging, or opening databases.
+2. **Alloy Style + Process Caps:** Always use `Alloy` style (no Chrome UI) and pass `--process-per-site` and `--renderer-process-limit` (starting at `4`–`6`).
+3. **Zero-Copy OSR (`OnAcceleratedPaint`):**
+   - **Linux:** Use `DMA-BUF` on Wayland/X11. **Do NOT pass `--ozone-platform=headless`** (lacks GBM/DMA-BUF import; falls back to CPU pixmaps).
+   - **Windows:** Use `D3D11` shared handles with `ID3D11Device1::OpenSharedResource1` (NOT `OpenSharedResource`).
+4. **Hardware Video Decode (Linux):** Pass `--enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL`. Verify `GpuVideoDecoder` in `chrome://media-internals` and `DEC` utilization in `amdgpu_top`/`nvtop`.
+5. **Stock CEF Codec Gap:** Official prebuilt CEF skips H.264/AAC/HEVC. Trigger `mpv --hwdec=auto --demuxer-max-bytes=10M <url>` on user click or unsupported video error. Later swaps use `CEF_PATH` only — no Rust code changes.
+6. **`egui` `0.38.x` Rules:**
+   - **Never** run a continuous `request_repaint()` loop. Repaint only on user input, dirty browser frames, or state changes.
+   - `default_fonts` is no longer a default feature — opt in explicitly when needed.
+   - `Id::new` is deprecated — use `Id::unique`.
+   - `Panel` constructors take `impl AsIdSalt`.
+   - Keep sidebar instant-snap (no animated hover width slides).
+7. **`adblock-rust` Rules:**
+   - Persist serialized FlatBuffers caches on disk for fast cold starts and ~75% lower RAM.
+   - Keep `single-thread` OFF if shared across threads (or isolate matching onto one dedicated thread with `single-thread` ON).
+   - Keep locks short inside `OnBeforeResourceLoad`; update filter lists asynchronously off the startup path.
+8. **Git & Privacy:** Do not put personal emails or names in commits. Use noreply git email (`ICantPlayChess@users.noreply.github.com`).
+9. **CEF Version Guard:** `cef-dll-sys` does not verify `CEF_PATH` matches `Cargo.lock`. Run `scripts/check-cef-version` before CEF builds.
+
+## 5. Verification Before Finishing Any Task
+- For `crates/core` changes: run `cargo test -p core` and ensure it stays fast and dependency-free.
+- For `crates/app` UI-only changes: build/check without the `cef` feature enabled so no Chromium download is triggered.
+- Always double-check that no continuous repaint loop, blur, translucency, or idle animation was introduced.

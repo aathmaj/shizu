@@ -1,0 +1,15 @@
+[package]
+name = "app"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[features]
+default = []
+cef = ["dep:cef", "dep:cef-dll-sys"]
+
+[dependencies]
+core = { path = "../core" }
+egui = { workspace = true }
+cef = { workspace = true, optional = true }
+cef-dll-sys = { workspace = true, optional = true }
