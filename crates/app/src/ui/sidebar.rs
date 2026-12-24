@@ -2,7 +2,7 @@
 
 use adblock_engine::{extract_host, AdblockEngine};
 use core::{BrowserState, TabLifecycle, WorkspaceId};
-use egui::text::{CCursor, CCursorRange};
+use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat, TextWrapping};
 use egui::{
     Align, Align2, Area, Button, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Margin,
     Order, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2,
@@ -14,7 +14,8 @@ use crate::theme::{
     SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_EXPANDED_WIDTH, SIDEBAR_PADDING, SPACING_LG, SPACING_MD,
     SPACING_SM, TAB_ROW_HEIGHT, URL_PILL_HEIGHT, UTILITY_ROW_HEIGHT,
 };
-use crate::ui::{icons, UiAction, UtilityPopover};
+use crate::ui::icons::{self, IconKind};
+use crate::ui::{UiAction, UtilityPopover};
 
 /// Renders the left vertical sidebar and collects any user-triggered `UiAction`.
 pub fn show_sidebar(
@@ -110,13 +111,13 @@ fn show_expanded_sidebar(
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = SPACING_SM;
-            if nav_icon_button(ui, p, "back", "Back", icons::paint_arrow_left).clicked() {
+            if nav_icon_button(ui, p, "back", "Back", IconKind::ArrowLeft).clicked() {
                 actions.push(UiAction::Back);
             }
-            if nav_icon_button(ui, p, "fwd", "Forward", icons::paint_arrow_right).clicked() {
+            if nav_icon_button(ui, p, "fwd", "Forward", IconKind::ArrowRight).clicked() {
                 actions.push(UiAction::Forward);
             }
-            if nav_icon_button(ui, p, "reload", "Reload", icons::paint_reload).clicked() {
+            if nav_icon_button(ui, p, "reload", "Reload", IconKind::Reload).clicked() {
                 actions.push(UiAction::Reload);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -125,7 +126,7 @@ fn show_expanded_sidebar(
                     p,
                     "collapse",
                     "Collapse sidebar",
-                    icons::paint_sidebar_toggle,
+                    IconKind::SidebarLeft,
                 )
                 .clicked()
                 {
@@ -194,14 +195,14 @@ fn show_collapsed_sidebar(
             p,
             "expand",
             "Expand sidebar",
-            icons::paint_sidebar_toggle,
+            IconKind::SidebarLeft,
         )
         .clicked()
         {
             actions.push(UiAction::ToggleSidebar);
         }
         ui.add_space(SPACING_SM);
-        if nav_icon_button(ui, p, "new_tab_c", "New Tab (Ctrl+T)", icons::paint_plus).clicked() {
+        if nav_icon_button(ui, p, "new_tab_c", "New Tab (Ctrl+T)", IconKind::Plus).clicked() {
             actions.push(UiAction::NewTab);
         }
         ui.add_space(SPACING_MD);
@@ -262,9 +263,14 @@ fn show_collapsed_sidebar(
 
         ui.add_space(SPACING_MD);
         let settings_open = *active_popover == Some(UtilityPopover::Settings);
-        if nav_icon_button(ui, p, "settings_c", "Settings", |painter, c, sz, col| {
-            icons::paint_settings(painter, c, sz, if settings_open { p.accent } else { col });
-        })
+        if nav_icon_button_colored(
+            ui,
+            p,
+            "settings_c",
+            "Settings",
+            IconKind::Sliders,
+            settings_open,
+        )
         .clicked()
         {
             *active_popover = if settings_open {
@@ -325,13 +331,14 @@ fn show_url_pill(
         egui::StrokeKind::Inside,
     );
 
-    // Leading security/globe icon (14px, 8px left padding)
+    // Leading security/search icon (16px, 8px left padding)
     let icon_center = egui::pos2(pill_rect.left() + 15.0, pill_rect.center().y);
-    if url_draft.starts_with("https://") {
-        icons::paint_lock(ui.painter(), icon_center, 14.0, p.text_secondary);
+    let leading_kind = if url_draft.starts_with("https://") {
+        IconKind::Lock
     } else {
-        icons::paint_globe(ui.painter(), icon_center, 14.0, p.text_secondary);
-    }
+        IconKind::Search
+    };
+    icons::paint(ui, icon_center, leading_kind, p.text_secondary);
 
     // Right-side content blocking shield icon inside URL pill
     let active_host = state
@@ -352,7 +359,7 @@ fn show_url_pill(
         ui.painter().rect_filled(
             shield_rect,
             CornerRadius::same(CHROME_RADIUS as u8),
-            lerp_color(p.surface_elevated, p.surface_hover, shield_hover_t),
+            lerp_color(Color32::TRANSPARENT, p.surface_hover, shield_hover_t),
         );
     }
     let shield_col = if site_blocking {
@@ -360,13 +367,12 @@ fn show_url_pill(
     } else {
         p.text_discarded
     };
-    icons::paint_shield(
-        ui.painter(),
-        shield_rect.center(),
-        14.0,
-        shield_col,
-        site_blocking,
-    );
+    let shield_kind = if site_blocking {
+        IconKind::Shield
+    } else {
+        IconKind::ShieldOff
+    };
+    icons::paint(ui, shield_rect.center(), shield_kind, shield_col);
     let shield_tip = if site_blocking {
         "Content blocking: On"
     } else {
@@ -378,7 +384,7 @@ fn show_url_pill(
 
     let text_rect = Rect::from_min_max(
         egui::pos2(pill_rect.left() + 28.0, pill_rect.top() + 6.0),
-        egui::pos2(pill_rect.right() - 28.0, pill_rect.bottom() - 6.0),
+        egui::pos2(pill_rect.right() - 32.0, pill_rect.bottom() - 6.0),
     );
 
     if has_focus {
@@ -416,9 +422,16 @@ fn show_url_pill(
             (format_display_url(url_draft), p.text_secondary)
         };
 
-        let galley = ui
-            .painter()
-            .layout_no_wrap(display, FontId::proportional(13.0), text_color);
+        let mut job = LayoutJob::single_section(
+            display,
+            TextFormat {
+                font_id: FontId::proportional(13.0),
+                color: text_color,
+                ..Default::default()
+            },
+        );
+        job.wrap = TextWrapping::truncate_at_width(text_rect.width());
+        let galley = ui.painter().layout_job(job);
         let text_pos = egui::pos2(
             text_rect.left(),
             text_rect.center().y - galley.size().y * 0.5,
@@ -614,10 +627,10 @@ fn new_tab_button(ui: &mut Ui, p: &Palette) -> egui::Response {
         egui::StrokeKind::Inside,
     );
 
-    icons::paint_plus(
-        ui.painter(),
+    icons::paint(
+        ui,
         egui::pos2(rect.left() + 15.0, rect.center().y),
-        14.0,
+        IconKind::Plus,
         text_col,
     );
     ui.painter().text(
@@ -702,13 +715,13 @@ fn show_tab_row(
 
     let icon_center = egui::pos2(rect.left() + 16.0, rect.center().y);
     if is_discarded {
-        icons::paint_moon(ui.painter(), icon_center, 14.0, p.text_discarded);
+        icons::paint(ui, icon_center, IconKind::Moon, p.text_discarded);
     } else if tab.protection.playing_audio && !tab.protection.is_muted {
-        icons::paint_speaker(ui.painter(), icon_center, 14.0, p.accent);
+        icons::paint(ui, icon_center, IconKind::Volume2, p.accent);
     } else if tab.protection.is_loading {
-        icons::paint_spinner(ui.painter(), icon_center, 14.0, p.accent);
+        icons::paint(ui, icon_center, IconKind::Loader, p.accent);
     } else {
-        icons::paint_globe(ui.painter(), icon_center, 14.0, p.text_secondary);
+        icons::paint(ui, icon_center, IconKind::Globe, p.text_secondary);
     }
 
     // Truncated single-line tab title with right padding so close button never hugs border.
@@ -740,8 +753,8 @@ fn show_tab_row(
         } else {
             p.text_secondary
         };
-        let x_color = lerp_color(bg, base_x, close_fade);
-        icons::paint_close(ui.painter(), close_rect.center(), 13.0, x_color);
+        let x_color = lerp_color(Color32::TRANSPARENT, base_x, close_fade);
+        icons::paint(ui, close_rect.center(), IconKind::Close, x_color);
     }
 
     if close_resp.clicked() {
@@ -761,9 +774,8 @@ fn show_utility_strip(
 
     let avail = ui.available_width();
     let btn_size = 28.0;
-    let gap = 16.0;
-    let total_w = btn_size * 3.0 + gap * 2.0;
-    let left_pad = ((avail - total_w) * 0.5).max(0.0);
+    let gap = ((avail - btn_size * 3.0) / 4.0).max(8.0);
+    let left_pad = ((avail - (btn_size * 3.0 + gap * 2.0)) * 0.5).max(0.0);
 
     ui.allocate_ui_with_layout(
         Vec2::new(avail, btn_size),
@@ -773,13 +785,13 @@ fn show_utility_strip(
             ui.spacing_mut().item_spacing.x = gap;
 
             let dl_open = *active_popover == Some(UtilityPopover::Downloads);
-            if utility_icon_button(
+            if nav_icon_button_colored(
                 ui,
                 p,
                 "util_downloads",
                 "Downloads",
+                IconKind::Download,
                 dl_open,
-                |painter, c, col| icons::paint_downloads(painter, c, 15.0, col),
             )
             .clicked()
             {
@@ -791,13 +803,13 @@ fn show_utility_strip(
             }
 
             let hist_open = *active_popover == Some(UtilityPopover::History);
-            if utility_icon_button(
+            if nav_icon_button_colored(
                 ui,
                 p,
                 "util_history",
                 "History",
+                IconKind::Clock,
                 hist_open,
-                |painter, c, col| icons::paint_history(painter, c, 15.0, col),
             )
             .clicked()
             {
@@ -809,13 +821,13 @@ fn show_utility_strip(
             }
 
             let set_open = *active_popover == Some(UtilityPopover::Settings);
-            if utility_icon_button(
+            if nav_icon_button_colored(
                 ui,
                 p,
                 "util_settings",
                 "Settings",
+                IconKind::Sliders,
                 set_open,
-                |painter, c, col| icons::paint_settings(painter, c, 15.0, col),
             )
             .clicked()
             {
@@ -858,7 +870,7 @@ fn show_utility_popover(
         .pivot(egui::Align2::LEFT_BOTTOM)
         .show(ctx, |ui| {
             Frame::new()
-                .fill(p.surface_elevated)
+                .fill(p.popover_bg)
                 .stroke(Stroke::new(1.0, p.border_contrast))
                 .corner_radius(CornerRadius::same(CHROME_RADIUS as u8))
                 .inner_margin(Margin::same(10))
@@ -1024,7 +1036,18 @@ fn nav_icon_button(
     p: &Palette,
     id_tag: &str,
     tooltip: &str,
-    paint_icon: impl FnOnce(&egui::Painter, egui::Pos2, f32, Color32),
+    kind: IconKind,
+) -> egui::Response {
+    nav_icon_button_colored(ui, p, id_tag, tooltip, kind, false)
+}
+
+fn nav_icon_button_colored(
+    ui: &mut Ui,
+    p: &Palette,
+    id_tag: &str,
+    tooltip: &str,
+    kind: IconKind,
+    highlighted: bool,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
     let hover_t = ui.ctx().animate_bool_with_time(
@@ -1032,15 +1055,20 @@ fn nav_icon_button(
         resp.hovered(),
         0.10,
     );
-    let bg = lerp_color(p.sidebar_bg, p.surface_hover, hover_t);
-    let icon_col = lerp_color(p.text_secondary, p.text_primary, hover_t);
+    let bg = lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t);
+    let base_col = if highlighted {
+        p.accent
+    } else {
+        p.text_secondary
+    };
+    let icon_col = lerp_color(base_col, p.text_primary, if highlighted { 0.0 } else { hover_t });
 
     ui.painter().rect_filled(
         rect,
         CornerRadius::same(CHROME_RADIUS as u8),
         bg,
     );
-    paint_icon(ui.painter(), rect.center(), 15.0, icon_col);
+    icons::paint(ui, rect.center(), kind, icon_col);
     resp.on_hover_text(tooltip)
 }
 
@@ -1086,30 +1114,4 @@ fn compact_tile_button(
     resp
 }
 
-fn utility_icon_button(
-    ui: &mut Ui,
-    p: &Palette,
-    id_tag: &str,
-    tooltip: &str,
-    highlighted: bool,
-    paint_icon: impl FnOnce(&egui::Painter, egui::Pos2, Color32),
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-    let hover_t = ui.ctx().animate_bool_with_time(
-        Id::unique(("util_hover", id_tag)),
-        resp.hovered(),
-        0.10,
-    );
-    let bg = lerp_color(p.sidebar_bg, p.surface_hover, hover_t);
-    let fg_base = if highlighted {
-        p.accent
-    } else {
-        p.text_secondary
-    };
-    let fg = lerp_color(fg_base, p.text_primary, if highlighted { 0.0 } else { hover_t });
-
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(CHROME_RADIUS as u8), bg);
-    paint_icon(ui.painter(), rect.center(), fg);
-    resp.on_hover_text(tooltip)
-}
+// (utility_icon_button unified into nav_icon_button_colored)

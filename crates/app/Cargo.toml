@@ -12,7 +12,6 @@ cef = ["dep:cef", "dep:cef-dll-sys"]
 core = { path = "../core" }
 adblock-engine = { path = "../adblock" }
 egui = { workspace = true }
-egui-phosphor = { workspace = true }
 egui-wgpu = { workspace = true }
 egui-winit = { workspace = true }
 pollster = { workspace = true }

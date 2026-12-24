@@ -69,7 +69,7 @@ impl BrowserApp {
         let painter = pollster::block_on(Painter::new(
             egui_ctx.clone(),
             WgpuConfiguration::default(),
-            false,
+            true,
             RendererOptions::default(),
         ));
 
@@ -375,6 +375,7 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
 
         let attrs = WindowAttributes::default()
             .with_title("Browser")
+            .with_transparent(true)
             .with_inner_size(LogicalSize::new(1280.0, 800.0));
 
         let window = Arc::new(
@@ -530,13 +531,7 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                     .egui_ctx
                     .tessellate(full_output.shapes, full_output.pixels_per_point);
                 let mut textures_delta = full_output.textures_delta;
-                let bg = Palette::for_mode(self.config.theme).sidebar_bg;
-                let clear = [
-                    bg.r() as f32 / 255.0,
-                    bg.g() as f32 / 255.0,
-                    bg.b() as f32 / 255.0,
-                    1.0,
-                ];
+                let clear = Palette::for_mode(self.config.theme).clear_rgba;
 
                 self.painter.paint_and_update_textures(
                     ViewportId::ROOT,

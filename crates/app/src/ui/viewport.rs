@@ -20,15 +20,22 @@ pub fn show_viewport(
 ) -> Rect {
     let p = Palette::for_mode(config.theme);
 
+    let active_tab = state.active_tab_id().and_then(|id| state.tab(id));
+    let has_opaque_page = cef_texture.is_some()
+        && active_tab.is_some_and(|t| !t.url.is_empty() && !t.is_discarded());
+
     let frame = Frame::new()
-        .fill(p.viewport_bg)
+        .fill(if has_opaque_page {
+            Color32::BLACK
+        } else {
+            p.viewport_bg
+        })
         .inner_margin(Margin::ZERO)
         .outer_margin(Margin::ZERO)
         .corner_radius(CornerRadius::same(VIEWPORT_RADIUS as u8));
 
     let resp = CentralPanel::default().frame(frame).show(ui, |ui| {
         let avail_rect = ui.available_rect_before_wrap();
-        let active_tab = state.active_tab_id().and_then(|id| state.tab(id));
 
         if let (Some(tex_id), Some(tab)) = (cef_texture, active_tab) {
             if !tab.url.is_empty() && !tab.is_discarded() {

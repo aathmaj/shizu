@@ -4,13 +4,13 @@ This file defines the non-negotiable architecture, performance rules, and pinned
 
 ## 1. Mission & Product Scope
 We are building a cross-platform (Linux + Windows 10/11) resource-conscious desktop browser in pure Rust (`GPL-3.0-or-later`):
-- **Look:** Zen-inspired slim vertical-tab left sidebar (nav row, compact URL pill, 3-across Essentials grid, workspace header, `+ New Tab`, vertical tab rows with dimmed `Discarded` state, bottom utility strip) with flat light/dark palettes (including a crisp `#000000` pure-black dark option and sharp inner webview corners).
+- **Look:** Zen-inspired slim vertical-tab left sidebar (nav row, compact URL pill, 3-across Essentials grid, workspace header, `+ New Tab`, vertical tab rows with dimmed `Discarded` state, bottom utility strip) using translucent dark/pure-black chrome (`~75%` alpha for Hyprland/compositor blur), `Departure Mono Nerd Font` typography, `Pixelarticons` (`24×24` crisp grid) chrome icons, and `0px` sharp inner webview corners.
 - **Performance:** Blink/V8 speed from prebuilt CEF, reactive `egui` (zero idle CPU/GPU), native in-process `adblock-rust`, and proactive LRU tab discarding so 30–50 tabs stay flat on RAM.
 
 ### Explicitly Dropped in v1 (Do Not Build)
 - Local Chromium compilation (always link prebuilt CEF via `CEF_PATH`).
 - Rounded inner webview corners or outer padded frame around web pages.
-- `backdrop-filter: blur()`, glass/translucency, or continuous idle animations.
+- `backdrop-filter: blur()` inside CSS or continuous idle animations (compositor window blur behind translucent browser chrome is enabled; inner webview stays opaque).
 - Glance previews, Mods store, gradient builder.
 - Split View grouped tab rows (deferred to v2).
 
@@ -57,7 +57,7 @@ artifacts/       # Build logs, benchmarks, zen-ui-spec.md (gitignored)
 - **Windowing & Rendering:** Use direct `winit` + `egui-wgpu` (do **not** use `eframe`, so zero-copy OSR `DMA-BUF`/`D3D11` integration stays clean).
 - **Reactive Only:** Never run a continuous `request_repaint()` loop; repaint only on input, dirty frames, state changes, or short finite UI transitions (80–160ms, tuned for Intel Iris Xe) that stop repainting immediately once settled.
 - **`0.38.x` Breaking Changes:** Keep `default_fonts` OFF (load fonts explicitly), use `Id::unique` instead of deprecated `Id::new`, and pass `impl AsIdSalt` to `Panel` constructors.
-- **Visual Rules:** Flat palettes (including `#000000` pure-black dark mode), `4px` corner rounding on chrome, `0px` sharp inner webview corners, `1px` hairline borders, and zero blur/translucency. Short finite transitions (80–160ms) are allowed when they settle to idle.
+- **Visual Rules:** Translucent dark/pure-black chrome (`~75%` alpha) for compositor window blur, opaque inner webview viewport (`0px` sharp corners), `4px` corner rounding on chrome, `1px` hairline borders, `Departure Mono Nerd Font` for UI typography, and `Pixelarticons` (`24×24` grid) for all browser chrome icons. Short finite transitions (80–160ms) are allowed when they settle to idle.
 
 ## 5. Verification Before Finishing Any Task
 - For `crates/core` changes: run `cargo test -p core` and ensure it stays fast and dependency-free.

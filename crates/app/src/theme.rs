@@ -1,5 +1,6 @@
-//! Centralized spacing, radius, color palettes, and explicit font loading.
+//! Centralized spacing, radius, translucent palettes, and Departure Mono font loading.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke, Visuals};
@@ -10,7 +11,6 @@ use crate::config::ThemeMode;
 pub const BASE_GRID: f32 = 4.0;
 pub const SPACING_SM: f32 = 4.0;
 pub const SPACING_MD: f32 = 8.0;
-#[allow(dead_code)]
 pub const SPACING_LG: f32 = 12.0;
 /// 4px corner rounding on sidebar chrome controls.
 pub const CHROME_RADIUS: f32 = 4.0;
@@ -27,12 +27,15 @@ pub const ESSENTIAL_HEIGHT: f32 = 36.0;
 pub const TAB_ROW_HEIGHT: f32 = 30.0;
 pub const UTILITY_ROW_HEIGHT: f32 = 36.0;
 
-/// 100% opaque flat color palette for a given `ThemeMode`.
+/// Color palette for a given `ThemeMode` (translucent ~75% alpha dark chrome for compositor blur).
 #[derive(Copy, Clone, Debug)]
 pub struct Palette {
     pub is_dark: bool,
+    /// Premultiplied RGBA clear color for the `wgpu` swapchain backbuffer.
+    pub clear_rgba: [f32; 4],
     pub sidebar_bg: Color32,
     pub viewport_bg: Color32,
+    pub popover_bg: Color32,
     pub surface_elevated: Color32,
     pub surface_hover: Color32,
     pub surface_active: Color32,
@@ -46,44 +49,55 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// Returns the opaque flat palette for `mode`.
+    /// Returns the palette for `mode`.
     #[must_use]
-    pub const fn for_mode(mode: ThemeMode) -> Self {
+    pub fn for_mode(mode: ThemeMode) -> Self {
         match mode {
             ThemeMode::PureBlack => Self {
                 is_dark: true,
-                sidebar_bg: Color32::from_rgb(0x00, 0x00, 0x00),
-                viewport_bg: Color32::from_rgb(0x08, 0x08, 0x08),
-                surface_elevated: Color32::from_rgb(0x0D, 0x0D, 0x0D),
-                surface_hover: Color32::from_rgb(0x1A, 0x1A, 0x1A),
-                surface_active: Color32::from_rgb(0x24, 0x24, 0x24),
-                border: Color32::from_rgb(0x1F, 0x1F, 0x1F),
-                border_contrast: Color32::from_rgb(0x33, 0x33, 0x33),
+                clear_rgba: [0.0, 0.0, 0.0, 0.72],
+                sidebar_bg: Color32::TRANSPARENT,
+                viewport_bg: Color32::TRANSPARENT,
+                popover_bg: Color32::from_rgba_unmultiplied(0x0A, 0x0A, 0x0A, 225),
+                surface_elevated: Color32::from_rgba_unmultiplied(0x12, 0x12, 0x12, 190),
+                surface_hover: Color32::from_rgba_unmultiplied(0x22, 0x22, 0x22, 195),
+                surface_active: Color32::from_rgba_unmultiplied(0x2E, 0x2E, 0x2E, 210),
+                border: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 24),
+                border_contrast: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 48),
                 text_primary: Color32::from_rgb(0xF2, 0xF2, 0xF2),
-                text_secondary: Color32::from_rgb(0x9E, 0x9E, 0x9E),
-                text_discarded: Color32::from_rgb(0x66, 0x66, 0x66),
+                text_secondary: Color32::from_rgb(0xA6, 0xA6, 0xA6),
+                text_discarded: Color32::from_rgb(0x6E, 0x6E, 0x6E),
                 accent: Color32::from_rgb(0x5E, 0x9B, 0xFF),
                 danger: Color32::from_rgb(0xFF, 0x5C, 0x5C),
             },
             ThemeMode::Dark => Self {
                 is_dark: true,
-                sidebar_bg: Color32::from_rgb(0x16, 0x16, 0x18),
-                viewport_bg: Color32::from_rgb(0x1B, 0x1B, 0x1F),
-                surface_elevated: Color32::from_rgb(0x1E, 0x1E, 0x21),
-                surface_hover: Color32::from_rgb(0x26, 0x26, 0x2A),
-                surface_active: Color32::from_rgb(0x30, 0x30, 0x36),
-                border: Color32::from_rgb(0x2A, 0x2A, 0x2E),
-                border_contrast: Color32::from_rgb(0x40, 0x40, 0x47),
+                clear_rgba: [
+                    (14.0 / 255.0) * 0.76,
+                    (14.0 / 255.0) * 0.76,
+                    (16.0 / 255.0) * 0.76,
+                    0.76,
+                ],
+                sidebar_bg: Color32::TRANSPARENT,
+                viewport_bg: Color32::TRANSPARENT,
+                popover_bg: Color32::from_rgba_unmultiplied(0x18, 0x18, 0x1C, 228),
+                surface_elevated: Color32::from_rgba_unmultiplied(0x22, 0x22, 0x27, 190),
+                surface_hover: Color32::from_rgba_unmultiplied(0x2E, 0x2E, 0x35, 195),
+                surface_active: Color32::from_rgba_unmultiplied(0x3A, 0x3A, 0x42, 210),
+                border: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 28),
+                border_contrast: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 56),
                 text_primary: Color32::from_rgb(0xF0, 0xF0, 0xF2),
-                text_secondary: Color32::from_rgb(0x9B, 0x9B, 0xA3),
-                text_discarded: Color32::from_rgb(0x68, 0x68, 0x70),
+                text_secondary: Color32::from_rgb(0xA2, 0xA2, 0xAC),
+                text_discarded: Color32::from_rgb(0x6C, 0x6C, 0x76),
                 accent: Color32::from_rgb(0x5E, 0x9B, 0xFF),
                 danger: Color32::from_rgb(0xFF, 0x5C, 0x5C),
             },
             ThemeMode::Light => Self {
                 is_dark: false,
+                clear_rgba: [245.0 / 255.0, 245.0 / 255.0, 247.0 / 255.0, 1.0],
                 sidebar_bg: Color32::from_rgb(0xF5, 0xF5, 0xF7),
                 viewport_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+                popover_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
                 surface_elevated: Color32::from_rgb(0xFF, 0xFF, 0xFF),
                 surface_hover: Color32::from_rgb(0xEA, 0xEA, 0xEF),
                 surface_active: Color32::from_rgb(0xE0, 0xE0, 0xE6),
@@ -99,7 +113,7 @@ impl Palette {
     }
 }
 
-/// Applies flat, zero-animation `egui` visuals for `mode`.
+/// Applies `egui` visuals for `mode` with 100ms finite transitions.
 pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     let p = Palette::for_mode(mode);
     let mut visuals = if p.is_dark {
@@ -111,7 +125,7 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     let radius = CornerRadius::same(CHROME_RADIUS as u8);
     visuals.window_corner_radius = radius;
     visuals.menu_corner_radius = radius;
-    visuals.window_fill = p.sidebar_bg;
+    visuals.window_fill = p.popover_bg;
     visuals.panel_fill = p.sidebar_bg;
     visuals.extreme_bg_color = p.surface_elevated;
     visuals.faint_bg_color = p.surface_hover;
@@ -157,7 +171,7 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     });
 }
 
-/// Linearly interpolates between two opaque `Color32` values (`t` clamped to `0.0..=1.0`).
+/// Linearly interpolates between two `Color32` values (`t` clamped to `0.0..=1.0`).
 #[must_use]
 pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
@@ -170,16 +184,14 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 
-/// Loads explicit UI/mono fonts with `default_fonts` disabled.
-///
-/// Designed so bundled Inter/Geist + JetBrains Mono bytes can be passed directly
-/// via `load_font_bytes`, with a safe system font fallback on Linux/Windows.
+/// Loads `Departure Mono Nerd Font` / `Departure Mono` as the primary UI & mono font,
+/// with clean system sans/mono fallbacks if not installed on the host.
 pub fn load_fonts(ctx: &egui::Context) {
-    let sans_bytes = read_first_existing(&[
-        // Drop-in bundled font hook (future assets/fonts/)
+    let departure_bytes = find_departure_mono_bytes();
+
+    let fallback_sans = read_first_existing(&[
+        "crates/app/assets/fonts/Inter-Regular.ttf",
         "assets/fonts/Inter-Regular.ttf",
-        "assets/fonts/Geist-Regular.ttf",
-        // Clean system sans-serif fonts (Inter, Cantarell, Noto Sans, Liberation Sans)
         "/usr/share/fonts/inter/InterVariable.ttf",
         "/usr/share/fonts/cantarell/Cantarell-VF.otf",
         "/usr/share/fonts/noto/NotoSans-Regular.ttf",
@@ -188,12 +200,12 @@ pub fn load_fonts(ctx: &egui::Context) {
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        // Windows fallbacks
         "C:\\Windows\\Fonts\\segoeui.ttf",
         "C:\\Windows\\Fonts\\arial.ttf",
     ]);
 
-    let mono_bytes = read_first_existing(&[
+    let fallback_mono = read_first_existing(&[
+        "crates/app/assets/fonts/JetBrainsMono-Regular.ttf",
         "assets/fonts/JetBrainsMono-Regular.ttf",
         "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
@@ -202,10 +214,13 @@ pub fn load_fonts(ctx: &egui::Context) {
         "C:\\Windows\\Fonts\\consola.ttf",
     ]);
 
-    load_font_bytes(ctx, sans_bytes, mono_bytes);
+    let primary_sans = departure_bytes.clone().or(fallback_sans);
+    let primary_mono = departure_bytes.or(fallback_mono);
+
+    load_font_bytes(ctx, primary_sans, primary_mono);
 }
 
-/// Registers explicit sans, mono, and Phosphor icon fonts with `egui`.
+/// Registers explicit sans and mono font byte slices with `egui` (`default_fonts` off).
 pub fn load_font_bytes(
     ctx: &egui::Context,
     sans: Option<Vec<u8>>,
@@ -222,9 +237,6 @@ pub fn load_font_bytes(
             .push("ui_sans".to_owned());
     }
 
-    // Register Phosphor regular icons as proportional fallback + named family.
-    egui_phosphor::add_to_fonts(&mut defs, egui_phosphor::Variant::Regular);
-
     if let Some(bytes) = mono {
         defs.font_data
             .insert("ui_mono".to_owned(), Arc::new(FontData::from_owned(bytes)));
@@ -240,6 +252,61 @@ pub fn load_font_bytes(
     }
 
     ctx.set_fonts(defs);
+}
+
+fn find_departure_mono_bytes() -> Option<Vec<u8>> {
+    let mut search_roots = vec![
+        PathBuf::from("crates/app/assets/fonts"),
+        PathBuf::from("assets/fonts"),
+        PathBuf::from("/usr/share/fonts"),
+        PathBuf::from("C:\\Windows\\Fonts"),
+    ];
+    if let Some(home) = std::env::var_os("HOME") {
+        search_roots.insert(2, PathBuf::from(home).join(".local/share/fonts"));
+    }
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+        search_roots.push(PathBuf::from(local_app_data).join("Microsoft/Windows/Fonts"));
+    }
+
+    // Prefer Nerd Font variant first, then standard DepartureMono Regular.
+    for prefer_nerd in [true, false] {
+        for root in &search_roots {
+            if let Some(path) = find_font_recursive(root, 3, prefer_nerd) {
+                if let Ok(bytes) = std::fs::read(path) {
+                    return Some(bytes);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_font_recursive(dir: &Path, depth: u8, prefer_nerd: bool) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if depth > 0 {
+                if let Some(found) = find_font_recursive(&path, depth - 1, prefer_nerd) {
+                    return Some(found);
+                }
+            }
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        let is_font = lower.ends_with(".otf") || lower.ends_with(".ttf");
+        if !is_font || !lower.contains("departuremono") {
+            continue;
+        }
+        if prefer_nerd && !lower.contains("nerd") {
+            continue;
+        }
+        return Some(path);
+    }
+    None
 }
 
 fn read_first_existing(paths: &[&str]) -> Option<Vec<u8>> {
