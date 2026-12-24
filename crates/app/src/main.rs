@@ -3,19 +3,19 @@
 #[cfg(feature = "cef")]
 mod cef_host;
 mod config;
+mod favicons;
 mod retro_audio;
 mod storage;
 mod theme;
 mod ui;
 
+use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use adblock_engine::{extract_host, AdblockEngine};
-use core::{BrowserState, DiscardPolicy, TabLifecycle, WorkspaceId};
-#[cfg(feature = "cef")]
-use core::TabId;
+use core::{BrowserState, DiscardPolicy, TabId, TabLifecycle, WorkspaceId};
 use egui::{Context, CursorIcon, Id, Rect, TextureId, ViewportId};
 use egui_wgpu::winit::Painter;
 use egui_wgpu::{wgpu, RendererOptions, WgpuConfiguration};
@@ -33,6 +33,7 @@ use cef_host::{cef_modifiers, winit_key_to_vk, AppEvent, CefHost};
 enum AppEvent {}
 
 use config::{SearchEngine, UiConfig};
+use favicons::FaviconCache;
 use retro_audio::RetroAudio;
 use storage::{
     load_bookmarks, load_session, save_bookmarks, save_session, Bookmark, DownloadEntry,
@@ -66,6 +67,8 @@ struct BrowserApp {
     state: BrowserState,
     adblock: Arc<AdblockEngine>,
     config: UiConfig,
+    favicons: FaviconCache,
+    favicon_urls: HashMap<TabId, String>,
     url_draft: String,
     focus_url: bool,
     menu_open: bool,
@@ -102,7 +105,7 @@ impl BrowserApp {
         load_fonts(&egui_ctx);
 
         let mut config = UiConfig::default();
-        let state = match load_session() {
+        let mut state = match load_session() {
             Some(snap) => {
                 config.restore_session = snap.restore_on_startup;
                 if snap.restore_on_startup && !snap.workspaces.is_empty() {
@@ -113,6 +116,15 @@ impl BrowserApp {
             }
             None => seed_mock_state(),
         };
+        if let Some(arg_url) = std::env::args()
+            .skip(1)
+            .find(|a| !a.starts_with('-'))
+            .map(|a| normalize_or_search_url(&a, config.search_engine))
+        {
+            let ws = state.active_workspace_id();
+            let title = display_title_from_url(&arg_url);
+            state.open_tab(ws, title, arg_url, true);
+        }
         apply_theme(&egui_ctx, config.theme, config.accent);
 
         let painter = pollster::block_on(Painter::new(
@@ -136,6 +148,8 @@ impl BrowserApp {
             state,
             adblock,
             config,
+            favicons: FaviconCache::new(),
+            favicon_urls: HashMap::new(),
             url_draft,
             focus_url: false,
             menu_open: false,
@@ -364,6 +378,9 @@ impl BrowserApp {
                     if let Some(tab) = self.state.tab_mut(upd.tab_id) {
                         tab.blocked_count = blocked;
                     }
+                }
+                if let Some(fav_url) = upd.favicon_url {
+                    self.favicon_urls.insert(upd.tab_id, fav_url);
                 }
             }
         }
@@ -616,7 +633,42 @@ impl BrowserApp {
                 }
                 UiAction::ToggleTabProtect(tab_id) => {
                     if let Some(tab) = self.state.tab_mut(tab_id) {
-                        tab.protection.has_dirty_forms = !tab.protection.has_dirty_forms;
+                        tab.protection.is_user_protected = !tab.protection.is_user_protected;
+                    }
+                }
+                UiAction::ReorderTab {
+                    tab_id,
+                    target_index,
+                } => {
+                    if self.state.reorder_tab(tab_id, target_index) {
+                        changed = true;
+                    }
+                }
+                UiAction::PinEssential(tab_id) => {
+                    if self.state.pin_tab_to_essentials(tab_id).is_some() {
+                        changed = true;
+                    }
+                }
+                UiAction::UnpinEssential(tab_id) => {
+                    if self.state.unpin_essential_by_tab(tab_id) {
+                        changed = true;
+                    }
+                }
+                UiAction::DuplicateTab(tab_id) => {
+                    if self.state.duplicate_tab(tab_id).is_some() {
+                        self.sync_url_draft();
+                        self.activate_cef_for_current_tab();
+                        changed = true;
+                    }
+                }
+                UiAction::ToggleMuteTab(tab_id) => {
+                    if let Some(tab) = self.state.tab_mut(tab_id) {
+                        let next_muted = !tab.protection.is_muted;
+                        tab.protection.is_muted = next_muted;
+                        #[cfg(feature = "cef")]
+                        if let Some(cef) = &self.cef_host {
+                            cef.set_audio_muted(tab_id, next_muted);
+                        }
                     }
                 }
                 UiAction::AddBookmark { title, url } => {
@@ -1317,6 +1369,7 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
             }
             WindowEvent::RedrawRequested => {
                 self.poll_cef_updates();
+                self.favicons.drain_pending(&self.egui_ctx);
 
                 let Some(egui_state) = self.egui_state.as_mut() else {
                     return;
@@ -1334,6 +1387,8 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                         &self.state,
                         &self.config,
                         &self.adblock,
+                        &mut self.favicons,
+                        &self.favicon_urls,
                         &mut self.url_draft,
                         &mut self.focus_url,
                         &mut self.menu_open,

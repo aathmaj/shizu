@@ -289,4 +289,76 @@ impl BrowserState {
         }
         candidates
     }
+
+    /// Reorders `tab_id` to `target_index` within its workspace.
+    pub fn reorder_tab(&mut self, tab_id: TabId, target_index: usize) -> bool {
+        let Some(ws_id) = self.tabs.get(&tab_id).map(|t| t.workspace_id) else {
+            return false;
+        };
+        self.workspaces
+            .get_mut(&ws_id)
+            .is_some_and(|ws| ws.move_tab(tab_id, target_index))
+    }
+
+    /// Duplicates `tab_id` right after the original tab in its workspace and activates it.
+    pub fn duplicate_tab(&mut self, tab_id: TabId) -> Option<TabId> {
+        let (ws_id, title, url) = self
+            .tabs
+            .get(&tab_id)
+            .map(|t| (t.workspace_id, t.title.clone(), t.url.clone()))?;
+        let new_id = self.open_tab(ws_id, title, url, true)?;
+        if let Some(orig_pos) = self
+            .workspaces
+            .get(&ws_id)
+            .and_then(|ws| ws.tab_ids.iter().position(|&id| id == tab_id))
+        {
+            if let Some(ws) = self.workspaces.get_mut(&ws_id) {
+                ws.move_tab(new_id, orig_pos + 1);
+            }
+        }
+        Some(new_id)
+    }
+
+    /// Returns `true` if `tab_id` is currently bound to an Essentials slot.
+    #[must_use]
+    pub fn is_pinned_essential(&self, tab_id: TabId) -> bool {
+        self.essentials.iter().any(|s| s.tab_id == Some(tab_id))
+    }
+
+    /// Pins `tab_id` to an available Essentials slot (or replaces the last slot if full).
+    pub fn pin_tab_to_essentials(&mut self, tab_id: TabId) -> Option<usize> {
+        let (title, url) = self
+            .tabs
+            .get(&tab_id)
+            .map(|t| (t.title.clone(), t.url.clone()))?;
+        if let Some(existing) = self.essentials.iter().find(|s| s.tab_id == Some(tab_id)) {
+            return Some(existing.index);
+        }
+        let target_index = if let Some(slot) = self.essentials.iter().find(|s| s.tab_id.is_none()) {
+            slot.index
+        } else if self.essentials.len() < self.max_essentials {
+            (0..self.max_essentials)
+                .find(|idx| !self.essentials.iter().any(|s| s.index == *idx))
+                .unwrap_or(0)
+        } else {
+            self.max_essentials.saturating_sub(1)
+        };
+        if self.set_essential(target_index, title, url, Some(tab_id)) {
+            Some(target_index)
+        } else {
+            None
+        }
+    }
+
+    /// Unbinds `tab_id` from any Essentials slot.
+    pub fn unpin_essential_by_tab(&mut self, tab_id: TabId) -> bool {
+        let mut changed = false;
+        for slot in &mut self.essentials {
+            if slot.tab_id == Some(tab_id) {
+                slot.tab_id = None;
+                changed = true;
+            }
+        }
+        changed
+    }
 }

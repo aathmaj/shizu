@@ -47,4 +47,18 @@ impl Workspace {
         }
         true
     }
+
+    /// Moves `tab_id` to `target_index` within this workspace's tab list.
+    pub fn move_tab(&mut self, tab_id: TabId, target_index: usize) -> bool {
+        let Some(from_idx) = self.tab_ids.iter().position(|&id| id == tab_id) else {
+            return false;
+        };
+        let clamped = target_index.min(self.tab_ids.len().saturating_sub(1));
+        if from_idx == clamped {
+            return false;
+        }
+        let id = self.tab_ids.remove(from_idx);
+        self.tab_ids.insert(clamped, id);
+        true
+    }
 }

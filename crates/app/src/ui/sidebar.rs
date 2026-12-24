@@ -1,9 +1,10 @@
 //! Zen-inspired slim vertical-tab left sidebar (`egui` 0.38.1).
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use adblock_engine::{extract_host, AdblockEngine};
-use core::{BrowserState, TabLifecycle, WorkspaceId};
+use core::{BrowserState, TabId, TabLifecycle, WorkspaceId};
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat, TextWrapping};
 use egui::{
     pos2, Align, Align2, Area, Button, Color32, CornerRadius, FontId, Frame, Id, Key, Layout,
@@ -11,13 +12,15 @@ use egui::{
 };
 
 use crate::config::UiConfig;
+use crate::favicons::FaviconCache;
 use crate::theme::{
     ease_out_cubic, lerp_color, Palette, CHROME_RADIUS, ESSENTIAL_HEIGHT, NAV_ROW_HEIGHT,
     SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_EXPANDED_WIDTH, SIDEBAR_PADDING, SPACING_ITEM,
     SPACING_SECTION, TAB_ROW_HEIGHT, URL_PILL_HEIGHT,
 };
 use crate::ui::icons::{self, IconKind};
-use crate::ui::{ClosingTabAnim, SidebarAnimState, UiAction};
+use crate::ui::internal_pages::parse_internal_url;
+use crate::ui::{ClosingTabAnim, SidebarAnimState, TabContextMenu, UiAction};
 
 /// Renders the left vertical sidebar and collects any user-triggered `UiAction`.
 #[allow(clippy::too_many_arguments)]
@@ -26,6 +29,8 @@ pub fn show_sidebar(
     state: &BrowserState,
     config: &UiConfig,
     adblock: &AdblockEngine,
+    favicons: &mut FaviconCache,
+    favicon_urls: &HashMap<TabId, String>,
     url_draft: &mut String,
     focus_url: &mut bool,
     menu_open: &mut bool,
@@ -74,6 +79,8 @@ pub fn show_sidebar(
                     ui,
                     state,
                     adblock,
+                    favicons,
+                    favicon_urls,
                     &p,
                     url_draft,
                     focus_url,
@@ -95,6 +102,10 @@ pub fn show_sidebar(
             actions,
         );
     }
+
+    if let Some(ctx_menu) = anim.tab_context_menu.clone() {
+        show_tab_context_menu(ui.ctx(), state, &p, &ctx_menu, &mut anim.tab_context_menu, actions);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -102,6 +113,8 @@ fn show_expanded_sidebar(
     ui: &mut Ui,
     state: &BrowserState,
     adblock: &AdblockEngine,
+    favicons: &mut FaviconCache,
+    favicon_urls: &HashMap<TabId, String>,
     p: &Palette,
     url_draft: &mut String,
     focus_url: &mut bool,
@@ -164,7 +177,7 @@ fn show_expanded_sidebar(
     ui.add_space(SPACING_SECTION);
 
     // 3. 3-across Essentials grid
-    show_essentials_grid(ui, state, p, actions);
+    show_essentials_grid(ui, state, favicons, favicon_urls, p, actions);
 
     ui.add_space(SPACING_SECTION);
 
@@ -177,7 +190,7 @@ fn show_expanded_sidebar(
 
     ui.add_space(SPACING_SECTION);
 
-    // 5. Scrollable vertical tab rows + closing shrink/fade animations
+    // 5. Scrollable vertical tab rows + drag-to-reorder + closing shrink/fade animations
     let scroll_height = ui.available_height().max(40.0);
     ui.allocate_ui(Vec2::new(ui.available_width(), scroll_height), |ui| {
         ScrollArea::vertical()
@@ -186,12 +199,70 @@ fn show_expanded_sidebar(
             .show(ui, |ui| {
                 let ws = state.active_workspace();
                 let active_tab = ws.active_tab;
-                for &tab_id in &ws.tab_ids {
+                let pointer_y = ui.input(|i| i.pointer.interact_pos().map(|pt| pt.y));
+                let mut drop_target: Option<(usize, f32, f32, f32)> = None;
+                let mut drag_from_idx: Option<usize> = None;
+
+                for (idx, &tab_id) in ws.tab_ids.iter().enumerate() {
+                    if anim.dragging_tab == Some(tab_id) {
+                        drag_from_idx = Some(idx);
+                    }
                     if let Some(tab) = state.tab(tab_id) {
-                        show_tab_row(ui, p, tab, active_tab == Some(tab_id), anim, actions);
+                        let row_rect = show_tab_row(
+                            ui,
+                            p,
+                            tab,
+                            active_tab == Some(tab_id),
+                            favicons,
+                            favicon_urls.get(&tab.id).map(String::as_str),
+                            anim,
+                            actions,
+                        );
+                        if anim.dragging_tab.is_some() {
+                            if let Some(py) = pointer_y {
+                                if py >= row_rect.top() - SPACING_ITEM
+                                    && py <= row_rect.bottom() + SPACING_ITEM
+                                {
+                                    let (target_idx, line_y) = if py < row_rect.center().y {
+                                        (idx, row_rect.top() - 2.0)
+                                    } else {
+                                        (idx + 1, row_rect.bottom() + 2.0)
+                                    };
+                                    drop_target = Some((
+                                        target_idx,
+                                        line_y,
+                                        row_rect.left(),
+                                        row_rect.right(),
+                                    ));
+                                }
+                            }
+                        }
                         ui.add_space(SPACING_ITEM);
                     }
                 }
+
+                if let Some(drag_id) = anim.dragging_tab {
+                    if let Some((target_idx, line_y, left, right)) = drop_target {
+                        ui.painter().line_segment(
+                            [pos2(left, line_y.round()), pos2(right, line_y.round())],
+                            Stroke::new(1.0, p.accent),
+                        );
+                        if ui.input(|i| i.pointer.primary_released()) {
+                            let adjusted = match drag_from_idx {
+                                Some(from) if target_idx > from => target_idx - 1,
+                                _ => target_idx,
+                            };
+                            actions.push(UiAction::ReorderTab {
+                                tab_id: drag_id,
+                                target_index: adjusted,
+                            });
+                            anim.dragging_tab = None;
+                        }
+                    } else if ui.input(|i| i.pointer.primary_released()) {
+                        anim.dragging_tab = None;
+                    }
+                }
+
                 for closing in &anim.closing_tabs {
                     show_closing_tab_fade(ui, p, closing);
                     ui.add_space(SPACING_ITEM);
@@ -485,6 +556,8 @@ fn format_display_url(raw: &str) -> String {
 fn show_essentials_grid(
     ui: &mut Ui,
     state: &BrowserState,
+    favicons: &mut FaviconCache,
+    favicon_urls: &HashMap<TabId, String>,
     p: &Palette,
     actions: &mut Vec<UiAction>,
 ) {
@@ -544,14 +617,36 @@ fn show_essentials_grid(
                     egui::StrokeKind::Inside,
                 );
 
-                let monogram = slot.title.chars().next().unwrap_or('E').to_string();
-                ui.painter().text(
-                    pos2(rect.center().x.round(), rect.center().y.round()),
-                    Align2::CENTER_CENTER,
-                    monogram,
-                    FontId::proportional(14.0),
-                    text_color,
-                );
+                let host = extract_host(&slot.url).unwrap_or_default();
+                let fav_url = slot
+                    .tab_id
+                    .and_then(|id| favicon_urls.get(&id).map(String::as_str));
+                if let Some(tex) = favicons.get_or_fetch(ui.ctx(), &host, fav_url) {
+                    let icon_rect = Rect::from_center_size(
+                        pos2(rect.center().x.round(), rect.center().y.round()),
+                        Vec2::splat(16.0),
+                    );
+                    let tint = if is_discarded {
+                        Color32::from_white_alpha(120)
+                    } else {
+                        Color32::WHITE
+                    };
+                    ui.painter().image(
+                        tex.id(),
+                        icon_rect,
+                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        tint,
+                    );
+                } else {
+                    let monogram = slot.title.chars().next().unwrap_or('E').to_string();
+                    ui.painter().text(
+                        pos2(rect.center().x.round(), rect.center().y.round()),
+                        Align2::CENTER_CENTER,
+                        monogram,
+                        FontId::proportional(14.0),
+                        text_color,
+                    );
+                }
 
                 if resp.on_hover_text(&slot.title).clicked() {
                     actions.push(UiAction::ActivateEssential(slot.index));
@@ -666,17 +761,24 @@ fn new_tab_button(ui: &mut Ui, p: &Palette) -> egui::Response {
     resp
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_tab_row(
     ui: &mut Ui,
     p: &Palette,
     tab: &core::TabState,
     is_active: bool,
+    favicons: &mut FaviconCache,
+    favicon_url: Option<&str>,
     anim: &mut SidebarAnimState,
     actions: &mut Vec<UiAction>,
-) {
+) -> Rect {
     let row_width = ui.available_width();
     let (rect, row_resp) =
-        ui.allocate_exact_size(Vec2::new(row_width, TAB_ROW_HEIGHT), Sense::click());
+        ui.allocate_exact_size(Vec2::new(row_width, TAB_ROW_HEIGHT), Sense::click_and_drag());
+
+    if row_resp.drag_started_by(egui::PointerButton::Primary) {
+        anim.dragging_tab = Some(tab.id);
+    }
 
     let close_size = 20.0;
     let close_rect = Rect::from_center_size(
@@ -689,7 +791,22 @@ fn show_tab_row(
         Sense::click(),
     );
 
-    let hovered = row_resp.hovered() || close_resp.hovered();
+    let icon_center = pos2((rect.left() + 16.0).round(), rect.center().y.round());
+    let mute_icon_rect = Rect::from_center_size(icon_center, Vec2::splat(18.0));
+    let can_toggle_mute = tab.protection.playing_audio || tab.protection.is_muted;
+    let mute_resp = if can_toggle_mute {
+        Some(ui.interact(
+            mute_icon_rect,
+            Id::unique(("tab_mute_btn", tab.id.0)),
+            Sense::click(),
+        ))
+    } else {
+        None
+    };
+
+    let hovered = row_resp.hovered()
+        || close_resp.hovered()
+        || mute_resp.as_ref().is_some_and(egui::Response::hovered);
     let hover_t = ui.ctx().animate_bool_with_time(
         Id::unique(("tab_hover", tab.id.0)),
         hovered && !is_active,
@@ -740,13 +857,27 @@ fn show_tab_row(
         lerp_color(p.text_secondary, p.text_primary, active_t.max(hover_t * 0.6))
     };
 
-    let icon_center = pos2((rect.left() + 16.0).round(), rect.center().y.round());
     if is_discarded {
         icons::paint(ui, icon_center, IconKind::Moon, p.text_discarded);
-    } else if tab.protection.playing_audio && !tab.protection.is_muted {
+    } else if tab.protection.is_muted {
+        icons::paint(ui, icon_center, IconKind::VolumeOff, p.text_secondary);
+    } else if tab.protection.playing_audio {
         icons::paint(ui, icon_center, IconKind::Volume2, p.accent);
     } else if tab.protection.is_loading {
         icons::paint(ui, icon_center, IconKind::Loader, p.accent);
+    } else if !tab.url.is_empty() && parse_internal_url(&tab.url).is_none() {
+        let host = extract_host(&tab.url).unwrap_or_default();
+        if let Some(tex) = favicons.get_or_fetch(ui.ctx(), &host, favicon_url) {
+            let img_rect = Rect::from_center_size(icon_center, Vec2::splat(16.0));
+            ui.painter().image(
+                tex.id(),
+                img_rect,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            icons::paint(ui, icon_center, IconKind::Globe, p.text_secondary);
+        }
     } else {
         icons::paint(ui, icon_center, IconKind::Globe, p.text_secondary);
     }
@@ -786,7 +917,9 @@ fn show_tab_row(
         icons::paint(ui, close_rect.center(), IconKind::Close, x_color);
     }
 
-    if close_resp.clicked() {
+    if mute_resp.is_some_and(|r| r.clicked()) {
+        actions.push(UiAction::ToggleMuteTab(tab.id));
+    } else if close_resp.clicked() {
         anim.closing_tabs.push(ClosingTabAnim {
             title: tab.title.clone(),
             started_at: Instant::now(),
@@ -794,7 +927,16 @@ fn show_tab_row(
         actions.push(UiAction::CloseTab(tab.id));
     } else if row_resp.clicked() {
         actions.push(UiAction::ActivateTab(tab.id));
+    } else if row_resp.secondary_clicked() {
+        anim.tab_context_menu = Some(TabContextMenu {
+            tab_id: tab.id,
+            screen_pos: row_resp
+                .interact_pointer_pos()
+                .unwrap_or_else(|| rect.right_center()),
+        });
     }
+
+    rect
 }
 
 /// Clean ~140ms vertical shrink + alpha fade on tab close.
@@ -1097,4 +1239,101 @@ fn compact_tile_button(
         text_color,
     );
     resp
+}
+
+fn show_tab_context_menu(
+    ctx: &egui::Context,
+    state: &BrowserState,
+    p: &Palette,
+    menu: &TabContextMenu,
+    slot: &mut Option<TabContextMenu>,
+    actions: &mut Vec<UiAction>,
+) {
+    let Some(tab) = state.tab(menu.tab_id) else {
+        *slot = None;
+        return;
+    };
+
+    let screen = ctx.content_rect();
+    let menu_w = 196.0;
+    let menu_pos = pos2(
+        menu.screen_pos.x.min((screen.right() - menu_w - 8.0).max(8.0)),
+        menu.screen_pos.y.min((screen.bottom() - 200.0).max(8.0)),
+    );
+
+    let is_pinned = state.is_pinned_essential(tab.id);
+    let is_protected = tab.protection.is_user_protected;
+    let is_muted = tab.protection.is_muted;
+    let is_discarded = tab.is_discarded();
+
+    let area_resp = Area::new(Id::unique("tab_row_context_menu"))
+        .order(Order::Foreground)
+        .fixed_pos(menu_pos)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(p.surface_elevated)
+                .stroke(Stroke::new(1.0, p.border_contrast))
+                .corner_radius(CornerRadius::same(CHROME_RADIUS))
+                .inner_margin(Margin::same(6))
+                .show(ui, |ui| {
+                    ui.set_width(menu_w);
+                    ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
+
+                    let pin_label = if is_pinned {
+                        "Unpin from Essentials"
+                    } else {
+                        "Pin to Essentials"
+                    };
+                    if menu_row(ui, p, pin_label, "").clicked() {
+                        if is_pinned {
+                            actions.push(UiAction::UnpinEssential(tab.id));
+                        } else {
+                            actions.push(UiAction::PinEssential(tab.id));
+                        }
+                        *slot = None;
+                    }
+
+                    if menu_row(ui, p, "Duplicate tab", "").clicked() {
+                        actions.push(UiAction::DuplicateTab(tab.id));
+                        *slot = None;
+                    }
+
+                    let prot_label = if is_protected {
+                        "Unprotect"
+                    } else {
+                        "Protect from discard"
+                    };
+                    if menu_row(ui, p, prot_label, "").clicked() {
+                        actions.push(UiAction::ToggleTabProtect(tab.id));
+                        *slot = None;
+                    }
+
+                    let mute_label = if is_muted { "Unmute tab" } else { "Mute tab" };
+                    if menu_row(ui, p, mute_label, "").clicked() {
+                        actions.push(UiAction::ToggleMuteTab(tab.id));
+                        *slot = None;
+                    }
+
+                    menu_separator(ui, p);
+
+                    if !is_discarded && menu_row(ui, p, "Discard now", "").clicked() {
+                        actions.push(UiAction::DiscardTab(tab.id));
+                        *slot = None;
+                    }
+                    if menu_row(ui, p, "Close tab", "").clicked() {
+                        actions.push(UiAction::CloseTab(tab.id));
+                        *slot = None;
+                    }
+                });
+        });
+
+    let clicked_outside = ctx.input(|i| {
+        i.pointer.primary_clicked()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|pt| !area_resp.response.rect.contains(pt))
+    });
+    if clicked_outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        *slot = None;
+    }
 }

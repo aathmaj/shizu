@@ -34,6 +34,8 @@ pub struct TabProtectionFlags {
     pub has_active_downloads: bool,
     /// Tab has unsaved/dirty form input.
     pub has_dirty_forms: bool,
+    /// Tab is explicitly protected from LRU discard by the user.
+    pub is_user_protected: bool,
 }
 
 impl TabProtectionFlags {
@@ -49,6 +51,7 @@ impl TabProtectionFlags {
             || self.has_webrtc
             || self.has_active_downloads
             || self.has_dirty_forms
+            || self.is_user_protected
     }
 }
 

@@ -1,0 +1,239 @@
+//! Background favicon fetcher and disk cache (`16×16` RGBA).
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use image::imageops::FilterType;
+
+const ICON_SIZE: u32 = 16;
+const RGBA_BYTES: usize = (ICON_SIZE * ICON_SIZE * 4) as usize;
+const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024;
+
+/// Manages disk-cached and GPU-uploaded `16×16` favicons keyed by host.
+pub struct FaviconCache {
+    dir: PathBuf,
+    textures: HashMap<String, Option<TextureHandle>>,
+    in_flight: HashSet<String>,
+    pending: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
+}
+
+impl Default for FaviconCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FaviconCache {
+    #[must_use]
+    pub fn new() -> Self {
+        let dir = favicons_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        Self {
+            dir,
+            textures: HashMap::new(),
+            in_flight: HashSet::new(),
+            pending: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// Uploads any newly fetched favicons into `egui` textures.
+    pub fn drain_pending(&mut self, ctx: &Context) {
+        let ready: Vec<(String, Vec<u8>)> = {
+            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *guard)
+        };
+        for (host, rgba) in ready {
+            self.in_flight.remove(&host);
+            if rgba.len() == RGBA_BYTES {
+                let img = ColorImage::from_rgba_unmultiplied(
+                    [ICON_SIZE as usize, ICON_SIZE as usize],
+                    &rgba,
+                );
+                let tex = ctx.load_texture(format!("fav_{host}"), img, TextureOptions::LINEAR);
+                self.textures.insert(host, Some(tex));
+            }
+        }
+    }
+
+    /// Returns a cached texture for `host`, loading from disk or fetching in the background if needed.
+    pub fn get_or_fetch(
+        &mut self,
+        ctx: &Context,
+        host: &str,
+        favicon_url: Option<&str>,
+    ) -> Option<TextureHandle> {
+        if host.is_empty() {
+            return None;
+        }
+        if let Some(entry) = self.textures.get(host) {
+            if entry.is_some() {
+                return entry.clone();
+            }
+            // If we previously had no URL and now have one, allow one fetch attempt.
+            if favicon_url.is_none() || self.in_flight.contains(host) {
+                return None;
+            }
+        }
+
+        let cache_path = self.dir.join(format!("{}.rgba", sanitize_host(host)));
+        if let Ok(bytes) = std::fs::read(&cache_path) {
+            if bytes.len() == RGBA_BYTES {
+                let img = ColorImage::from_rgba_unmultiplied(
+                    [ICON_SIZE as usize, ICON_SIZE as usize],
+                    &bytes,
+                );
+                let tex = ctx.load_texture(format!("fav_{host}"), img, TextureOptions::LINEAR);
+                self.textures.insert(host.to_owned(), Some(tex.clone()));
+                return Some(tex);
+            }
+        }
+
+        let url = favicon_url?.to_owned();
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            return None;
+        }
+        if !self.in_flight.insert(host.to_owned()) {
+            return None;
+        }
+        self.textures.insert(host.to_owned(), None);
+
+        let host_owned = host.to_owned();
+        let pending = Arc::clone(&self.pending);
+        let ctx_clone = ctx.clone();
+
+        std::thread::spawn(move || {
+            if let Some(rgba) = fetch_and_decode_favicon(&url) {
+                let _ = std::fs::write(&cache_path, &rgba);
+                if let Ok(mut guard) = pending.lock() {
+                    guard.push((host_owned, rgba));
+                }
+                ctx_clone.request_repaint();
+            }
+        });
+
+        None
+    }
+}
+
+fn favicons_dir() -> PathBuf {
+    let base = if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        PathBuf::from(xdg)
+    } else if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        PathBuf::from(home).join(".local/share")
+    } else {
+        std::env::temp_dir()
+    };
+    base.join("browser-profile").join("favicons")
+}
+
+fn sanitize_host(host: &str) -> String {
+    host.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn fetch_and_decode_favicon(url: &str) -> Option<Vec<u8>> {
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(5)))
+        .build()
+        .new_agent();
+    let resp = agent.get(url).call().ok()?;
+    let mut bytes = Vec::new();
+    use std::io::Read;
+    resp.into_body()
+        .into_reader()
+        .take(MAX_DOWNLOAD_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    decode_to_rgba16(&bytes)
+}
+
+fn decode_to_rgba16(bytes: &[u8]) -> Option<Vec<u8>> {
+    // 1. Direct PNG
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        return decode_png_to_rgba16(bytes);
+    }
+
+    // 2. ICO container (pick largest embedded PNG or 32-bit BGRA DIB)
+    if bytes.len() >= 6 && bytes[0..4] == [0, 0, 1, 0] {
+        let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+        let mut best: Option<(u32, &[u8])> = None;
+        for i in 0..count.min(16) {
+            let off = 6 + i * 16;
+            if off + 16 > bytes.len() {
+                break;
+            }
+            let w = if bytes[off] == 0 { 256 } else { bytes[off] as u32 };
+            let size = u32::from_le_bytes(bytes[off + 8..off + 12].try_into().ok()?) as usize;
+            let data_off = u32::from_le_bytes(bytes[off + 12..off + 16].try_into().ok()?) as usize;
+            if data_off + size <= bytes.len() {
+                let slice = &bytes[data_off..data_off + size];
+                if best.is_none_or(|(bw, _)| w > bw) {
+                    best = Some((w, slice));
+                }
+            }
+        }
+        if let Some((_, slice)) = best {
+            if slice.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+                return decode_png_to_rgba16(slice);
+            }
+            if let Some(rgba) = decode_ico_bmp_dib(slice) {
+                return Some(rgba);
+            }
+        }
+    }
+
+    None
+}
+
+fn decode_png_to_rgba16(bytes: &[u8]) -> Option<Vec<u8>> {
+    let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
+    let resized = img.resize_exact(ICON_SIZE, ICON_SIZE, FilterType::Triangle);
+    Some(resized.to_rgba8().into_raw())
+}
+
+fn decode_ico_bmp_dib(dib: &[u8]) -> Option<Vec<u8>> {
+    if dib.len() < 40 {
+        return None;
+    }
+    let header_size = u32::from_le_bytes(dib[0..4].try_into().ok()?) as usize;
+    let width = i32::from_le_bytes(dib[4..8].try_into().ok()?);
+    let height_2x = i32::from_le_bytes(dib[8..12].try_into().ok()?);
+    let bpp = u16::from_le_bytes(dib[14..16].try_into().ok()?);
+    let height = height_2x / 2;
+    if width <= 0 || height <= 0 || width > 256 || height > 256 || bpp != 32 {
+        return None;
+    }
+    let w = width as u32;
+    let h = height as u32;
+    let pixel_bytes = (w * h * 4) as usize;
+    if header_size + pixel_bytes > dib.len() {
+        return None;
+    }
+    let pixels = &dib[header_size..header_size + pixel_bytes];
+    let mut rgba = vec![0u8; pixel_bytes];
+    // DIB rows are bottom-to-top in BGRA order.
+    for y in 0..h {
+        let src_y = h - 1 - y;
+        for x in 0..w {
+            let s = ((src_y * w + x) * 4) as usize;
+            let d = ((y * w + x) * 4) as usize;
+            rgba[d] = pixels[s + 2];
+            rgba[d + 1] = pixels[s + 1];
+            rgba[d + 2] = pixels[s];
+            rgba[d + 3] = pixels[s + 3];
+        }
+    }
+    let img = image::RgbaImage::from_raw(w, h, rgba)?;
+    let resized = image::imageops::resize(&img, ICON_SIZE, ICON_SIZE, FilterType::Triangle);
+    Some(resized.into_raw())
+}

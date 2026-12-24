@@ -72,6 +72,7 @@ pub struct CefTabUpdate {
     pub offline_error: Option<String>,
     pub find_result: Option<FindResult>,
     pub context_menu: Option<ContextMenuInfo>,
+    pub favicon_url: Option<String>,
 }
 
 #[derive(Default)]
@@ -81,6 +82,7 @@ struct TabBrowser {
     frame_dirty: bool,
     pending_title: Option<String>,
     pending_url: Option<String>,
+    pending_favicon_url: Option<String>,
     is_loading: Option<bool>,
     cursor: CursorIcon,
     cursor_dirty: bool,
@@ -300,6 +302,44 @@ wrap_display_handler! {
                     }
                     self.shared.notify_if_active(self.tab_id);
                 }
+            }
+        }
+
+        fn on_favicon_urlchange(
+            &self,
+            _browser: Option<&mut Browser>,
+            icon_urls: Option<&mut cef::CefStringList>,
+        ) {
+            let Some(list) = icon_urls else {
+                return;
+            };
+            let list_ptr: *mut cef_dll_sys::_cef_string_list_t = list.into();
+            let first_url = unsafe {
+                let Some(raw) = list_ptr.as_mut() else {
+                    return;
+                };
+                let count = cef_dll_sys::cef_string_list_size(raw);
+                let mut found = None;
+                for i in 0..count {
+                    let mut val: cef_dll_sys::cef_string_t = std::mem::zeroed();
+                    if cef_dll_sys::cef_string_list_value(raw, i, &mut val) > 0 {
+                        let s = CefString::from(std::ptr::from_ref(&val)).to_string();
+                        if !s.is_empty() {
+                            found = Some(s);
+                            break;
+                        }
+                    }
+                }
+                found
+            };
+            if let Some(fav_url) = first_url {
+                {
+                    let mut guard = self.shared.inner.lock().unwrap();
+                    if let Some(tb) = guard.tabs.get_mut(&self.tab_id) {
+                        tb.pending_favicon_url = Some(fav_url);
+                    }
+                }
+                self.shared.notify_if_active(self.tab_id);
             }
         }
 
@@ -1031,6 +1071,14 @@ impl CefHost {
         }
     }
 
+    pub fn set_audio_muted(&self, tab_id: TabId, muted: bool) {
+        if let Some(browser) = self.browser_for(tab_id) {
+            if let Some(host) = browser.host() {
+                host.set_audio_muted(i32::from(muted));
+            }
+        }
+    }
+
     pub fn find(&self, tab_id: TabId, text: &str, forward: bool, find_next: bool) {
         if let Some(browser) = self.browser_for(tab_id) {
             if let Some(host) = browser.host() {
@@ -1180,6 +1228,7 @@ impl CefHost {
             let offline_error = tb.offline_error.take();
             let find_result = tb.pending_find.take();
             let context_menu = tb.pending_context_menu.take();
+            let favicon_url = tb.pending_favicon_url.take();
             let blocked_count = if tb.blocked_dirty {
                 tb.blocked_dirty = false;
                 Some(tb.blocked_count)
@@ -1196,6 +1245,7 @@ impl CefHost {
                 || offline_error.is_some()
                 || find_result.is_some()
                 || context_menu.is_some()
+                || favicon_url.is_some()
             {
                 out.push(CefTabUpdate {
                     tab_id,
@@ -1208,6 +1258,7 @@ impl CefHost {
                     offline_error,
                     find_result,
                     context_menu,
+                    favicon_url,
                 });
             }
         }

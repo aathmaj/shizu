@@ -21,11 +21,20 @@ pub struct ClosingTabAnim {
     pub started_at: Instant,
 }
 
-/// Finite UI animation state (settles to `ControlFlow::Wait` at rest).
+/// Tab row right-click context menu state.
+#[derive(Clone, Debug)]
+pub struct TabContextMenu {
+    pub tab_id: TabId,
+    pub screen_pos: Pos2,
+}
+
+/// Finite UI animation & sidebar interaction state (settles to `ControlFlow::Wait` at rest).
 #[derive(Default, Debug)]
 pub struct SidebarAnimState {
     pub closing_tabs: Vec<ClosingTabAnim>,
     pub menu_opened_at: Option<Instant>,
+    pub dragging_tab: Option<TabId>,
+    pub tab_context_menu: Option<TabContextMenu>,
 }
 
 impl SidebarAnimState {
@@ -77,6 +86,11 @@ pub enum UiAction {
     ReopenClosedTab,
     ActivateTab(TabId),
     CloseTab(TabId),
+    ReorderTab { tab_id: TabId, target_index: usize },
+    PinEssential(TabId),
+    UnpinEssential(TabId),
+    DuplicateTab(TabId),
+    ToggleMuteTab(TabId),
     OpenInternal { url: &'static str, title: &'static str },
     OpenFind,
     ZoomIn,

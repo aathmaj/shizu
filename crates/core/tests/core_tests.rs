@@ -137,3 +137,34 @@ fn essentials_slots_bind_activate_and_unbind_on_close() {
     assert_eq!(state.essentials()[0].tab_id, None);
     assert_eq!(state.essentials()[0].url, "https://cal.example");
 }
+
+#[test]
+fn reorder_duplicate_pin_and_user_protection() {
+    let mut state = BrowserState::new("Personal");
+    let ws = state.active_workspace_id();
+    let t1 = state.open_tab(ws, "One", "https://one.example", false).unwrap();
+    let t2 = state.open_tab(ws, "Two", "https://two.example", false).unwrap();
+    let t3 = state.open_tab(ws, "Three", "https://three.example", true).unwrap();
+
+    assert!(state.reorder_tab(t3, 0));
+    assert_eq!(state.active_workspace().tab_ids, vec![t3, t1, t2]);
+
+    let dup = state.duplicate_tab(t1).unwrap();
+    assert_eq!(state.active_workspace().tab_ids, vec![t3, t1, dup, t2]);
+    assert_eq!(state.active_tab_id(), Some(dup));
+
+    state.tab_mut(t1).unwrap().protection.is_user_protected = true;
+    let discarded = state.run_discard_pass(DiscardPolicy {
+        max_live_tabs: 1,
+        max_discards_per_pass: None,
+        protect_muted_audio: false,
+    });
+    assert!(!discarded.contains(&t1));
+    assert!(discarded.contains(&t2));
+
+    let slot = state.pin_tab_to_essentials(t1).unwrap();
+    assert!(state.is_pinned_essential(t1));
+    assert_eq!(state.essentials()[slot].tab_id, Some(t1));
+    assert!(state.unpin_essential_by_tab(t1));
+    assert!(!state.is_pinned_essential(t1));
+}
