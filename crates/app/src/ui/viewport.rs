@@ -1,5 +1,7 @@
-//! Sharp-cornered main webview viewport (`0px` corner radius, `0px` outer padding).
+//! Sharp-cornered main webview viewport (`0px` corner radius, `0px` outer padding)
+//! plus native `browser://*` / `chrome://*` internal pages.
 
+use adblock_engine::AdblockEngine;
 use core::{BrowserState, TabLifecycle};
 use egui::{
     pos2, Button, CentralPanel, Color32, CornerRadius, CursorIcon, Frame, Margin, Rect, RichText,
@@ -7,22 +9,37 @@ use egui::{
 };
 
 use crate::config::UiConfig;
+use crate::retro_audio::RetroAudio;
+use crate::storage::{Bookmark, DownloadEntry, HistoryEntry};
 use crate::theme::{Palette, CHROME_RADIUS, VIEWPORT_RADIUS};
+use crate::ui::internal_pages::{parse_internal_url, show_internal_page, InternalPageState};
+use crate::ui::invaders::InvadersGame;
 use crate::ui::UiAction;
 
-/// Renders the sharp-cornered main viewport area and returns its `Rect` in logical points.
+/// Renders the main viewport area (native internal page, opaque CEF webview, or New Tab standby)
+/// and returns its `Rect` in logical points.
+#[allow(clippy::too_many_arguments)]
 pub fn show_viewport(
     ui: &mut Ui,
     state: &BrowserState,
     config: &UiConfig,
+    adblock: &AdblockEngine,
     cef_texture: Option<TextureId>,
     webview_cursor: CursorIcon,
+    bookmarks: &[Bookmark],
+    history: &[HistoryEntry],
+    downloads: &[DownloadEntry],
+    page_state: &mut InternalPageState,
+    invaders: &mut InvadersGame,
+    audio: &mut RetroAudio,
     actions: &mut Vec<UiAction>,
 ) -> Rect {
     let p = Palette::for_mode(config.theme, config.accent);
 
     let active_tab = state.active_tab_id().and_then(|id| state.tab(id));
-    let has_opaque_page = cef_texture.is_some()
+    let internal_page = active_tab.and_then(|t| parse_internal_url(&t.url));
+    let has_opaque_page = internal_page.is_none()
+        && cef_texture.is_some()
         && active_tab.is_some_and(|t| !t.url.is_empty() && !t.is_discarded());
 
     let frame = Frame::new()
@@ -36,6 +53,25 @@ pub fn show_viewport(
         .corner_radius(CornerRadius::same(VIEWPORT_RADIUS));
 
     let resp = CentralPanel::default().frame(frame).show(ui, |ui| {
+        if let Some(page) = internal_page {
+            show_internal_page(
+                ui,
+                page,
+                state,
+                config,
+                adblock,
+                &p,
+                bookmarks,
+                history,
+                downloads,
+                page_state,
+                invaders,
+                audio,
+                actions,
+            );
+            return;
+        }
+
         let avail_rect = ui.available_rect_before_wrap();
 
         if let (Some(tex_id), Some(tab)) = (cef_texture, active_tab) {

@@ -43,11 +43,38 @@ pub enum AccentPreset {
     EvaAmber,
 }
 
+/// Default search engine for non-URL queries in the URL pill.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum SearchEngine {
+    DuckDuckGo,
+    BraveSearch,
+}
+
+impl SearchEngine {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::DuckDuckGo => "DuckDuckGo",
+            Self::BraveSearch => "Brave Search",
+        }
+    }
+
+    #[must_use]
+    pub fn search_url(self, encoded_query: &str) -> String {
+        match self {
+            Self::DuckDuckGo => format!("https://duckduckgo.com/?q={encoded_query}"),
+            Self::BraveSearch => format!("https://search.brave.com/search?q={encoded_query}"),
+        }
+    }
+}
+
 /// Persisted/session UI state that does not belong in `crates/core`.
 #[derive(Clone, Debug)]
 pub struct UiConfig {
     pub theme: ThemeMode,
     pub accent: AccentPreset,
+    pub search_engine: SearchEngine,
+    pub lru_max_live_tabs: usize,
     pub sidebar_collapsed: bool,
     pub adblock_enabled: bool,
 }
@@ -57,6 +84,8 @@ impl Default for UiConfig {
         Self {
             theme: ThemeMode::PureBlack,
             accent: AccentPreset::Default,
+            search_engine: SearchEngine::DuckDuckGo,
+            lru_max_live_tabs: 6,
             sidebar_collapsed: false,
             adblock_enabled: true,
         }

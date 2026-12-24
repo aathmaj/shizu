@@ -3,6 +3,8 @@
 #[cfg(feature = "cef")]
 mod cef_host;
 mod config;
+mod retro_audio;
+mod storage;
 mod theme;
 mod ui;
 
@@ -11,8 +13,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use adblock_engine::{extract_host, AdblockEngine};
-use core::{BrowserState, DiscardPolicy, TabLifecycle};
-use egui::{Context, CursorIcon, Rect, TextureId, ViewportId};
+use core::{BrowserState, DiscardPolicy, TabLifecycle, WorkspaceId};
+#[cfg(feature = "cef")]
+use core::TabId;
+use egui::{Context, CursorIcon, Id, Rect, TextureId, ViewportId};
 use egui_wgpu::winit::Painter;
 use egui_wgpu::{wgpu, RendererOptions, WgpuConfiguration};
 use egui_winit::winit::application::ApplicationHandler;
@@ -20,7 +24,7 @@ use egui_winit::winit::dpi::LogicalSize;
 use egui_winit::winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use egui_winit::winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use egui_winit::winit::keyboard::{Key, ModifiersState, NamedKey};
-use egui_winit::winit::window::{Window, WindowAttributes, WindowId};
+use egui_winit::winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
 
 #[cfg(feature = "cef")]
 use cef_host::{cef_modifiers, winit_key_to_vk, AppEvent, CefHost};
@@ -28,11 +32,17 @@ use cef_host::{cef_modifiers, winit_key_to_vk, AppEvent, CefHost};
 #[derive(Clone, Debug)]
 enum AppEvent {}
 
-use config::UiConfig;
+use config::{SearchEngine, UiConfig};
+use retro_audio::RetroAudio;
+use storage::{
+    load_bookmarks, save_bookmarks, Bookmark, DownloadEntry, HistoryEntry,
+};
 use theme::{apply_theme, load_fonts, Palette};
+use ui::internal_pages::{parse_internal_url, InternalPageState};
+use ui::invaders::InvadersGame;
 use ui::sidebar::show_sidebar;
 use ui::viewport::show_viewport;
-use ui::{SidebarAnimState, UiAction, UtilityPopover};
+use ui::{ClosingTabAnim, SidebarAnimState, UiAction, UtilityPopover};
 
 #[cfg(feature = "cef")]
 struct NativeOsrTexture {
@@ -60,6 +70,14 @@ struct BrowserApp {
     active_popover: Option<UtilityPopover>,
     anim: SidebarAnimState,
     next_repaint_at: Option<Instant>,
+
+    bookmarks: Vec<Bookmark>,
+    history: Vec<HistoryEntry>,
+    downloads: Vec<DownloadEntry>,
+    recently_closed: Vec<(WorkspaceId, String, String)>,
+    page_state: InternalPageState,
+    invaders: InvadersGame,
+    audio: RetroAudio,
 
     viewport_rect: Rect,
     pointer_pos: (f32, f32),
@@ -92,6 +110,7 @@ impl BrowserApp {
         let state = seed_mock_state();
         let adblock = AdblockEngine::with_cached_lists();
         let url_draft = active_tab_url(&state);
+        let bookmarks = load_bookmarks();
 
         Self {
             egui_ctx,
@@ -108,6 +127,13 @@ impl BrowserApp {
             active_popover: None,
             anim: SidebarAnimState::default(),
             next_repaint_at: None,
+            bookmarks,
+            history: Vec::new(),
+            downloads: Vec::new(),
+            recently_closed: Vec::new(),
+            page_state: InternalPageState::default(),
+            invaders: InvadersGame::default(),
+            audio: RetroAudio::default(),
             viewport_rect: Rect::NOTHING,
             pointer_pos: (0.0, 0.0),
             left_button_down: false,
@@ -252,6 +278,8 @@ impl BrowserApp {
         let active_id = self.state.active_tab_id();
 
         let mut frame_to_upload = None;
+        let mut offline_trigger: Option<(TabId, String)> = None;
+
         for upd in updates {
             if let Some(frame) = upd.frame {
                 if active_id == Some(upd.tab_id) {
@@ -263,11 +291,14 @@ impl BrowserApp {
                     self.webview_cursor = cursor;
                 }
             }
+            if let Some(err) = upd.offline_error {
+                offline_trigger = Some((upd.tab_id, err));
+            }
 
             let has_url = self
                 .state
                 .tab(upd.tab_id)
-                .is_some_and(|t| !t.url.is_empty());
+                .is_some_and(|t| !t.url.is_empty() && parse_internal_url(&t.url).is_none());
             if has_url {
                 if let Some(new_title) = upd.title {
                     if let Some(tab) = self.state.tab_mut(upd.tab_id) {
@@ -275,6 +306,11 @@ impl BrowserApp {
                     }
                 }
                 if let Some(new_url) = upd.url {
+                    let title = self
+                        .state
+                        .tab(upd.tab_id)
+                        .map_or_else(|| new_url.clone(), |t| t.title.clone());
+                    self.record_history(&title, &new_url);
                     if let Some(tab) = self.state.tab_mut(upd.tab_id) {
                         tab.url = new_url;
                     }
@@ -295,7 +331,22 @@ impl BrowserApp {
             }
         }
 
-        if let Some(frame) = frame_to_upload {
+        if let Some((tab_id, reason)) = offline_trigger {
+            if let Some(cef) = &self.cef_host {
+                cef.discard_tab(tab_id);
+            }
+            self.invaders.offline_reason = Some(reason);
+            self.invaders.restart();
+            if let Some(tab) = self.state.tab_mut(tab_id) {
+                tab.url = "browser://invaders".to_owned();
+                tab.title = "Invaders".to_owned();
+                tab.protection.is_loading = false;
+            }
+            if active_id == Some(tab_id) {
+                self.sync_url_draft();
+                self.clear_cef_texture();
+            }
+        } else if let Some(frame) = frame_to_upload {
             self.upload_osr_frame(frame);
         }
     }
@@ -303,6 +354,38 @@ impl BrowserApp {
     #[cfg(not(feature = "cef"))]
     fn poll_cef_updates(&mut self) {
         let _ = std::mem::size_of::<wgpu::TextureFormat>();
+    }
+
+    fn record_history(&mut self, title: &str, url: &str) {
+        if url.is_empty() || parse_internal_url(url).is_some() {
+            return;
+        }
+        if self.history.last().is_some_and(|h| h.url == url) {
+            return;
+        }
+        self.history.push(HistoryEntry {
+            title: title.to_owned(),
+            url: url.to_owned(),
+        });
+    }
+
+    fn open_or_focus_internal(&mut self, url: &str, title: &str) {
+        let active_ws = self.state.active_workspace_id();
+        let existing = self
+            .state
+            .active_workspace()
+            .tab_ids
+            .iter()
+            .copied()
+            .find(|&id| self.state.tab(id).is_some_and(|t| t.url == url));
+
+        if let Some(id) = existing {
+            self.apply_actions(vec![UiAction::ActivateTab(id)]);
+        } else {
+            self.state.open_tab(active_ws, title, url, true);
+            self.sync_url_draft();
+            self.activate_cef_for_current_tab();
+        }
     }
 
     fn apply_actions(&mut self, actions: Vec<UiAction>) -> bool {
@@ -338,29 +421,45 @@ impl BrowserApp {
                 UiAction::NavigateUrl(raw_input) => {
                     let trimmed = raw_input.trim();
                     if !trimmed.is_empty() {
-                        let normalized = normalize_or_search_url(trimmed);
+                        let normalized = normalize_or_search_url(trimmed, self.config.search_engine);
+                        let is_internal = parse_internal_url(&normalized).is_some();
+                        let title = if is_internal {
+                            internal_title(&normalized)
+                        } else {
+                            display_title_from_url(&normalized)
+                        };
                         let target_id = if let Some(tab_id) = self.state.active_tab_id() {
                             if let Some(tab) = self.state.tab_mut(tab_id) {
                                 tab.url = normalized.clone();
-                                tab.title = display_title_from_url(&normalized);
+                                tab.title = title.clone();
                                 tab.lifecycle = TabLifecycle::Live;
                                 tab.blocked_count = 0;
                             }
                             Some(tab_id)
                         } else {
                             let ws = self.state.active_workspace_id();
-                            let title = display_title_from_url(&normalized);
-                            self.state.open_tab(ws, title, normalized.clone(), true)
+                            self.state.open_tab(ws, title.clone(), normalized.clone(), true)
                         };
-                        self.sync_url_draft();
-                        self.focus_webview();
-                        #[cfg(feature = "cef")]
-                        if let (Some(cef), Some(tab_id)) = (&self.cef_host, target_id) {
-                            cef.set_active_tab(Some(tab_id));
-                            cef.navigate(tab_id, &normalized);
+
+                        if !is_internal {
+                            self.record_history(&title, &normalized);
+                        } else {
+                            self.invaders.offline_reason = None;
                         }
-                        #[cfg(not(feature = "cef"))]
-                        let _ = target_id;
+                        self.sync_url_draft();
+
+                        if is_internal {
+                            self.activate_cef_for_current_tab();
+                        } else {
+                            self.focus_webview();
+                            #[cfg(feature = "cef")]
+                            if let (Some(cef), Some(tab_id)) = (&self.cef_host, target_id) {
+                                cef.set_active_tab(Some(tab_id));
+                                cef.navigate(tab_id, &normalized);
+                            }
+                            #[cfg(not(feature = "cef"))]
+                            let _ = target_id;
+                        }
                     }
                 }
                 UiAction::ActivateEssential(slot_idx) => {
@@ -386,6 +485,15 @@ impl BrowserApp {
                     self.activate_cef_for_current_tab();
                 }
                 UiAction::CloseTab(tab_id) => {
+                    if let Some(tab) = self.state.tab(tab_id) {
+                        if !tab.url.is_empty() {
+                            self.recently_closed.push((
+                                tab.workspace_id,
+                                tab.title.clone(),
+                                tab.url.clone(),
+                            ));
+                        }
+                    }
                     #[cfg(feature = "cef")]
                     if let Some(cef) = &self.cef_host {
                         cef.discard_tab(tab_id);
@@ -426,9 +534,15 @@ impl BrowserApp {
                     self.config.accent = preset;
                     apply_theme(&self.egui_ctx, self.config.theme, self.config.accent);
                 }
+                UiAction::SetSearchEngine(eng) => {
+                    self.config.search_engine = eng;
+                }
+                UiAction::SetLruLimit(limit) => {
+                    self.config.lru_max_live_tabs = limit;
+                }
                 UiAction::DiscardIdleNow => {
                     let evicted = self.state.run_discard_pass(DiscardPolicy {
-                        max_live_tabs: 3,
+                        max_live_tabs: self.config.lru_max_live_tabs.min(3),
                         max_discards_per_pass: None,
                         protect_muted_audio: false,
                     });
@@ -440,6 +554,41 @@ impl BrowserApp {
                     }
                     #[cfg(not(feature = "cef"))]
                     let _ = evicted;
+                }
+                UiAction::DiscardTab(tab_id) => {
+                    if let Some(tab) = self.state.tab_mut(tab_id) {
+                        tab.lifecycle = TabLifecycle::Discarded;
+                    }
+                    #[cfg(feature = "cef")]
+                    if let Some(cef) = &self.cef_host {
+                        cef.discard_tab(tab_id);
+                    }
+                }
+                UiAction::ToggleTabProtect(tab_id) => {
+                    if let Some(tab) = self.state.tab_mut(tab_id) {
+                        tab.protection.has_dirty_forms = !tab.protection.has_dirty_forms;
+                    }
+                }
+                UiAction::AddBookmark { title, url } => {
+                    if !self.bookmarks.iter().any(|b| b.url == url) {
+                        self.bookmarks.push(Bookmark { title, url });
+                        save_bookmarks(&self.bookmarks);
+                    }
+                }
+                UiAction::RemoveBookmark(url) => {
+                    self.bookmarks.retain(|b| b.url != url);
+                    save_bookmarks(&self.bookmarks);
+                }
+                UiAction::ClearHistory => {
+                    self.history.clear();
+                }
+                UiAction::ClearDownloads => {
+                    self.downloads.clear();
+                }
+                UiAction::ClearBrowsingData => {
+                    self.history.clear();
+                    self.downloads.clear();
+                    self.recently_closed.clear();
                 }
             }
         }
@@ -473,7 +622,7 @@ impl BrowserApp {
         let active = self.state.active_tab_id().and_then(|id| {
             self.state
                 .tab(id)
-                .filter(|t| !t.url.is_empty())
+                .filter(|t| !t.url.is_empty() && parse_internal_url(&t.url).is_none())
                 .map(|t| (id, t.url.clone()))
         });
 
@@ -512,13 +661,49 @@ impl BrowserApp {
         self.url_draft = active_tab_url(&self.state);
     }
 
-    fn handle_shortcut(&mut self, event: &KeyEvent) -> bool {
+    fn cycle_tab(&mut self, forward: bool) {
+        let ws = self.state.active_workspace();
+        if ws.tab_ids.len() < 2 {
+            return;
+        }
+        let cur_idx = ws
+            .active_tab
+            .and_then(|id| ws.tab_ids.iter().position(|&t| t == id))
+            .unwrap_or(0);
+        let next_idx = if forward {
+            (cur_idx + 1) % ws.tab_ids.len()
+        } else {
+            (cur_idx + ws.tab_ids.len() - 1) % ws.tab_ids.len()
+        };
+        let next_id = ws.tab_ids[next_idx];
+        self.apply_actions(vec![UiAction::ActivateTab(next_id)]);
+    }
+
+    fn handle_shortcut(&mut self, event: &KeyEvent, window: &Window) -> bool {
         if event.state != ElementState::Pressed {
             return false;
         }
 
-        if self.modifiers.control_key() {
+        let ctrl = self.modifiers.control_key();
+        let shift = self.modifiers.shift_key();
+        let alt = self.modifiers.alt_key();
+
+        if ctrl {
             match &event.logical_key {
+                Key::Character(c) if c.eq_ignore_ascii_case("t") && shift => {
+                    if let Some((ws_id, title, url)) = self.recently_closed.pop() {
+                        let target_ws = if self.state.workspace(ws_id).is_some() {
+                            ws_id
+                        } else {
+                            self.state.active_workspace_id()
+                        };
+                        self.state.switch_workspace(target_ws);
+                        self.state.open_tab(target_ws, title, url, true);
+                        self.sync_url_draft();
+                        self.activate_cef_for_current_tab();
+                        return true;
+                    }
+                }
                 Key::Character(c) if c.eq_ignore_ascii_case("t") => {
                     self.apply_actions(vec![UiAction::NewTab]);
                     return true;
@@ -526,7 +711,7 @@ impl BrowserApp {
                 Key::Character(c) if c.eq_ignore_ascii_case("w") => {
                     if let Some(tab_id) = self.state.active_tab_id() {
                         if let Some(tab) = self.state.tab(tab_id) {
-                            self.anim.closing_tabs.push(ui::ClosingTabAnim {
+                            self.anim.closing_tabs.push(ClosingTabAnim {
                                 title: tab.title.clone(),
                                 started_at: Instant::now(),
                                 burst_origin: egui::pos2(220.0, 220.0),
@@ -536,20 +721,106 @@ impl BrowserApp {
                         return true;
                     }
                 }
+                Key::Named(NamedKey::Tab) => {
+                    self.cycle_tab(!shift);
+                    return true;
+                }
+                Key::Character(c) if c.len() == 1 && ('1'..='9').contains(&c.chars().next().unwrap()) => {
+                    let digit = c.chars().next().unwrap().to_digit(10).unwrap() as usize;
+                    let ids = &self.state.active_workspace().tab_ids;
+                    if !ids.is_empty() {
+                        let idx = if digit == 9 {
+                            ids.len() - 1
+                        } else {
+                            (digit - 1).min(ids.len() - 1)
+                        };
+                        let id = ids[idx];
+                        self.apply_actions(vec![UiAction::ActivateTab(id)]);
+                        return true;
+                    }
+                }
                 Key::Character(c) if c.eq_ignore_ascii_case("l") => {
                     self.focus_url_bar();
                     return true;
                 }
                 Key::Character(c) if c.eq_ignore_ascii_case("r") => {
-                    self.apply_actions(vec![UiAction::Reload]);
+                    if shift {
+                        #[cfg(feature = "cef")]
+                        if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                            cef.reload_ignore_cache(tab_id);
+                        }
+                    } else {
+                        self.apply_actions(vec![UiAction::Reload]);
+                    }
+                    return true;
+                }
+                Key::Character(c) if c.eq_ignore_ascii_case("d") => {
+                    if let Some(tab_id) = self.state.active_tab_id() {
+                        if let Some(tab) = self.state.tab(tab_id) {
+                            if !tab.url.is_empty() {
+                                let url = tab.url.clone();
+                                let title = tab.title.clone();
+                                if self.bookmarks.iter().any(|b| b.url == url) {
+                                    self.apply_actions(vec![UiAction::RemoveBookmark(url)]);
+                                } else {
+                                    self.apply_actions(vec![UiAction::AddBookmark { title, url }]);
+                                }
+                                return true;
+                            }
+                        }
+                    }
+                }
+                Key::Character(c) if c.eq_ignore_ascii_case("h") => {
+                    self.open_or_focus_internal("browser://history", "History");
+                    return true;
+                }
+                Key::Character(c) if c.eq_ignore_ascii_case("j") => {
+                    self.open_or_focus_internal("browser://downloads", "Downloads");
+                    return true;
+                }
+                Key::Character(c) if shift && (c.eq_ignore_ascii_case("o") || c.eq_ignore_ascii_case("b")) => {
+                    self.open_or_focus_internal("browser://bookmarks", "Bookmarks");
+                    return true;
+                }
+                Key::Character(c) if c == "," => {
+                    self.open_or_focus_internal("browser://settings", "Settings");
+                    return true;
+                }
+                Key::Character(c) if c.eq_ignore_ascii_case("b") || (shift && c.eq_ignore_ascii_case("s")) => {
+                    self.apply_actions(vec![UiAction::ToggleSidebar]);
+                    return true;
+                }
+                Key::Character(c) if c == "=" || c == "+" => {
+                    #[cfg(feature = "cef")]
+                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                        cef.zoom_delta(tab_id, 0.5);
+                    }
+                    return true;
+                }
+                Key::Character(c) if c == "-" => {
+                    #[cfg(feature = "cef")]
+                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                        cef.zoom_delta(tab_id, -0.5);
+                    }
+                    return true;
+                }
+                Key::Character(c) if c == "0" => {
+                    #[cfg(feature = "cef")]
+                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                        cef.zoom_reset(tab_id);
+                    }
                     return true;
                 }
                 _ => {}
             }
         }
 
-        if self.modifiers.alt_key() {
+        if alt {
             match &event.logical_key {
+                Key::Character(c) if c.eq_ignore_ascii_case("d") => {
+                    self.focus_url_bar();
+                    return true;
+                }
                 Key::Named(NamedKey::ArrowLeft) => {
                     self.apply_actions(vec![UiAction::Back]);
                     return true;
@@ -562,9 +833,38 @@ impl BrowserApp {
             }
         }
 
-        if matches!(event.logical_key, Key::Named(NamedKey::F5)) {
-            self.apply_actions(vec![UiAction::Reload]);
-            return true;
+        match &event.logical_key {
+            Key::Named(NamedKey::F5) => {
+                self.apply_actions(vec![UiAction::Reload]);
+                return true;
+            }
+            Key::Named(NamedKey::F9) => {
+                self.apply_actions(vec![UiAction::ToggleSidebar]);
+                return true;
+            }
+            Key::Named(NamedKey::F11) => {
+                let next = if window.fullscreen().is_some() {
+                    None
+                } else {
+                    Some(Fullscreen::Borderless(None))
+                };
+                window.set_fullscreen(next);
+                return true;
+            }
+            Key::Named(NamedKey::Escape) => {
+                if self.active_popover.is_some() {
+                    self.active_popover = None;
+                    return true;
+                }
+                let url_focused = self
+                    .egui_ctx
+                    .memory(|m| m.has_focus(Id::unique("compact_url_pill")));
+                if url_focused {
+                    self.focus_webview();
+                    return true;
+                }
+            }
+            _ => {}
         }
 
         false
@@ -607,6 +907,14 @@ impl BrowserApp {
             let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) else {
                 return;
             };
+            let is_internal = self
+                .state
+                .tab(tab_id)
+                .is_some_and(|t| t.url.is_empty() || parse_internal_url(&t.url).is_some());
+            if is_internal {
+                return;
+            }
+
             let mods = cef_modifiers(self.modifiers, self.left_button_down);
 
             match event {
@@ -752,7 +1060,7 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
         }
 
         if let WindowEvent::KeyboardInput { event: key_ev, .. } = &event {
-            if self.handle_shortcut(key_ev) {
+            if self.handle_shortcut(key_ev, &window) {
                 window.request_redraw();
                 return;
             }
@@ -812,8 +1120,15 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                         ui,
                         &self.state,
                         &self.config,
+                        &self.adblock,
                         tex_id,
                         self.webview_cursor,
+                        &self.bookmarks,
+                        &self.history,
+                        &self.downloads,
+                        &mut self.page_state,
+                        &mut self.invaders,
+                        &mut self.audio,
                         &mut actions,
                     );
                 });
@@ -885,7 +1200,7 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
     }
 }
 
-fn normalize_or_search_url(raw: &str) -> String {
+fn normalize_or_search_url(raw: &str, engine: SearchEngine) -> String {
     if raw.contains("://") {
         return raw.to_owned();
     }
@@ -897,7 +1212,20 @@ fn normalize_or_search_url(raw: &str) -> String {
             return format!("https://{raw}");
         }
     }
-    format!("https://duckduckgo.com/?q={}", percent_encode_query(raw))
+    engine.search_url(&percent_encode_query(raw))
+}
+
+fn internal_title(url: &str) -> String {
+    match parse_internal_url(url) {
+        Some(ui::internal_pages::InternalPage::Settings) => "Settings".to_owned(),
+        Some(ui::internal_pages::InternalPage::Bookmarks) => "Bookmarks".to_owned(),
+        Some(ui::internal_pages::InternalPage::History) => "History".to_owned(),
+        Some(ui::internal_pages::InternalPage::Downloads) => "Downloads".to_owned(),
+        Some(ui::internal_pages::InternalPage::Discards) => "Tab Discards".to_owned(),
+        Some(ui::internal_pages::InternalPage::About) => "Internal URLs".to_owned(),
+        Some(ui::internal_pages::InternalPage::Invaders) => "Invaders".to_owned(),
+        None => url.to_owned(),
+    }
 }
 
 fn percent_encode_query(input: &str) -> String {

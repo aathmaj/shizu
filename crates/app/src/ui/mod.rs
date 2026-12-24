@@ -1,6 +1,8 @@
 //! Reactive `egui` 0.38.1 UI components and finite EVA-UI transition state.
 
 pub mod icons;
+pub mod internal_pages;
+pub mod invaders;
 pub mod sidebar;
 pub mod viewport;
 
@@ -9,7 +11,7 @@ use std::time::{Duration, Instant};
 use core::{TabId, WorkspaceId};
 use egui::Pos2;
 
-use crate::config::{AccentPreset, ThemeMode};
+use crate::config::{AccentPreset, SearchEngine, ThemeMode};
 
 /// Which bottom-strip utility popover is currently open, if any.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -84,5 +86,14 @@ pub enum UiAction {
     ToggleAdblockDefault,
     SetTheme(ThemeMode),
     SetAccent(AccentPreset),
+    SetSearchEngine(SearchEngine),
+    SetLruLimit(usize),
     DiscardIdleNow,
+    DiscardTab(TabId),
+    ToggleTabProtect(TabId),
+    AddBookmark { title: String, url: String },
+    RemoveBookmark(String),
+    ClearHistory,
+    ClearDownloads,
+    ClearBrowsingData,
 }

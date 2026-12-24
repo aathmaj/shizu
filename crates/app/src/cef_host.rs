@@ -50,6 +50,7 @@ pub struct CefTabUpdate {
     pub is_loading: Option<bool>,
     pub cursor: Option<CursorIcon>,
     pub blocked_count: Option<u32>,
+    pub offline_error: Option<String>,
 }
 
 #[derive(Default)]
@@ -64,6 +65,7 @@ struct TabBrowser {
     cursor_dirty: bool,
     blocked_count: u32,
     blocked_dirty: bool,
+    offline_error: Option<String>,
 }
 
 #[derive(Default)]
@@ -355,6 +357,44 @@ wrap_load_handler! {
             let code = CefString::from(script.as_str());
             let script_url = CefString::from("adblock://cosmetic");
             frame.execute_java_script(Some(&code), Some(&script_url), 1);
+        }
+
+        fn on_load_error(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            error_code: Errorcode,
+            error_text: Option<&CefString>,
+            failed_url: Option<&CefString>,
+        ) {
+            if frame.is_none_or(|f| f.is_main() == 0) || error_code == Errorcode::ABORTED {
+                return;
+            }
+            let is_offline = error_code == Errorcode::INTERNET_DISCONNECTED
+                || error_code == Errorcode::NAME_NOT_RESOLVED
+                || error_code == Errorcode::CONNECTION_REFUSED
+                || error_code == Errorcode::CONNECTION_FAILED
+                || error_code == Errorcode::ADDRESS_UNREACHABLE;
+            if !is_offline {
+                return;
+            }
+            let err_str = error_text
+                .map(|s| s.to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "NO_CONNECTION".to_owned());
+            let url_str = failed_url.map(|s| s.to_string()).unwrap_or_default();
+            let msg = if url_str.is_empty() {
+                err_str
+            } else {
+                format!("{err_str} ({url_str})")
+            };
+            {
+                let mut guard = self.shared.inner.lock().unwrap();
+                if let Some(tb) = guard.tabs.get_mut(&self.tab_id) {
+                    tb.offline_error = Some(msg);
+                }
+            }
+            self.shared.notify_if_active(self.tab_id);
         }
     }
 }
@@ -754,6 +794,29 @@ impl CefHost {
         }
     }
 
+    pub fn reload_ignore_cache(&self, tab_id: TabId) {
+        if let Some(browser) = self.browser_for(tab_id) {
+            browser.reload_ignore_cache();
+        }
+    }
+
+    pub fn zoom_delta(&self, tab_id: TabId, delta: f64) {
+        if let Some(browser) = self.browser_for(tab_id) {
+            if let Some(host) = browser.host() {
+                let next = (host.zoom_level() + delta).clamp(-5.0, 5.0);
+                host.set_zoom_level(next);
+            }
+        }
+    }
+
+    pub fn zoom_reset(&self, tab_id: TabId) {
+        if let Some(browser) = self.browser_for(tab_id) {
+            if let Some(host) = browser.host() {
+                host.set_zoom_level(0.0);
+            }
+        }
+    }
+
     pub fn send_mouse_move(&self, tab_id: TabId, x: i32, y: i32, modifiers: u32) {
         if let Some(browser) = self.browser_for(tab_id) {
             if let Some(host) = browser.host() {
@@ -854,6 +917,7 @@ impl CefHost {
             let title = tb.pending_title.take();
             let url = tb.pending_url.take();
             let is_loading = tb.is_loading.take();
+            let offline_error = tb.offline_error.take();
             let blocked_count = if tb.blocked_dirty {
                 tb.blocked_dirty = false;
                 Some(tb.blocked_count)
@@ -867,6 +931,7 @@ impl CefHost {
                 || url.is_some()
                 || is_loading.is_some()
                 || blocked_count.is_some()
+                || offline_error.is_some()
             {
                 out.push(CefTabUpdate {
                     tab_id,
@@ -876,6 +941,7 @@ impl CefHost {
                     is_loading,
                     cursor,
                     blocked_count,
+                    offline_error,
                 });
             }
         }
