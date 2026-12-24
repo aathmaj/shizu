@@ -1,11 +1,11 @@
 //! Lightweight UI preferences kept strictly in `crates/app`.
 
-/// Flat color theme mode.
+/// Flat/translucent color theme mode.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ThemeMode {
-    /// Crisp `#000000` pure-black dark mode (default).
+    /// Crisp `#000000` pure-black translucent dark mode (default).
     PureBlack,
-    /// Neutral dark mode (`#161618`).
+    /// Neutral translucent dark mode (`#0E0E10`).
     Dark,
     /// Flat light mode (`#F5F5F7`).
     Light,
@@ -22,22 +22,32 @@ impl ThemeMode {
         };
     }
 
-    /// Short display label for the bottom utility strip.
+    /// Short display label.
     #[allow(dead_code)]
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::PureBlack => "OLED",
+            Self::PureBlack => "Pure Black",
             Self::Dark => "Dark",
             Self::Light => "Light",
         }
     }
 }
 
+/// Highlight accent preset for active indicators and EVA-UI tactical ticks.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum AccentPreset {
+    /// Default cool blue (`#5E9BFF`).
+    Default,
+    /// Evangelion UI Amber (`#FF9A1F`).
+    EvaAmber,
+}
+
 /// Persisted/session UI state that does not belong in `crates/core`.
 #[derive(Clone, Debug)]
 pub struct UiConfig {
     pub theme: ThemeMode,
+    pub accent: AccentPreset,
     pub sidebar_collapsed: bool,
     pub adblock_enabled: bool,
 }
@@ -46,6 +56,7 @@ impl Default for UiConfig {
     fn default() -> Self {
         Self {
             theme: ThemeMode::PureBlack,
+            accent: AccentPreset::Default,
             sidebar_collapsed: false,
             adblock_enabled: true,
         }

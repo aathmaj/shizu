@@ -3,19 +3,20 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke, Visuals};
+use egui::{pos2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Painter, Rect, Stroke, Visuals};
 
-use crate::config::ThemeMode;
+use crate::config::{AccentPreset, ThemeMode};
 
-/// Base 4px layout grid unit (4 / 8 / 12 rhythm).
+/// Base 4px layout grid unit.
 pub const BASE_GRID: f32 = 4.0;
-pub const SPACING_SM: f32 = 4.0;
-pub const SPACING_MD: f32 = 8.0;
-pub const SPACING_LG: f32 = 12.0;
-/// 4px corner rounding on sidebar chrome controls.
-pub const CHROME_RADIUS: f32 = 4.0;
+/// 4px uniform gap between Essentials tiles and tab rows.
+pub const SPACING_ITEM: f32 = 4.0;
+/// 8px uniform vertical gap between major sidebar sections.
+pub const SPACING_SECTION: f32 = 8.0;
+/// 4px corner rounding on every chrome element.
+pub const CHROME_RADIUS: u8 = 4;
 /// 0px sharp corners on the inner webview viewport.
-pub const VIEWPORT_RADIUS: f32 = 0.0;
+pub const VIEWPORT_RADIUS: u8 = 0;
 
 pub const SIDEBAR_EXPANDED_WIDTH: f32 = 248.0;
 pub const SIDEBAR_COLLAPSED_WIDTH: f32 = 54.0;
@@ -49,25 +50,30 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// Returns the palette for `mode`.
+    /// Returns the palette for `mode` and `accent`.
     #[must_use]
-    pub fn for_mode(mode: ThemeMode) -> Self {
+    pub fn for_mode(mode: ThemeMode, accent_preset: AccentPreset) -> Self {
+        let accent = match (mode, accent_preset) {
+            (_, AccentPreset::EvaAmber) => Color32::from_rgb(0xFF, 0x9A, 0x1F),
+            (ThemeMode::Light, AccentPreset::Default) => Color32::from_rgb(0x25, 0x63, 0xEB),
+            (_, AccentPreset::Default) => Color32::from_rgb(0x5E, 0x9B, 0xFF),
+        };
         match mode {
             ThemeMode::PureBlack => Self {
                 is_dark: true,
                 clear_rgba: [0.0, 0.0, 0.0, 0.72],
                 sidebar_bg: Color32::TRANSPARENT,
                 viewport_bg: Color32::TRANSPARENT,
-                popover_bg: Color32::from_rgba_unmultiplied(0x0A, 0x0A, 0x0A, 225),
+                popover_bg: Color32::from_rgba_unmultiplied(0x0A, 0x0A, 0x0A, 228),
                 surface_elevated: Color32::from_rgba_unmultiplied(0x12, 0x12, 0x12, 190),
                 surface_hover: Color32::from_rgba_unmultiplied(0x22, 0x22, 0x22, 195),
                 surface_active: Color32::from_rgba_unmultiplied(0x2E, 0x2E, 0x2E, 210),
                 border: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 24),
-                border_contrast: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 48),
+                border_contrast: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 52),
                 text_primary: Color32::from_rgb(0xF2, 0xF2, 0xF2),
                 text_secondary: Color32::from_rgb(0xA6, 0xA6, 0xA6),
                 text_discarded: Color32::from_rgb(0x6E, 0x6E, 0x6E),
-                accent: Color32::from_rgb(0x5E, 0x9B, 0xFF),
+                accent,
                 danger: Color32::from_rgb(0xFF, 0x5C, 0x5C),
             },
             ThemeMode::Dark => Self {
@@ -89,7 +95,7 @@ impl Palette {
                 text_primary: Color32::from_rgb(0xF0, 0xF0, 0xF2),
                 text_secondary: Color32::from_rgb(0xA2, 0xA2, 0xAC),
                 text_discarded: Color32::from_rgb(0x6C, 0x6C, 0x76),
-                accent: Color32::from_rgb(0x5E, 0x9B, 0xFF),
+                accent,
                 danger: Color32::from_rgb(0xFF, 0x5C, 0x5C),
             },
             ThemeMode::Light => Self {
@@ -106,23 +112,23 @@ impl Palette {
                 text_primary: Color32::from_rgb(0x18, 0x18, 0x1B),
                 text_secondary: Color32::from_rgb(0x62, 0x62, 0x6B),
                 text_discarded: Color32::from_rgb(0x8E, 0x8E, 0x98),
-                accent: Color32::from_rgb(0x25, 0x63, 0xEB),
+                accent,
                 danger: Color32::from_rgb(0xDC, 0x26, 0x26),
             },
         }
     }
 }
 
-/// Applies `egui` visuals for `mode` with 100ms finite transitions.
-pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
-    let p = Palette::for_mode(mode);
+/// Applies `egui` visuals for `mode` and `accent` with 90ms finite transitions.
+pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, accent: AccentPreset) {
+    let p = Palette::for_mode(mode, accent);
     let mut visuals = if p.is_dark {
         Visuals::dark()
     } else {
         Visuals::light()
     };
 
-    let radius = CornerRadius::same(CHROME_RADIUS as u8);
+    let radius = CornerRadius::same(CHROME_RADIUS);
     visuals.window_corner_radius = radius;
     visuals.menu_corner_radius = radius;
     visuals.window_fill = p.popover_bg;
@@ -166,9 +172,33 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     ctx.set_theme(egui_theme);
     ctx.style_mut_of(egui_theme, |style| {
         style.visuals = visuals;
-        style.animation_time = 0.10;
+        style.animation_time = 0.09;
         style.spacing.item_spacing = egui::vec2(BASE_GRID, BASE_GRID);
     });
+}
+
+/// Cubic ease-out (`0.0..=1.0` -> `0.0..=1.0`).
+#[must_use]
+pub fn ease_out_cubic(t: f32) -> f32 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
+}
+
+/// Paints crisp 1px EVA-UI tactical corner ticks on a rect.
+pub fn paint_corner_ticks(painter: &Painter, rect: Rect, len: f32, color: Color32) {
+    let s = Stroke::new(1.0, color);
+    let l = rect.left().round();
+    let r = rect.right().round();
+    let t = rect.top().round();
+    let b = rect.bottom().round();
+    painter.line_segment([pos2(l, t + len), pos2(l, t)], s);
+    painter.line_segment([pos2(l, t), pos2(l + len, t)], s);
+    painter.line_segment([pos2(r - len, t), pos2(r, t)], s);
+    painter.line_segment([pos2(r, t), pos2(r, t + len)], s);
+    painter.line_segment([pos2(l, b - len), pos2(l, b)], s);
+    painter.line_segment([pos2(l, b), pos2(l + len, b)], s);
+    painter.line_segment([pos2(r - len, b), pos2(r, b)], s);
+    painter.line_segment([pos2(r, b - len), pos2(r, b)], s);
 }
 
 /// Linearly interpolates between two `Color32` values (`t` clamped to `0.0..=1.0`).

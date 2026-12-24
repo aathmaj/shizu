@@ -2,8 +2,8 @@
 
 use core::{BrowserState, TabLifecycle};
 use egui::{
-    pos2, Button, CentralPanel, Color32, CornerRadius, Frame, Margin, Rect, RichText, Sense,
-    Stroke, TextureId, Ui, Vec2,
+    pos2, Button, CentralPanel, Color32, CornerRadius, CursorIcon, Frame, Margin, Rect, RichText,
+    Sense, Stroke, TextureId, Ui, Vec2,
 };
 
 use crate::config::UiConfig;
@@ -16,9 +16,10 @@ pub fn show_viewport(
     state: &BrowserState,
     config: &UiConfig,
     cef_texture: Option<TextureId>,
+    webview_cursor: CursorIcon,
     actions: &mut Vec<UiAction>,
 ) -> Rect {
-    let p = Palette::for_mode(config.theme);
+    let p = Palette::for_mode(config.theme, config.accent);
 
     let active_tab = state.active_tab_id().and_then(|id| state.tab(id));
     let has_opaque_page = cef_texture.is_some()
@@ -32,20 +33,24 @@ pub fn show_viewport(
         })
         .inner_margin(Margin::ZERO)
         .outer_margin(Margin::ZERO)
-        .corner_radius(CornerRadius::same(VIEWPORT_RADIUS as u8));
+        .corner_radius(CornerRadius::same(VIEWPORT_RADIUS));
 
     let resp = CentralPanel::default().frame(frame).show(ui, |ui| {
         let avail_rect = ui.available_rect_before_wrap();
 
         if let (Some(tex_id), Some(tab)) = (cef_texture, active_tab) {
             if !tab.url.is_empty() && !tab.is_discarded() {
-                let (rect, _) = ui.allocate_exact_size(avail_rect.size(), Sense::click_and_drag());
+                let (rect, resp) =
+                    ui.allocate_exact_size(avail_rect.size(), Sense::click_and_drag());
                 ui.painter().image(
                     tex_id,
                     rect,
                     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                     Color32::WHITE,
                 );
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(webview_cursor);
+                }
                 return;
             }
         }
@@ -65,6 +70,13 @@ pub fn show_viewport(
 
                 if tab.url.is_empty() {
                     ui.label(
+                        RichText::new("STANDBY")
+                            .size(10.5)
+                            .monospace()
+                            .color(p.accent),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
                         RichText::new("New Tab")
                             .size(22.0)
                             .strong()
@@ -80,7 +92,7 @@ pub fn show_viewport(
                 }
 
                 let (status_text, status_color) = match tab.lifecycle {
-                    TabLifecycle::Live => ("LIVE RENDERER", p.accent),
+                    TabLifecycle::Live => ("LIVE", p.accent),
                     TabLifecycle::Discarded => ("DISCARDED (0 MB)", p.text_discarded),
                 };
 
@@ -119,7 +131,7 @@ pub fn show_viewport(
                     )
                     .fill(p.surface_active)
                     .stroke(Stroke::new(1.0, p.border_contrast))
-                    .corner_radius(CornerRadius::same(CHROME_RADIUS as u8))
+                    .corner_radius(CornerRadius::same(CHROME_RADIUS))
                     .min_size(Vec2::new(150.0, 32.0));
 
                     if ui.add(wake_btn).clicked() {

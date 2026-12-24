@@ -1,11 +1,14 @@
-//! CEF Off-Screen Rendering (OSR) host, subprocess hook, and adblock integration.
+//! CEF Off-Screen Rendering (OSR) host, persistent profile, input, and adblock integration.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use adblock_engine::AdblockEngine;
 use cef::args::Args;
 use cef::*;
+use egui::CursorIcon;
 use egui_winit::winit::event_loop::EventLoopProxy;
+use egui_winit::winit::keyboard::{Key, ModifiersState, NamedKey};
 
 /// Custom wake-up event sent from CEF's UI thread to `winit` (reactive, zero polling).
 #[derive(Clone, Debug)]
@@ -20,12 +23,22 @@ pub struct OsrFrame {
     pub bgra: Vec<u8>,
 }
 
+/// Updates drained from CEF on `RedrawRequested`.
+pub struct CefUpdates {
+    pub frame: Option<OsrFrame>,
+    pub title: Option<String>,
+    pub url: Option<String>,
+    pub is_loading: Option<bool>,
+    pub cursor: Option<CursorIcon>,
+}
+
 #[derive(Default)]
 struct CefShared {
     latest_frame: Option<OsrFrame>,
     pending_title: Option<String>,
     pending_url: Option<String>,
     is_loading: Option<bool>,
+    pending_cursor: Option<CursorIcon>,
     view_width: u32,
     view_height: u32,
     scale_factor: f32,
@@ -158,6 +171,19 @@ wrap_display_handler! {
                     self.shared.notify();
                 }
             }
+        }
+
+        fn on_cursor_change(
+            &self,
+            _browser: Option<&mut Browser>,
+            _cursor: ::std::os::raw::c_ulong,
+            type_: CursorType,
+            _custom_cursor_info: Option<&CursorInfo>,
+        ) -> i32 {
+            let icon = map_cef_cursor(type_);
+            self.shared.inner.lock().unwrap().pending_cursor = Some(icon);
+            self.shared.notify();
+            1
         }
     }
 }
@@ -298,7 +324,8 @@ pub struct CefHost {
 }
 
 impl CefHost {
-    /// Initializes CEF in OSR (`windowless_rendering_enabled`) + `Alloy` style.
+    /// Initializes CEF in OSR (`windowless_rendering_enabled`) + `Alloy` style
+    /// with a persistent XDG profile directory.
     pub fn new(
         adblock: Arc<AdblockEngine>,
         proxy: EventLoopProxy<AppEvent>,
@@ -307,12 +334,21 @@ impl CefHost {
         height: u32,
         scale_factor: f32,
     ) -> Result<Self, String> {
+        let profile_dir = persistent_profile_dir();
+        if let Err(err) = std::fs::create_dir_all(&profile_dir) {
+            return Err(format!("failed to create CEF profile dir {}: {err}", profile_dir.display()));
+        }
+        let profile_str = profile_dir.to_string_lossy().into_owned();
+
         let args = Args::new();
         let mut app = BrowserCefApp::new();
         let settings = Settings {
             windowless_rendering_enabled: 1,
             multi_threaded_message_loop: 1,
             no_sandbox: 1,
+            persist_session_cookies: 1,
+            root_cache_path: CefString::from(profile_str.as_str()),
+            cache_path: CefString::from(profile_str.as_str()),
             ..Default::default()
         };
 
@@ -390,6 +426,14 @@ impl CefHost {
         }
     }
 
+    pub fn set_focus(&self, focused: bool) {
+        if let Some(browser) = self.shared.browser.lock().unwrap().as_ref() {
+            if let Some(host) = browser.host() {
+                host.set_focus(i32::from(focused));
+            }
+        }
+    }
+
     pub fn navigate(&self, url: &str) {
         if let Some(browser) = self.shared.browser.lock().unwrap().as_ref() {
             if let Some(frame) = browser.main_frame() {
@@ -417,67 +461,91 @@ impl CefHost {
         }
     }
 
-    pub fn send_mouse_move(&self, x: i32, y: i32) {
+    pub fn send_mouse_move(&self, x: i32, y: i32, modifiers: u32) {
         if let Some(browser) = self.shared.browser.lock().unwrap().as_ref() {
             if let Some(host) = browser.host() {
-                let ev = MouseEvent {
-                    x,
-                    y,
-                    modifiers: 0,
-                };
+                let ev = MouseEvent { x, y, modifiers };
                 host.send_mouse_move_event(Some(&ev), 0);
             }
         }
     }
 
-    pub fn send_mouse_click(&self, x: i32, y: i32, button: MouseButtonType, up: bool) {
+    pub fn send_mouse_click(
+        &self,
+        x: i32,
+        y: i32,
+        button: MouseButtonType,
+        up: bool,
+        click_count: i32,
+        modifiers: u32,
+    ) {
         if let Some(browser) = self.shared.browser.lock().unwrap().as_ref() {
             if let Some(host) = browser.host() {
-                let ev = MouseEvent {
-                    x,
-                    y,
-                    modifiers: 0,
-                };
-                host.send_mouse_click_event(Some(&ev), button, i32::from(up), 1);
+                let ev = MouseEvent { x, y, modifiers };
+                host.send_mouse_click_event(Some(&ev), button, i32::from(up), click_count);
             }
         }
     }
 
-    pub fn send_mouse_wheel(&self, x: i32, y: i32, dx: i32, dy: i32) {
+    pub fn send_mouse_wheel(&self, x: i32, y: i32, dx: i32, dy: i32, modifiers: u32) {
         if let Some(browser) = self.shared.browser.lock().unwrap().as_ref() {
             if let Some(host) = browser.host() {
-                let ev = MouseEvent {
-                    x,
-                    y,
-                    modifiers: 0,
-                };
+                let ev = MouseEvent { x, y, modifiers };
                 host.send_mouse_wheel_event(Some(&ev), dx, dy);
             }
         }
     }
 
-    pub fn send_char(&self, ch: char) {
+    pub fn send_key_event(
+        &self,
+        pressed: bool,
+        windows_vk: i32,
+        text_char: Option<char>,
+        modifiers: u32,
+    ) {
         if let Some(browser) = self.shared.browser.lock().unwrap().as_ref() {
             if let Some(host) = browser.host() {
                 let ev = KeyEvent {
-                    type_: KeyEventType::CHAR,
-                    character: ch as u16,
-                    unmodified_character: ch as u16,
+                    size: std::mem::size_of::<KeyEvent>(),
+                    type_: if pressed {
+                        KeyEventType::RAWKEYDOWN
+                    } else {
+                        KeyEventType::KEYUP
+                    },
+                    modifiers,
+                    windows_key_code: windows_vk,
                     ..Default::default()
                 };
                 host.send_key_event(Some(&ev));
+
+                let has_cmd = (modifiers & (4 | 8)) != 0;
+                if pressed && !has_cmd {
+                    if let Some(ch) = text_char {
+                        let char_ev = KeyEvent {
+                            size: std::mem::size_of::<KeyEvent>(),
+                            type_: KeyEventType::CHAR,
+                            modifiers,
+                            windows_key_code: ch as i32,
+                            character: ch as u16,
+                            unmodified_character: ch as u16,
+                            ..Default::default()
+                        };
+                        host.send_key_event(Some(&char_ev));
+                    }
+                }
             }
         }
     }
 
-    pub fn take_updates(&self) -> (Option<OsrFrame>, Option<String>, Option<String>, Option<bool>) {
+    pub fn take_updates(&self) -> CefUpdates {
         let mut guard = self.shared.inner.lock().unwrap();
-        (
-            guard.latest_frame.take(),
-            guard.pending_title.take(),
-            guard.pending_url.take(),
-            guard.is_loading.take(),
-        )
+        CefUpdates {
+            frame: guard.latest_frame.take(),
+            title: guard.pending_title.take(),
+            url: guard.pending_url.take(),
+            is_loading: guard.is_loading.take(),
+            cursor: guard.pending_cursor.take(),
+        }
     }
 
     pub fn shutdown(self) {
@@ -487,6 +555,119 @@ impl CefHost {
             }
         }
         shutdown();
+    }
+}
+
+/// Converts `winit` modifiers and mouse button state into CEF `EVENTFLAG_*` bitmask.
+#[must_use]
+pub fn cef_modifiers(mods: ModifiersState, left_down: bool) -> u32 {
+    let mut flags = 0u32;
+    if mods.shift_key() {
+        flags |= 2;
+    }
+    if mods.control_key() {
+        flags |= 4;
+    }
+    if mods.alt_key() {
+        flags |= 8;
+    }
+    if left_down {
+        flags |= 16;
+    }
+    flags
+}
+
+/// Maps `winit::keyboard::Key` to Chromium/Windows `VK_*` virtual key code.
+#[must_use]
+pub fn winit_key_to_vk(key: &Key) -> i32 {
+    match key {
+        Key::Named(named) => match named {
+            NamedKey::Backspace => 0x08,
+            NamedKey::Tab => 0x09,
+            NamedKey::Enter => 0x0D,
+            NamedKey::Shift => 0x10,
+            NamedKey::Control => 0x11,
+            NamedKey::Alt => 0x12,
+            NamedKey::Escape => 0x1B,
+            NamedKey::Space => 0x20,
+            NamedKey::PageUp => 0x21,
+            NamedKey::PageDown => 0x22,
+            NamedKey::End => 0x23,
+            NamedKey::Home => 0x24,
+            NamedKey::ArrowLeft => 0x25,
+            NamedKey::ArrowUp => 0x26,
+            NamedKey::ArrowRight => 0x27,
+            NamedKey::ArrowDown => 0x28,
+            NamedKey::Delete => 0x2E,
+            NamedKey::F5 => 0x74,
+            _ => 0,
+        },
+        Key::Character(s) => {
+            let Some(ch) = s.chars().next() else {
+                return 0;
+            };
+            let upper = ch.to_ascii_uppercase();
+            if upper.is_ascii_alphanumeric() {
+                upper as i32
+            } else {
+                match ch {
+                    ';' | ':' => 0xBA,
+                    '=' | '+' => 0xBB,
+                    ',' | '<' => 0xBC,
+                    '-' | '_' => 0xBD,
+                    '.' | '>' => 0xBE,
+                    '/' | '?' => 0xBF,
+                    '`' | '~' => 0xC0,
+                    '[' | '{' => 0xDB,
+                    '\\' | '|' => 0xDC,
+                    ']' | '}' => 0xDD,
+                    '\'' | '"' => 0xDE,
+                    _ => ch as i32,
+                }
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn persistent_profile_dir() -> PathBuf {
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(xdg).join("browser-cef-profile");
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home).join(".local/share/browser-cef-profile");
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        return PathBuf::from(local).join("browser-cef-profile");
+    }
+    std::env::temp_dir().join("browser-cef-profile")
+}
+
+fn map_cef_cursor(kind: CursorType) -> CursorIcon {
+    if kind == CursorType::HAND {
+        CursorIcon::PointingHand
+    } else if kind == CursorType::IBEAM {
+        CursorIcon::Text
+    } else if kind == CursorType::CROSS {
+        CursorIcon::Crosshair
+    } else if kind == CursorType::WAIT {
+        CursorIcon::Wait
+    } else if kind == CursorType::HELP {
+        CursorIcon::Help
+    } else if kind == CursorType::EASTRESIZE || kind == CursorType::WESTRESIZE || kind == CursorType::EASTWESTRESIZE {
+        CursorIcon::ResizeHorizontal
+    } else if kind == CursorType::NORTHRESIZE || kind == CursorType::SOUTHRESIZE || kind == CursorType::NORTHSOUTHRESIZE {
+        CursorIcon::ResizeVertical
+    } else if kind == CursorType::NOTALLOWED {
+        CursorIcon::NotAllowed
+    } else if kind == CursorType::NONE {
+        CursorIcon::None
+    } else if kind == CursorType::GRAB {
+        CursorIcon::Grab
+    } else if kind == CursorType::GRABBING {
+        CursorIcon::Grabbing
+    } else {
+        CursorIcon::Default
     }
 }
 

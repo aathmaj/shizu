@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use adblock_engine::{extract_host, AdblockEngine};
 use core::{BrowserState, DiscardPolicy, TabLifecycle};
-use egui::{ColorImage, Context, Rect, TextureHandle, TextureOptions, ViewportId};
+use egui::{ColorImage, Context, CursorIcon, Rect, TextureHandle, TextureOptions, ViewportId};
 use egui_wgpu::winit::Painter;
 use egui_wgpu::{RendererOptions, WgpuConfiguration};
 use egui_winit::winit::application::ApplicationHandler;
@@ -23,7 +23,7 @@ use egui_winit::winit::keyboard::{Key, ModifiersState, NamedKey};
 use egui_winit::winit::window::{Window, WindowAttributes, WindowId};
 
 #[cfg(feature = "cef")]
-use cef_host::{AppEvent, CefHost};
+use cef_host::{cef_modifiers, winit_key_to_vk, AppEvent, CefHost};
 #[cfg(not(feature = "cef"))]
 #[derive(Clone, Debug)]
 enum AppEvent {}
@@ -32,7 +32,7 @@ use config::UiConfig;
 use theme::{apply_theme, load_fonts, Palette};
 use ui::sidebar::show_sidebar;
 use ui::viewport::show_viewport;
-use ui::{UiAction, UtilityPopover};
+use ui::{SidebarAnimState, UiAction, UtilityPopover};
 
 struct BrowserApp {
     egui_ctx: Context,
@@ -49,10 +49,16 @@ struct BrowserApp {
     url_draft: String,
     focus_url: bool,
     active_popover: Option<UtilityPopover>,
+    anim: SidebarAnimState,
     next_repaint_at: Option<Instant>,
 
     viewport_rect: Rect,
     pointer_pos: (f32, f32),
+    left_button_down: bool,
+    #[allow(dead_code)]
+    last_click: Option<(Instant, f32, f32)>,
+    webview_focused: bool,
+    webview_cursor: CursorIcon,
     cef_texture: Option<TextureHandle>,
     #[cfg(feature = "cef")]
     cef_host: Option<CefHost>,
@@ -64,7 +70,7 @@ impl BrowserApp {
         load_fonts(&egui_ctx);
 
         let config = UiConfig::default();
-        apply_theme(&egui_ctx, config.theme);
+        apply_theme(&egui_ctx, config.theme, config.accent);
 
         let painter = pollster::block_on(Painter::new(
             egui_ctx.clone(),
@@ -90,9 +96,14 @@ impl BrowserApp {
             url_draft,
             focus_url: false,
             active_popover: None,
+            anim: SidebarAnimState::default(),
             next_repaint_at: None,
             viewport_rect: Rect::NOTHING,
             pointer_pos: (0.0, 0.0),
+            left_button_down: false,
+            last_click: None,
+            webview_focused: false,
+            webview_cursor: CursorIcon::Default,
             cef_texture: None,
             #[cfg(feature = "cef")]
             cef_host: None,
@@ -104,15 +115,17 @@ impl BrowserApp {
         let Some(cef) = &self.cef_host else {
             return;
         };
-        let (frame, title, url, loading) = cef.take_updates();
+        let updates = cef.take_updates();
 
-        if let Some(frame) = frame {
+        if let Some(frame) = updates.frame {
             let mut rgba = frame.bgra;
             for px in rgba.chunks_exact_mut(4) {
                 px.swap(0, 2);
             }
-            let image =
-                ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &rgba);
+            let image = ColorImage::from_rgba_unmultiplied(
+                [frame.width as usize, frame.height as usize],
+                &rgba,
+            );
             match &mut self.cef_texture {
                 Some(handle) => handle.set(image, TextureOptions::LINEAR),
                 None => {
@@ -125,21 +138,31 @@ impl BrowserApp {
             }
         }
 
+        if let Some(cursor) = updates.cursor {
+            self.webview_cursor = cursor;
+        }
+
         if let Some(tab_id) = self.state.active_tab_id() {
-            if let Some(new_title) = title {
-                if let Some(tab) = self.state.tab_mut(tab_id) {
-                    tab.title = new_title;
+            let has_url = self
+                .state
+                .tab(tab_id)
+                .is_some_and(|t| !t.url.is_empty());
+            if has_url {
+                if let Some(new_title) = updates.title {
+                    if let Some(tab) = self.state.tab_mut(tab_id) {
+                        tab.title = new_title;
+                    }
                 }
-            }
-            if let Some(new_url) = url {
-                if let Some(tab) = self.state.tab_mut(tab_id) {
-                    tab.url = new_url;
+                if let Some(new_url) = updates.url {
+                    if let Some(tab) = self.state.tab_mut(tab_id) {
+                        tab.url = new_url;
+                    }
+                    self.sync_url_draft();
                 }
-                self.sync_url_draft();
-            }
-            if let Some(is_loading) = loading {
-                if let Some(tab) = self.state.tab_mut(tab_id) {
-                    tab.protection.is_loading = is_loading;
+                if let Some(is_loading) = updates.is_loading {
+                    if let Some(tab) = self.state.tab_mut(tab_id) {
+                        tab.protection.is_loading = is_loading;
+                    }
                 }
             }
         }
@@ -181,13 +204,10 @@ impl BrowserApp {
                 UiAction::ToggleSidebar => {
                     self.config.sidebar_collapsed = !self.config.sidebar_collapsed;
                 }
-                UiAction::NavigateUrl(raw_url) => {
-                    if !raw_url.is_empty() {
-                        let normalized = if raw_url.contains("://") {
-                            raw_url
-                        } else {
-                            format!("https://{raw_url}")
-                        };
+                UiAction::NavigateUrl(raw_input) => {
+                    let trimmed = raw_input.trim();
+                    if !trimmed.is_empty() {
+                        let normalized = normalize_or_search_url(trimmed);
                         if let Some(tab_id) = self.state.active_tab_id() {
                             if let Some(tab) = self.state.tab_mut(tab_id) {
                                 tab.url = normalized.clone();
@@ -200,6 +220,7 @@ impl BrowserApp {
                             self.state.open_tab(ws, title, normalized.clone(), true);
                         }
                         self.sync_url_draft();
+                        self.focus_webview();
                         #[cfg(feature = "cef")]
                         if let Some(cef) = &self.cef_host {
                             cef.navigate(&normalized);
@@ -220,7 +241,7 @@ impl BrowserApp {
                     let ws = self.state.active_workspace_id();
                     self.state.open_tab(ws, "New Tab", "", true);
                     self.sync_url_draft();
-                    self.focus_url = true;
+                    self.focus_url_bar();
                 }
                 UiAction::ActivateTab(tab_id) => {
                     self.state.activate_tab(tab_id);
@@ -258,7 +279,11 @@ impl BrowserApp {
                 }
                 UiAction::SetTheme(mode) => {
                     self.config.theme = mode;
-                    apply_theme(&self.egui_ctx, self.config.theme);
+                    apply_theme(&self.egui_ctx, self.config.theme, self.config.accent);
+                }
+                UiAction::SetAccent(preset) => {
+                    self.config.accent = preset;
+                    apply_theme(&self.egui_ctx, self.config.theme, self.config.accent);
                 }
                 UiAction::DiscardIdleNow => {
                     self.state.run_discard_pass(DiscardPolicy {
@@ -271,6 +296,28 @@ impl BrowserApp {
         }
 
         changed
+    }
+
+    fn focus_url_bar(&mut self) {
+        self.focus_url = true;
+        self.webview_focused = false;
+        #[cfg(feature = "cef")]
+        if let Some(cef) = &self.cef_host {
+            cef.set_focus(false);
+        }
+    }
+
+    fn focus_webview(&mut self) {
+        self.webview_focused = true;
+        self.egui_ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        #[cfg(feature = "cef")]
+        if let Some(cef) = &self.cef_host {
+            cef.set_focus(true);
+        }
     }
 
     fn navigate_cef_to_active(&self) {
@@ -288,82 +335,150 @@ impl BrowserApp {
     }
 
     fn handle_shortcut(&mut self, event: &KeyEvent) -> bool {
-        if event.state != ElementState::Pressed || !self.modifiers.control_key() {
+        if event.state != ElementState::Pressed {
             return false;
         }
 
-        match &event.logical_key {
-            Key::Character(c) if c.eq_ignore_ascii_case("t") => {
-                self.apply_actions(vec![UiAction::NewTab]);
-                true
-            }
-            Key::Character(c) if c.eq_ignore_ascii_case("w") => {
-                if let Some(tab_id) = self.state.active_tab_id() {
-                    self.apply_actions(vec![UiAction::CloseTab(tab_id)]);
+        if self.modifiers.control_key() {
+            match &event.logical_key {
+                Key::Character(c) if c.eq_ignore_ascii_case("t") => {
+                    self.apply_actions(vec![UiAction::NewTab]);
                     return true;
                 }
-                false
+                Key::Character(c) if c.eq_ignore_ascii_case("w") => {
+                    if let Some(tab_id) = self.state.active_tab_id() {
+                        self.apply_actions(vec![UiAction::CloseTab(tab_id)]);
+                        return true;
+                    }
+                }
+                Key::Character(c) if c.eq_ignore_ascii_case("l") => {
+                    self.focus_url_bar();
+                    return true;
+                }
+                Key::Character(c) if c.eq_ignore_ascii_case("r") => {
+                    self.apply_actions(vec![UiAction::Reload]);
+                    return true;
+                }
+                _ => {}
             }
-            Key::Character(c) if c.eq_ignore_ascii_case("l") => {
-                self.focus_url = true;
-                true
-            }
-            Key::Named(NamedKey::Escape) => false,
-            _ => false,
         }
+
+        if self.modifiers.alt_key() {
+            match &event.logical_key {
+                Key::Named(NamedKey::ArrowLeft) => {
+                    self.apply_actions(vec![UiAction::Back]);
+                    return true;
+                }
+                Key::Named(NamedKey::ArrowRight) => {
+                    self.apply_actions(vec![UiAction::Forward]);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        if matches!(event.logical_key, Key::Named(NamedKey::F5)) {
+            self.apply_actions(vec![UiAction::Reload]);
+            return true;
+        }
+
+        false
     }
 
-    #[cfg(feature = "cef")]
-    fn forward_viewport_event(&self, event: &WindowEvent, scale: f32) {
-        let Some(cef) = &self.cef_host else {
-            return;
-        };
-        if self.egui_ctx.egui_wants_keyboard_input() {
-            return;
-        }
-
+    fn handle_viewport_interaction(&mut self, event: &WindowEvent, scale: f32) {
         let (px, py) = self.pointer_pos;
         let logical_pt = egui::pos2(px / scale, py / scale);
         let in_viewport = self.viewport_rect.contains(logical_pt);
         let vx = (logical_pt.x - self.viewport_rect.left()).round() as i32;
         let vy = (logical_pt.y - self.viewport_rect.top()).round() as i32;
 
-        match event {
-            WindowEvent::CursorMoved { .. } if in_viewport => {
-                cef.send_mouse_move(vx, vy);
-            }
-            WindowEvent::MouseInput { state, button, .. } if in_viewport => {
-                let btn = match button {
-                    MouseButton::Left => cef::MouseButtonType::LEFT,
-                    MouseButton::Middle => cef::MouseButtonType::MIDDLE,
-                    MouseButton::Right => cef::MouseButtonType::RIGHT,
-                    _ => return,
-                };
-                cef.send_mouse_click(vx, vy, btn, *state == ElementState::Released);
-            }
-            WindowEvent::MouseWheel { delta, .. } if in_viewport => {
-                let (dx, dy) = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => ((*x * 40.0) as i32, (*y * 40.0) as i32),
-                    MouseScrollDelta::PixelDelta(p) => (p.x as i32, p.y as i32),
-                };
-                cef.send_mouse_wheel(vx, vy, dx, dy);
-            }
-            WindowEvent::KeyboardInput { event: key_ev, .. }
-                if key_ev.state == ElementState::Pressed =>
-            {
-                if let Some(txt) = &key_ev.text {
-                    for ch in txt.chars() {
-                        cef.send_char(ch);
-                    }
+        if let WindowEvent::MouseInput {
+            state: ElementState::Pressed,
+            button: MouseButton::Left,
+            ..
+        } = event
+        {
+            self.left_button_down = true;
+            if in_viewport {
+                self.focus_webview();
+            } else if self.webview_focused {
+                self.webview_focused = false;
+                #[cfg(feature = "cef")]
+                if let Some(cef) = &self.cef_host {
+                    cef.set_focus(false);
                 }
             }
-            _ => {}
+        } else if let WindowEvent::MouseInput {
+            state: ElementState::Released,
+            button: MouseButton::Left,
+            ..
+        } = event
+        {
+            self.left_button_down = false;
         }
-    }
 
-    #[cfg(not(feature = "cef"))]
-    fn forward_viewport_event(&self, _event: &WindowEvent, _scale: f32) {
-        let _ = (MouseButton::Left, MouseScrollDelta::LineDelta(0.0, 0.0));
+        #[cfg(feature = "cef")]
+        {
+            let Some(cef) = &self.cef_host else {
+                return;
+            };
+            let mods = cef_modifiers(self.modifiers, self.left_button_down);
+
+            match event {
+                WindowEvent::CursorMoved { .. } if in_viewport => {
+                    cef.send_mouse_move(vx, vy, mods);
+                }
+                WindowEvent::MouseInput { state, button, .. } if in_viewport => {
+                    let btn = match button {
+                        MouseButton::Left => cef::MouseButtonType::LEFT,
+                        MouseButton::Middle => cef::MouseButtonType::MIDDLE,
+                        MouseButton::Right => cef::MouseButtonType::RIGHT,
+                        _ => return,
+                    };
+                    let up = *state == ElementState::Released;
+                    let click_count = if !up && *button == MouseButton::Left {
+                        let now = Instant::now();
+                        let is_double = self.last_click.is_some_and(|(t, lx, ly)| {
+                            now.duration_since(t) < Duration::from_millis(400)
+                                && (lx - px).abs() < 6.0
+                                && (ly - py).abs() < 6.0
+                        });
+                        self.last_click = Some((now, px, py));
+                        if is_double { 2 } else { 1 }
+                    } else {
+                        1
+                    };
+                    cef.send_mouse_click(vx, vy, btn, up, click_count, mods);
+                }
+                WindowEvent::MouseWheel { delta, .. } if in_viewport => {
+                    let (dx, dy) = match delta {
+                        MouseScrollDelta::LineDelta(x, y) => {
+                            ((*x * 60.0) as i32, (*y * 60.0) as i32)
+                        }
+                        MouseScrollDelta::PixelDelta(p) => (p.x.round() as i32, p.y.round() as i32),
+                    };
+                    cef.send_mouse_wheel(vx, vy, dx, dy, mods);
+                }
+                WindowEvent::KeyboardInput { event: key_ev, .. }
+                    if self.webview_focused && !self.egui_ctx.egui_wants_keyboard_input() =>
+                {
+                    let pressed = key_ev.state == ElementState::Pressed;
+                    let vk = winit_key_to_vk(&key_ev.logical_key);
+                    let ch = key_ev
+                        .text
+                        .as_ref()
+                        .and_then(|s| s.chars().next())
+                        .filter(|c| !c.is_control() || *c == '\r' || *c == '\n');
+                    cef.send_key_event(pressed, vk, ch, mods);
+                }
+                _ => {}
+            }
+        }
+
+        #[cfg(not(feature = "cef"))]
+        {
+            let _ = (in_viewport, vx, vy, MouseScrollDelta::LineDelta(0.0, 0.0));
+        }
     }
 }
 
@@ -468,7 +583,7 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
             needs_redraw |= resp.repaint;
         }
 
-        self.forward_viewport_event(&event, window.scale_factor() as f32);
+        self.handle_viewport_interaction(&event, window.scale_factor() as f32);
 
         match event {
             WindowEvent::CloseRequested => {
@@ -506,6 +621,7 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                         &mut self.url_draft,
                         &mut self.focus_url,
                         &mut self.active_popover,
+                        &mut self.anim,
                         &mut actions,
                     );
                     self.viewport_rect = show_viewport(
@@ -513,6 +629,7 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                         &self.state,
                         &self.config,
                         tex_id,
+                        self.webview_cursor,
                         &mut actions,
                     );
                 });
@@ -531,7 +648,7 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                     .egui_ctx
                     .tessellate(full_output.shapes, full_output.pixels_per_point);
                 let mut textures_delta = full_output.textures_delta;
-                let clear = Palette::for_mode(self.config.theme).clear_rgba;
+                let clear = Palette::for_mode(self.config.theme, self.config.accent).clear_rgba;
 
                 self.painter.paint_and_update_textures(
                     ViewportId::ROOT,
@@ -544,12 +661,13 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                 );
 
                 let state_changed = self.apply_actions(actions);
+                let anim_active = self.anim.prune_and_is_active(Instant::now());
                 let repaint_delay = full_output
                     .viewport_output
                     .get(&ViewportId::ROOT)
                     .map_or(Duration::MAX, |v| v.repaint_delay);
 
-                if state_changed || repaint_delay.is_zero() {
+                if state_changed || anim_active || repaint_delay.is_zero() {
                     self.next_repaint_at = None;
                     window.request_redraw();
                 } else if repaint_delay < Duration::from_secs(1) {
@@ -583,6 +701,35 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
     }
 }
 
+fn normalize_or_search_url(raw: &str) -> String {
+    if raw.contains("://") {
+        return raw.to_owned();
+    }
+    if !raw.contains(' ') {
+        if raw.starts_with("localhost") || raw.starts_with("127.0.0.1") {
+            return format!("http://{raw}");
+        }
+        if raw.contains('.') {
+            return format!("https://{raw}");
+        }
+    }
+    format!("https://duckduckgo.com/?q={}", percent_encode_query(raw))
+}
+
+fn percent_encode_query(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
 fn display_title_from_url(url: &str) -> String {
     let stripped = url
         .strip_prefix("https://")
@@ -614,7 +761,6 @@ fn seed_mock_state() -> BrowserState {
     let ws_personal = state.active_workspace_id();
     let ws_work = state.create_workspace("Work");
 
-    // Personal workspace tabs (6 tabs, 2 discarded, 1 playing audio)
     let t_music = state
         .open_tab(ws_personal, "Lo-Fi Radio", "https://radio.example", false)
         .unwrap();
@@ -631,7 +777,6 @@ fn seed_mock_state() -> BrowserState {
         true,
     );
 
-    // Work workspace tabs (4 tabs)
     let t_code = state
         .open_tab(ws_work, "GitHub — browser", "https://github.com/ICantPlayChess/browser", true)
         .unwrap();
@@ -639,12 +784,10 @@ fn seed_mock_state() -> BrowserState {
     state.open_tab(ws_work, "CEF 158 C++ API", "https://cef-builds.spotifycdn.com", false);
     state.open_tab(ws_work, "egui 0.38 Changelog", "https://docs.rs/egui/0.38.1", false);
 
-    // 3 Essentials
     state.set_essential(0, "Docs", "https://doc.rust-lang.org/std/", None);
     state.set_essential(1, "Mail", "https://mail.example", None);
     state.set_essential(2, "Code", "https://github.com/ICantPlayChess/browser", Some(t_code));
 
-    // Discard 2 oldest unprotected tabs in Personal so Discarded styling is visible immediately.
     state.run_discard_pass(DiscardPolicy {
         max_live_tabs: 8,
         max_discards_per_pass: Some(2),
