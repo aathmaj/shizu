@@ -1,6 +1,6 @@
 # AGENTS.md — Resource-Conscious Rust Browser
 
-This file defines the non-negotiable architecture, performance rules, and pinned stack versions for all agents working in this repository. Keep `CLAUDE.md` symlinked to this file (`ln -s AGENTS.md CLAUDE.md`).
+This file defines the non-negotiable architecture, performance rules, and pinned stack versions for all agents working in this repository. Keep `CLAUDE.md` and `GEMINI.md` symlinked to this file (`ln -sfn AGENTS.md CLAUDE.md && ln -sfn AGENTS.md GEMINI.md`).
 
 ## 1. Mission & Product Scope
 We are building a cross-platform (Linux + Windows 10/11) resource-conscious desktop browser in pure Rust (`GPL-3.0-or-later`):
@@ -44,18 +44,20 @@ artifacts/       # Build logs, benchmarks, zen-ui-spec.md (gitignored)
    - **Windows:** Use `D3D11` shared handles with `ID3D11Device1::OpenSharedResource1` (NOT `OpenSharedResource`).
 4. **Hardware Video Decode (Linux):** Pass `--enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL`. Verify `GpuVideoDecoder` in `chrome://media-internals` and `DEC` utilization in `amdgpu_top`/`nvtop`.
 5. **Stock CEF Codec Gap:** Official prebuilt CEF skips H.264/AAC/HEVC. Trigger `mpv --hwdec=auto --demuxer-max-bytes=10M <url>` on user click or unsupported video error. Later swaps use `CEF_PATH` only — no Rust code changes.
-6. **`egui` `0.38.x` Rules:**
-   - **Never** run a continuous `request_repaint()` loop. Repaint only on user input, dirty browser frames, or state changes.
-   - `default_fonts` is no longer a default feature — opt in explicitly when needed.
-   - `Id::new` is deprecated — use `Id::unique`.
-   - `Panel` constructors take `impl AsIdSalt`.
-   - Keep sidebar instant-snap (no animated hover width slides).
+6. **`egui` `0.38.x` Rules:** See the dedicated `## egui Rules` section below.
 7. **`adblock-rust` Rules:**
    - Persist serialized FlatBuffers caches on disk for fast cold starts and ~75% lower RAM.
    - Keep `single-thread` OFF if shared across threads (or isolate matching onto one dedicated thread with `single-thread` ON).
    - Keep locks short inside `OnBeforeResourceLoad`; update filter lists asynchronously off the startup path.
 8. **Git & Privacy:** Do not put personal emails or names in commits. Use noreply git email (`ICantPlayChess@users.noreply.github.com`).
 9. **CEF Version Guard:** `cef-dll-sys` does not verify `CEF_PATH` matches `Cargo.lock`. Run `scripts/check-cef-version` before CEF builds.
+
+## egui Rules
+- **Version:** Pinned to `egui` `0.38.1` via `[workspace.dependencies]`.
+- **Windowing & Rendering:** Use direct `winit` + `egui-wgpu` (do **not** use `eframe`, so zero-copy OSR `DMA-BUF`/`D3D11` integration stays clean).
+- **Reactive Only:** Never run a continuous `request_repaint()` loop; repaint only on user input, dirty browser frames, or state changes.
+- **`0.38.x` Breaking Changes:** Keep `default_fonts` OFF (load fonts explicitly), use `Id::unique` instead of deprecated `Id::new`, and pass `impl AsIdSalt` to `Panel` constructors.
+- **Visual Rules:** Flat palettes (including `#000000` pure-black dark mode), `4px` corner rounding on chrome, `0px` sharp inner webview corners, `1px` hairline borders, zero blur/translucency, and zero hover-slide animations.
 
 ## 5. Verification Before Finishing Any Task
 - For `crates/core` changes: run `cargo test -p core` and ensure it stays fast and dependency-free.
