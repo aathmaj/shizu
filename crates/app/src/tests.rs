@@ -12,7 +12,7 @@ use crate::config::{
 };
 use crate::favicons::{sanitize_host, FaviconCache};
 use crate::storage::{Bookmark, HistoryEntry};
-use crate::{normalize_or_search_url, seed_mock_state};
+use crate::{clean_initial_state, normalize_or_search_url};
 
 #[test]
 fn settings_json_round_trip_and_corrupt_fallback() {
@@ -118,9 +118,10 @@ fn layout_zoom_and_headless_smoke_initialization() {
     assert!((UiConfig::percent_to_cef_zoom(100) - 0.0).abs() < 1e-6);
     assert!(UiConfig::percent_to_cef_zoom(120) > 0.9);
 
-    let state = seed_mock_state();
+    let state = clean_initial_state();
     assert!(state.active_tab_id().is_some());
-    assert_eq!(state.essentials().len(), 3);
+    assert_eq!(state.tabs().count(), 1);
+    assert!(state.essentials().is_empty());
 
     let adblock = AdblockEngine::with_default_rules();
     assert!(adblock.is_enabled());

@@ -202,19 +202,17 @@ impl BrowserApp {
             }
         }
         let mut state = match config.startup_behavior {
-            StartupBehavior::NewTab => {
-                let mut s = seed_mock_state();
-                let ws = s.active_workspace_id();
-                s.open_tab(ws, "New Tab", "", true);
-                s
-            }
+            StartupBehavior::NewTab => clean_initial_state(),
             StartupBehavior::SpecificUrl => {
-                let mut s = seed_mock_state();
+                let mut s = BrowserState::new("Personal");
                 if !config.startup_url.trim().is_empty() {
                     let url = normalize_or_search_url(&config.startup_url, config.search_engine);
                     let title = display_title_from_url(&url);
                     let ws = s.active_workspace_id();
                     s.open_tab(ws, title, url, true);
+                } else {
+                    let ws = s.active_workspace_id();
+                    s.open_tab(ws, "New Tab", "", true);
                 }
                 s
             }
@@ -223,10 +221,10 @@ impl BrowserApp {
                     if !snap.workspaces.is_empty() {
                         restore_state_from_snapshot(snap)
                     } else {
-                        seed_mock_state()
+                        clean_initial_state()
                     }
                 }
-                None => seed_mock_state(),
+                None => clean_initial_state(),
             },
         };
         if let Some(raw_url) = cli.open_url.or(cli.positional_url) {
@@ -2397,44 +2395,10 @@ fn restore_state_from_snapshot(snap: SessionSnapshot) -> BrowserState {
     state
 }
 
-fn seed_mock_state() -> BrowserState {
+fn clean_initial_state() -> BrowserState {
     let mut state = BrowserState::new("Personal");
-    let ws_personal = state.active_workspace_id();
-    let ws_work = state.create_workspace("Work");
-
-    let t_music = state
-        .open_tab(ws_personal, "Lo-Fi Radio", "https://radio.example", false)
-        .unwrap();
-    state.tab_mut(t_music).unwrap().protection.playing_audio = true;
-
-    state.open_tab(ws_personal, "Fastmail", "https://mail.example", false);
-    state.open_tab(ws_personal, "Hacker News", "https://news.ycombinator.com", false);
-    state.open_tab(ws_personal, "Arch Wiki", "https://wiki.archlinux.org", false);
-    state.open_tab(ws_personal, "Rust Docs", "https://doc.rust-lang.org/std/", false);
-    state.open_tab(
-        ws_personal,
-        "Rust — Wikipedia",
-        "https://en.wikipedia.org/wiki/Rust",
-        true,
-    );
-
-    let t_code = state
-        .open_tab(ws_work, "GitHub — browser", "https://github.com/ICantPlayChess/browser", true)
-        .unwrap();
-    state.open_tab(ws_work, "Linear Issues", "https://linear.app", false);
-    state.open_tab(ws_work, "CEF 158 C++ API", "https://cef-builds.spotifycdn.com", false);
-    state.open_tab(ws_work, "egui 0.38 Changelog", "https://docs.rs/egui/0.38.1", false);
-
-    state.set_essential(0, "Docs", "https://doc.rust-lang.org/std/", None);
-    state.set_essential(1, "Mail", "https://mail.example", None);
-    state.set_essential(2, "Code", "https://github.com/ICantPlayChess/browser", Some(t_code));
-
-    state.run_discard_pass(DiscardPolicy {
-        max_live_tabs: 8,
-        max_discards_per_pass: Some(2),
-        protect_muted_audio: false,
-    });
-
+    let ws = state.active_workspace_id();
+    state.open_tab(ws, "New Tab", "", true);
     state
 }
 

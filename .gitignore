@@ -2,3 +2,9 @@
 /artifacts/
 cef-*/
 /cef-*
+*.log
+.cache/
+browser-profile/
+settings.json
+session.json
+bookmarks.json
