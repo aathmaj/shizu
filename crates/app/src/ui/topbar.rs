@@ -22,7 +22,7 @@ use crate::ui::icons::{self, IconKind};
 use crate::ui::internal_pages::parse_internal_url;
 use crate::ui::sidebar::{
     morphing_menu_button, nav_icon_button, nav_icon_button_colored, reload_icon_button,
-    show_browser_menu, show_tab_context_menu,
+    show_browser_menu, show_tab_context_menu, show_window_controls,
 };
 use crate::ui::url_bar::{show_bookmarks_bar, show_url_bar};
 use crate::ui::{ClosingTabAnim, SidebarAnimState, TabContextMenu, UiAction};
@@ -217,7 +217,7 @@ fn show_horizontal_tab_strip(
     let ws = state.active_workspace();
     let active_tab = ws.active_tab;
     let tab_count = ws.tab_ids.len().max(1) as f32;
-    let avail_w = (ui.available_width() - 36.0).max(120.0);
+    let avail_w = (ui.available_width() - 128.0).max(120.0);
     let tab_w = ((avail_w - SPACING_ITEM * tab_count) / tab_count).clamp(96.0, 200.0);
 
     ui.allocate_ui_with_layout(
@@ -225,6 +225,18 @@ fn show_horizontal_tab_strip(
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = SPACING_ITEM;
+            let row_rect = ui.max_rect();
+            let drag_resp = ui.interact(
+                row_rect,
+                Id::unique("topbar_window_drag"),
+                Sense::click_and_drag(),
+            );
+            if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                actions.push(UiAction::DragWindow);
+            }
+            if drag_resp.double_clicked() {
+                actions.push(UiAction::ToggleMaximizeWindow);
+            }
             ScrollArea::horizontal()
                 .id_salt(Id::unique("horiz_tab_scroll"))
                 .max_width(avail_w)
@@ -425,6 +437,9 @@ fn show_horizontal_tab_strip(
             if nav_icon_button(ui, p, "htab_new", "New Tab (Ctrl+T)", IconKind::Plus).clicked() {
                 actions.push(UiAction::NewTab);
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                show_window_controls(ui, p, actions);
+            });
         },
     );
 }

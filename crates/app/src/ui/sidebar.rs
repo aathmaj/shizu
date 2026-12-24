@@ -143,6 +143,37 @@ fn show_expanded_sidebar(
     anim: &mut SidebarAnimState,
     actions: &mut Vec<UiAction>,
 ) {
+    // 0. Borderless window drag handle + in-window minimize / maximize / close buttons
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), 22.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            let full_rect = ui.max_rect();
+            let controls_w = 84.0;
+            let drag_rect = Rect::from_min_max(
+                full_rect.min,
+                pos2((full_rect.right() - controls_w).max(full_rect.left()), full_rect.bottom()),
+            );
+            let drag_resp = ui.interact(
+                drag_rect,
+                Id::unique("sidebar_window_drag"),
+                Sense::click_and_drag(),
+            );
+            if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                actions.push(UiAction::DragWindow);
+            }
+            if drag_resp.double_clicked() {
+                actions.push(UiAction::ToggleMaximizeWindow);
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                show_window_controls(ui, p, actions);
+            });
+        },
+    );
+
+    ui.add_space(4.0);
+
     // 1. Top navigation row
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), NAV_ROW_HEIGHT),
@@ -334,6 +365,17 @@ fn show_collapsed_sidebar(
     actions: &mut Vec<UiAction>,
 ) {
     ui.vertical_centered(|ui| {
+        let drag_resp = ui.allocate_response(Vec2::new(ui.available_width(), 12.0), Sense::click_and_drag());
+        if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+            actions.push(UiAction::DragWindow);
+        }
+        if drag_resp.double_clicked() {
+            actions.push(UiAction::ToggleMaximizeWindow);
+        }
+        if window_control_button(ui, p, "Close", WindowControlKind::Close).clicked() {
+            actions.push(UiAction::Quit);
+        }
+        ui.add_space(SPACING_ITEM);
         if nav_icon_button(
             ui,
             p,
@@ -1422,4 +1464,78 @@ fn show_essential_edit_popover(
     } else {
         *edit_slot = Some(edit);
     }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum WindowControlKind {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+/// Renders compact in-window Close / Maximize / Minimize buttons (expects a right-to-left layout).
+pub fn show_window_controls(ui: &mut Ui, p: &Palette, actions: &mut Vec<UiAction>) {
+    ui.spacing_mut().item_spacing.x = 2.0;
+    if window_control_button(ui, p, "Close", WindowControlKind::Close).clicked() {
+        actions.push(UiAction::Quit);
+    }
+    if window_control_button(ui, p, "Maximize / Restore", WindowControlKind::Maximize)
+        .clicked()
+    {
+        actions.push(UiAction::ToggleMaximizeWindow);
+    }
+    if window_control_button(ui, p, "Minimize", WindowControlKind::Minimize).clicked() {
+        actions.push(UiAction::MinimizeWindow);
+    }
+}
+
+fn window_control_button(
+    ui: &mut Ui,
+    p: &Palette,
+    tooltip: &str,
+    kind: WindowControlKind,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(26.0, 20.0), Sense::click());
+    let hovered = resp.hovered();
+    let is_close = kind == WindowControlKind::Close;
+    let bg = if hovered {
+        if is_close {
+            p.danger
+        } else {
+            p.surface_hover
+        }
+    } else {
+        Color32::TRANSPARENT
+    };
+    let fg = if hovered && is_close {
+        Color32::WHITE
+    } else if hovered {
+        p.text_primary
+    } else {
+        p.text_secondary
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(CHROME_RADIUS), bg);
+
+    let c = rect.center();
+    let stroke = Stroke::new(1.2, fg);
+    match kind {
+        WindowControlKind::Minimize => {
+            ui.painter()
+                .line_segment([pos2(c.x - 4.5, c.y + 3.0), pos2(c.x + 4.5, c.y + 3.0)], stroke);
+        }
+        WindowControlKind::Maximize => {
+            let sq = Rect::from_center_size(c, Vec2::splat(8.0));
+            ui.painter()
+                .rect_stroke(sq, CornerRadius::same(1), stroke, egui::StrokeKind::Inside);
+        }
+        WindowControlKind::Close => {
+            let r = 4.0;
+            ui.painter()
+                .line_segment([pos2(c.x - r, c.y - r), pos2(c.x + r, c.y + r)], stroke);
+            ui.painter()
+                .line_segment([pos2(c.x + r, c.y - r), pos2(c.x - r, c.y + r)], stroke);
+        }
+    }
+    resp.on_hover_text(tooltip)
 }

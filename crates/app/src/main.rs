@@ -1274,6 +1274,21 @@ impl BrowserApp {
                         window.set_fullscreen(next);
                     }
                 }
+                UiAction::MinimizeWindow => {
+                    if let Some(window) = &self.window {
+                        window.set_minimized(true);
+                    }
+                }
+                UiAction::ToggleMaximizeWindow => {
+                    if let Some(window) = &self.window {
+                        window.set_maximized(!window.is_maximized());
+                    }
+                }
+                UiAction::DragWindow => {
+                    if let Some(window) = &self.window {
+                        let _ = window.drag_window();
+                    }
+                }
                 UiAction::Quit => {
                     self.persist_session();
                     std::process::exit(0);
@@ -1877,6 +1892,7 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
 
         let attrs = WindowAttributes::default()
             .with_title("Browser")
+            .with_decorations(false)
             .with_transparent(true)
             .with_inner_size(LogicalSize::new(1280.0, 800.0));
 
