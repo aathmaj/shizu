@@ -59,6 +59,7 @@ impl FaviconCache {
     }
 
     /// Returns a cached texture for `host`, loading from disk or fetching in the background if needed.
+    /// Falls back to probing `https://{host}/favicon.ico` when `favicon_url` is `None`.
     pub fn get_or_fetch(
         &mut self,
         ctx: &Context,
@@ -72,8 +73,7 @@ impl FaviconCache {
             if entry.is_some() {
                 return entry.clone();
             }
-            // If we previously had no URL and now have one, allow one fetch attempt.
-            if favicon_url.is_none() || self.in_flight.contains(host) {
+            if self.in_flight.contains(host) {
                 return None;
             }
         }
@@ -91,7 +91,8 @@ impl FaviconCache {
             }
         }
 
-        let url = favicon_url?.to_owned();
+        let fallback_ico = format!("https://{host}/favicon.ico");
+        let url = favicon_url.unwrap_or(&fallback_ico).to_owned();
         if !url.starts_with("http://") && !url.starts_with("https://") {
             return None;
         }
@@ -116,6 +117,19 @@ impl FaviconCache {
 
         None
     }
+
+    /// Clears both in-memory textures and on-disk `.rgba` favicon cache files.
+    pub fn clear_cache(&mut self) {
+        self.textures.clear();
+        self.in_flight.clear();
+        if let Ok(entries) = std::fs::read_dir(&self.dir) {
+            for entry in entries.flatten() {
+                if entry.path().extension().is_some_and(|e| e == "rgba") {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
 }
 
 fn favicons_dir() -> PathBuf {
@@ -129,7 +143,7 @@ fn favicons_dir() -> PathBuf {
     base.join("browser-profile").join("favicons")
 }
 
-fn sanitize_host(host: &str) -> String {
+pub fn sanitize_host(host: &str) -> String {
     host.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '.' || c == '-' {

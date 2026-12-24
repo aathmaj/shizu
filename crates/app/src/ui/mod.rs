@@ -4,6 +4,8 @@ pub mod icons;
 pub mod internal_pages;
 pub mod invaders;
 pub mod sidebar;
+pub mod topbar;
+pub mod url_bar;
 pub mod viewport;
 
 use std::path::PathBuf;
@@ -12,7 +14,7 @@ use std::time::{Duration, Instant};
 use core::{TabId, WorkspaceId};
 use egui::Pos2;
 
-use crate::config::{AccentPreset, SearchEngine, ThemeMode};
+use crate::config::{AccentPreset, SearchEngine, StartupBehavior, TabLayout, ThemeMode};
 
 /// Finite ~140ms tab-close vertical shrink + fade entry.
 #[derive(Clone, Debug)]
@@ -28,6 +30,15 @@ pub struct TabContextMenu {
     pub screen_pos: Pos2,
 }
 
+/// Essentials tile right-click / edit state.
+#[derive(Clone, Debug)]
+pub struct EssentialEditState {
+    pub index: usize,
+    pub title: String,
+    pub url: String,
+    pub screen_pos: Pos2,
+}
+
 /// Finite UI animation & sidebar interaction state (settles to `ControlFlow::Wait` at rest).
 #[derive(Default, Debug)]
 pub struct SidebarAnimState {
@@ -35,6 +46,9 @@ pub struct SidebarAnimState {
     pub menu_opened_at: Option<Instant>,
     pub dragging_tab: Option<TabId>,
     pub tab_context_menu: Option<TabContextMenu>,
+    pub site_info_open: bool,
+    pub site_info_anchor: Option<egui::Rect>,
+    pub essential_edit: Option<EssentialEditState>,
 }
 
 impl SidebarAnimState {
@@ -100,11 +114,41 @@ pub enum UiAction {
     Quit,
     ToggleSiteBlocking,
     ToggleAdblockDefault,
+    ToggleCosmeticFiltering,
+    UpdateFilterListsNow,
+    ToggleBookmarksBar,
+    ToggleTabLayout,
+    SetTabLayout(TabLayout),
+    ToggleBookmarkCurrent,
+    ToggleBookmarkPinned(String),
     SetTheme(ThemeMode),
     SetAccent(AccentPreset),
+    SetDefaultZoom(i32),
+    ToggleCompactMode,
+    SetStartupBehavior(StartupBehavior),
+    SetStartupUrl(String),
     SetSearchEngine(SearchEngine),
+    SetCustomSearchUrl(String),
+    ToggleSearchSuggestions,
     SetLruLimit(usize),
-    ToggleRestoreSession,
+    ToggleMemorySaver,
+    SetAutoDiscardMinutes(u32),
+    ToggleDoNotTrack,
+    ToggleHttpsFirst,
+    SetDownloadDir(String),
+    ToggleHardwareAccel,
+    ToggleExperimentalWebgpu,
+    ResetAllSettings,
+    EditEssential { index: usize, title: String, url: String },
+    RemoveEssential(usize),
+    ClearSiteCookiesAndReload(String),
+    ClearBrowsingDataSelective {
+        history: bool,
+        bookmarks: bool,
+        downloads: bool,
+        favicons: bool,
+        cef_cache: bool,
+    },
     DiscardIdleNow,
     DiscardTab(TabId),
     ToggleTabProtect(TabId),
@@ -114,7 +158,6 @@ pub enum UiAction {
     OpenDownloadFolder(PathBuf),
     ClearHistory,
     ClearDownloads,
-    ClearBrowsingData,
     FindQueryChanged,
     FindNext,
     FindPrev,

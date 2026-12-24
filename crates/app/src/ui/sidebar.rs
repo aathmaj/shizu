@@ -5,22 +5,24 @@ use std::time::Instant;
 
 use adblock_engine::{extract_host, AdblockEngine};
 use core::{BrowserState, TabId, TabLifecycle, WorkspaceId};
-use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat, TextWrapping};
 use egui::{
     pos2, Align, Align2, Area, Button, Color32, CornerRadius, FontId, Frame, Id, Key, Layout,
     Margin, Order, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2,
 };
 
-use crate::config::UiConfig;
+use crate::autocomplete::OmniboxState;
+use crate::config::{TabLayout, UiConfig};
 use crate::favicons::FaviconCache;
+use crate::storage::{Bookmark, DownloadEntry, DownloadState};
 use crate::theme::{
     ease_out_cubic, lerp_color, Palette, CHROME_RADIUS, ESSENTIAL_HEIGHT, NAV_ROW_HEIGHT,
     SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_EXPANDED_WIDTH, SIDEBAR_PADDING, SPACING_ITEM,
-    SPACING_SECTION, TAB_ROW_HEIGHT, URL_PILL_HEIGHT,
+    SPACING_SECTION, TAB_ROW_HEIGHT,
 };
 use crate::ui::icons::{self, IconKind};
 use crate::ui::internal_pages::parse_internal_url;
-use crate::ui::{ClosingTabAnim, SidebarAnimState, TabContextMenu, UiAction};
+use crate::ui::url_bar::{show_bookmarks_bar, show_url_bar};
+use crate::ui::{ClosingTabAnim, EssentialEditState, SidebarAnimState, TabContextMenu, UiAction};
 
 /// Renders the left vertical sidebar and collects any user-triggered `UiAction`.
 #[allow(clippy::too_many_arguments)]
@@ -31,8 +33,11 @@ pub fn show_sidebar(
     adblock: &AdblockEngine,
     favicons: &mut FaviconCache,
     favicon_urls: &HashMap<TabId, String>,
+    bookmarks: &[Bookmark],
+    downloads: &[DownloadEntry],
     url_draft: &mut String,
     focus_url: &mut bool,
+    omnibox: &mut OmniboxState,
     menu_open: &mut bool,
     zoom_percent: i32,
     anim: &mut SidebarAnimState,
@@ -78,12 +83,16 @@ pub fn show_sidebar(
                 show_expanded_sidebar(
                     ui,
                     state,
+                    config,
                     adblock,
                     favicons,
                     favicon_urls,
+                    bookmarks,
+                    downloads,
                     &p,
                     url_draft,
                     focus_url,
+                    omnibox,
                     menu_open,
                     anim,
                     actions,
@@ -95,6 +104,7 @@ pub fn show_sidebar(
         show_browser_menu(
             ui.ctx(),
             panel_resp.response.rect,
+            config.tab_layout,
             &p,
             menu_open,
             zoom_percent,
@@ -106,18 +116,26 @@ pub fn show_sidebar(
     if let Some(ctx_menu) = anim.tab_context_menu.clone() {
         show_tab_context_menu(ui.ctx(), state, &p, &ctx_menu, &mut anim.tab_context_menu, actions);
     }
+
+    if anim.essential_edit.is_some() {
+        show_essential_edit_popover(ui.ctx(), &p, &mut anim.essential_edit, actions);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn show_expanded_sidebar(
     ui: &mut Ui,
     state: &BrowserState,
+    config: &UiConfig,
     adblock: &AdblockEngine,
     favicons: &mut FaviconCache,
     favicon_urls: &HashMap<TabId, String>,
+    bookmarks: &[Bookmark],
+    downloads: &[DownloadEntry],
     p: &Palette,
     url_draft: &mut String,
     focus_url: &mut bool,
+    omnibox: &mut OmniboxState,
     menu_open: &mut bool,
     anim: &mut SidebarAnimState,
     actions: &mut Vec<UiAction>,
@@ -165,19 +183,52 @@ fn show_expanded_sidebar(
                 {
                     actions.push(UiAction::ToggleSidebar);
                 }
+                if downloads.iter().any(|d| d.state == DownloadState::InProgress)
+                    && nav_icon_button_colored(
+                        ui,
+                        p,
+                        "dl_active",
+                        "Downloads in progress",
+                        IconKind::Download,
+                        true,
+                    )
+                    .clicked()
+                {
+                    actions.push(UiAction::OpenInternal {
+                        url: "browser://downloads",
+                        title: "Downloads",
+                    });
+                }
             });
         },
     );
 
     ui.add_space(SPACING_SECTION);
 
-    // 2. Compact URL pill
-    show_url_pill(ui, state, adblock, p, url_draft, focus_url, actions);
+    // 2. Compact omnibox URL pill
+    show_url_bar(
+        ui,
+        state,
+        config,
+        adblock,
+        bookmarks,
+        p,
+        url_draft,
+        focus_url,
+        omnibox,
+        anim,
+        actions,
+    );
+
+    if config.show_bookmarks_bar {
+        ui.add_space(SPACING_ITEM);
+        show_bookmarks_bar(ui, bookmarks, favicons, p, actions);
+    }
 
     ui.add_space(SPACING_SECTION);
 
     // 3. 3-across Essentials grid
-    show_essentials_grid(ui, state, favicons, favicon_urls, p, actions);
+    show_essentials_grid(ui, state, favicons, favicon_urls, p, anim, actions);
 
     ui.add_space(SPACING_SECTION);
 
@@ -369,196 +420,13 @@ fn show_collapsed_sidebar(
     });
 }
 
-fn show_url_pill(
-    ui: &mut Ui,
-    state: &BrowserState,
-    adblock: &AdblockEngine,
-    p: &Palette,
-    url_draft: &mut String,
-    focus_url: &mut bool,
-    actions: &mut Vec<UiAction>,
-) {
-    let url_id = Id::unique("compact_url_pill");
-    let was_focused = ui.ctx().memory(|m| m.has_focus(url_id));
-    let mut select_all_on_focus = false;
-
-    if *focus_url {
-        ui.ctx().memory_mut(|m| m.request_focus(url_id));
-        *focus_url = false;
-        select_all_on_focus = true;
-    }
-
-    let has_focus = ui.ctx().memory(|m| m.has_focus(url_id));
-    let focus_t = ui
-        .ctx()
-        .animate_bool_with_time(Id::unique("url_focus_anim"), has_focus, 0.10);
-    let border_color = lerp_color(p.border, p.accent, focus_t);
-
-    let (pill_rect, pill_resp) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), URL_PILL_HEIGHT),
-        Sense::click(),
-    );
-
-    let shield_rect = Rect::from_center_size(
-        pos2((pill_rect.right() - 16.0).round(), pill_rect.center().y.round()),
-        Vec2::splat(22.0),
-    );
-    let shield_resp = ui.interact(
-        shield_rect,
-        Id::unique("url_pill_shield"),
-        Sense::click(),
-    );
-
-    ui.painter().rect(
-        pill_rect,
-        CornerRadius::same(CHROME_RADIUS),
-        p.surface_elevated,
-        Stroke::new(1.0, border_color),
-        egui::StrokeKind::Inside,
-    );
-
-    let icon_center = pos2((pill_rect.left() + 16.0).round(), pill_rect.center().y.round());
-    let leading_kind = if url_draft.starts_with("https://") {
-        IconKind::Lock
-    } else {
-        IconKind::Search
-    };
-    icons::paint(ui, icon_center, leading_kind, p.text_secondary);
-
-    let active_host = state
-        .active_tab_id()
-        .and_then(|id| state.tab(id))
-        .and_then(|t| extract_host(&t.url));
-    let site_blocking = adblock.is_enabled()
-        && active_host
-            .as_deref()
-            .is_none_or(|h| !adblock.is_allowlisted(h));
-    let shield_hovered = shield_resp.hovered();
-    let shield_hover_t = ui.ctx().animate_bool_with_time(
-        Id::unique("url_shield_hover"),
-        shield_hovered,
-        0.10,
-    );
-    if shield_hover_t > 0.01 {
-        ui.painter().rect_filled(
-            shield_rect,
-            CornerRadius::same(CHROME_RADIUS),
-            lerp_color(Color32::TRANSPARENT, p.surface_hover, shield_hover_t),
-        );
-    }
-
-    let shield_col = if site_blocking {
-        p.accent
-    } else {
-        p.text_discarded
-    };
-    let shield_kind = if site_blocking {
-        IconKind::Shield
-    } else {
-        IconKind::ShieldOff
-    };
-    icons::paint(ui, shield_rect.center(), shield_kind, shield_col);
-
-    let blocked_count = state
-        .active_tab_id()
-        .and_then(|id| state.tab(id))
-        .map_or(0, |t| t.blocked_count);
-    let shield_tip = if site_blocking {
-        format!("BLOCKING ON · {blocked_count} blocked")
-    } else {
-        "ALLOWLISTED".to_owned()
-    };
-    if shield_resp.on_hover_text(shield_tip).clicked() {
-        actions.push(UiAction::ToggleSiteBlocking);
-    }
-
-    let text_rect = Rect::from_min_max(
-        pos2(pill_rect.left() + 28.0, pill_rect.top() + 6.0),
-        pos2(pill_rect.right() - 28.0, pill_rect.bottom() - 6.0),
-    );
-
-    if has_focus {
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(text_rect)
-                .layout(Layout::left_to_right(Align::Center)),
-        );
-        let output = TextEdit::singleline(url_draft)
-            .id(url_id)
-            .frame(Frame::NONE)
-            .align(Align2::LEFT_CENTER)
-            .hint_text("Search or enter URL...")
-            .text_color(p.text_primary)
-            .desired_width(text_rect.width())
-            .show(&mut child);
-
-        if (!was_focused && output.response.has_focus()) || select_all_on_focus {
-            let mut state = output.state;
-            let len = url_draft.chars().count();
-            state
-                .cursor
-                .set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(len))));
-            state.store(ui.ctx(), url_id);
-        }
-
-        if output.response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-            actions.push(UiAction::NavigateUrl(url_draft.trim().to_owned()));
-        }
-    } else {
-        let (display, text_color) = if url_draft.is_empty() {
-            ("Search or enter URL...".to_owned(), p.text_discarded)
-        } else {
-            (format_display_url(url_draft), p.text_secondary)
-        };
-
-        let mut job = LayoutJob::single_section(
-            display,
-            TextFormat {
-                font_id: FontId::proportional(13.0),
-                color: text_color,
-                ..Default::default()
-            },
-        );
-        job.wrap = TextWrapping::truncate_at_width(text_rect.width());
-        let galley = ui.painter().layout_job(job);
-        let text_pos = pos2(
-            text_rect.left().round(),
-            (text_rect.center().y - galley.size().y * 0.5).round(),
-        );
-        ui.painter()
-            .with_clip_rect(text_rect)
-            .galley(text_pos, galley, text_color);
-
-        if pill_resp.clicked() && !shield_hovered {
-            *focus_url = true;
-            ui.ctx().memory_mut(|m| m.request_focus(url_id));
-        }
-        if !url_draft.is_empty() {
-            pill_resp.on_hover_text(url_draft.as_str());
-        }
-    }
-}
-
-fn format_display_url(raw: &str) -> String {
-    let stripped = raw
-        .strip_prefix("https://")
-        .or_else(|| raw.strip_prefix("http://"))
-        .unwrap_or(raw);
-
-    if let Some(domain) = stripped.strip_suffix('/') {
-        if !domain.contains('/') {
-            return domain.to_owned();
-        }
-    }
-    stripped.to_owned()
-}
-
 fn show_essentials_grid(
     ui: &mut Ui,
     state: &BrowserState,
     favicons: &mut FaviconCache,
     favicon_urls: &HashMap<TabId, String>,
     p: &Palette,
+    anim: &mut SidebarAnimState,
     actions: &mut Vec<UiAction>,
 ) {
     let slots = state.essentials();
@@ -648,8 +516,23 @@ fn show_essentials_grid(
                     );
                 }
 
-                if resp.on_hover_text(&slot.title).clicked() {
+                let tip = if slot.url.is_empty() {
+                    slot.title.clone()
+                } else {
+                    format!("{}\n{}", slot.title, slot.url)
+                };
+                let tip_resp = resp.on_hover_text(tip);
+                if tip_resp.clicked() {
                     actions.push(UiAction::ActivateEssential(slot.index));
+                } else if tip_resp.secondary_clicked() {
+                    anim.essential_edit = Some(EssentialEditState {
+                        index: slot.index,
+                        title: slot.title.clone(),
+                        url: slot.url.clone(),
+                        screen_pos: tip_resp
+                            .interact_pointer_pos()
+                            .unwrap_or_else(|| rect.right_center()),
+                    });
                 }
             }
         });
@@ -964,9 +847,10 @@ fn show_closing_tab_fade(ui: &mut Ui, p: &Palette, closing: &ClosingTabAnim) {
 }
 
 /// Standard three-dots (`⋮`) browser dropdown menu (~220px wide, 4px radius, 1px border).
-fn show_browser_menu(
+pub(crate) fn show_browser_menu(
     ctx: &egui::Context,
     sidebar_rect: Rect,
+    tab_layout: TabLayout,
     p: &Palette,
     menu_open: &mut bool,
     zoom_percent: i32,
@@ -1072,6 +956,18 @@ fn show_browser_menu(
                         actions.push(UiAction::ToggleFullscreen);
                         *menu_open = false;
                     }
+                    let layout_label = match tab_layout {
+                        TabLayout::VerticalSidebar => "Switch to Top Bar",
+                        TabLayout::HorizontalTopBar => "Switch to Sidebar",
+                    };
+                    if menu_row(ui, p, layout_label, "").clicked() {
+                        actions.push(UiAction::ToggleTabLayout);
+                        *menu_open = false;
+                    }
+                    if menu_row(ui, p, "Bookmarks Bar", "Ctrl+Shift+B").clicked() {
+                        actions.push(UiAction::ToggleBookmarksBar);
+                        *menu_open = false;
+                    }
 
                     menu_separator(ui, p);
 
@@ -1161,7 +1057,7 @@ fn draw_hairline(ui: &mut Ui, p: &Palette) {
     ui.add_space(1.0);
 }
 
-fn nav_icon_button(
+pub(crate) fn nav_icon_button(
     ui: &mut Ui,
     p: &Palette,
     id_tag: &str,
@@ -1171,7 +1067,7 @@ fn nav_icon_button(
     nav_icon_button_colored(ui, p, id_tag, tooltip, kind, false)
 }
 
-fn nav_icon_button_colored(
+pub(crate) fn nav_icon_button_colored(
     ui: &mut Ui,
     p: &Palette,
     id_tag: &str,
@@ -1241,7 +1137,7 @@ fn compact_tile_button(
     resp
 }
 
-fn show_tab_context_menu(
+pub(crate) fn show_tab_context_menu(
     ctx: &egui::Context,
     state: &BrowserState,
     p: &Palette,
@@ -1335,5 +1231,86 @@ fn show_tab_context_menu(
     });
     if clicked_outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
         *slot = None;
+    }
+}
+
+fn show_essential_edit_popover(
+    ctx: &egui::Context,
+    p: &Palette,
+    edit_slot: &mut Option<EssentialEditState>,
+    actions: &mut Vec<UiAction>,
+) {
+    let Some(mut edit) = edit_slot.clone() else {
+        return;
+    };
+    let screen = ctx.content_rect();
+    let pos = pos2(
+        edit.screen_pos.x.min((screen.right() - 240.0).max(8.0)),
+        edit.screen_pos.y.min((screen.bottom() - 160.0).max(8.0)),
+    );
+
+    let mut close_popover = false;
+    let area_resp = Area::new(Id::unique("essential_edit_popover"))
+        .order(Order::Foreground)
+        .fixed_pos(pos)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(p.surface_elevated)
+                .stroke(Stroke::new(1.0, p.border_contrast))
+                .corner_radius(CornerRadius::same(CHROME_RADIUS))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(220.0);
+                    ui.label(
+                        RichText::new(format!("EDIT ESSENTIAL #{}", edit.index + 1))
+                            .size(10.5)
+                            .monospace()
+                            .color(p.accent),
+                    );
+                    ui.add_space(6.0);
+                    ui.add(
+                        TextEdit::singleline(&mut edit.title)
+                            .hint_text("Title")
+                            .desired_width(200.0),
+                    );
+                    ui.add_space(4.0);
+                    ui.add(
+                        TextEdit::singleline(&mut edit.url)
+                            .hint_text("https://...")
+                            .desired_width(200.0),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Save").clicked() {
+                            actions.push(UiAction::EditEssential {
+                                index: edit.index,
+                                title: edit.title.trim().to_owned(),
+                                url: edit.url.trim().to_owned(),
+                            });
+                            close_popover = true;
+                            return;
+                        }
+                        if ui.small_button("Unpin").clicked() {
+                            actions.push(UiAction::RemoveEssential(edit.index));
+                            close_popover = true;
+                            return;
+                        }
+                        if ui.small_button("Cancel").clicked() {
+                            close_popover = true;
+                        }
+                    });
+                });
+        });
+
+    let clicked_outside = ctx.input(|i| {
+        i.pointer.primary_clicked()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|pt| !area_resp.response.rect.contains(pt))
+    });
+    if close_popover || clicked_outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        *edit_slot = None;
+    } else {
+        *edit_slot = Some(edit);
     }
 }

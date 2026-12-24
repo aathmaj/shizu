@@ -134,16 +134,25 @@ wrap_app! {
             command_line: Option<&mut CommandLine>,
         ) {
             if let Some(cmd) = command_line {
+                let cfg = crate::storage::load_settings();
                 cmd.append_switch(Some(&CefString::from("process-per-site")));
                 cmd.append_switch_with_value(
                     Some(&CefString::from("renderer-process-limit")),
                     Some(&CefString::from("4")),
                 );
+                let mut features = String::from(
+                    "AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL",
+                );
+                if cfg.experimental_webgpu {
+                    cmd.append_switch(Some(&CefString::from("enable-unsafe-webgpu")));
+                    features.push_str(",Vulkan");
+                }
+                if !cfg.hardware_accel {
+                    cmd.append_switch(Some(&CefString::from("disable-gpu")));
+                }
                 cmd.append_switch_with_value(
                     Some(&CefString::from("enable-features")),
-                    Some(&CefString::from(
-                        "AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL",
-                    )),
+                    Some(&CefString::from(features.as_str())),
                 );
             }
         }
@@ -668,7 +677,12 @@ wrap_download_handler! {
             suggested_name: Option<&CefString>,
             callback: Option<&mut BeforeDownloadCallback>,
         ) -> i32 {
-            let dir = downloads_dir();
+            let custom_dir = crate::storage::load_settings().custom_download_dir;
+            let dir = if custom_dir.trim().is_empty() {
+                downloads_dir()
+            } else {
+                std::path::PathBuf::from(custom_dir.trim())
+            };
             let _ = std::fs::create_dir_all(&dir);
             let suggested = suggested_name
                 .map(|s| s.to_string())
@@ -1054,19 +1068,10 @@ impl CefHost {
         }
     }
 
-    pub fn zoom_delta(&self, tab_id: TabId, delta: f64) {
+    pub fn set_zoom_level(&self, tab_id: TabId, cef_zoom: f64) {
         if let Some(browser) = self.browser_for(tab_id) {
             if let Some(host) = browser.host() {
-                let next = (host.zoom_level() + delta).clamp(-5.0, 5.0);
-                host.set_zoom_level(next);
-            }
-        }
-    }
-
-    pub fn zoom_reset(&self, tab_id: TabId) {
-        if let Some(browser) = self.browser_for(tab_id) {
-            if let Some(host) = browser.host() {
-                host.set_zoom_level(0.0);
+                host.set_zoom_level(cef_zoom.clamp(-5.0, 5.0));
             }
         }
     }

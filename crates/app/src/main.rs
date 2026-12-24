@@ -2,10 +2,13 @@
 
 #[cfg(feature = "cef")]
 mod cef_host;
+mod autocomplete;
 mod config;
 mod favicons;
 mod retro_audio;
 mod storage;
+#[cfg(test)]
+mod tests;
 mod theme;
 mod ui;
 
@@ -32,17 +35,20 @@ use cef_host::{cef_modifiers, winit_key_to_vk, AppEvent, CefHost};
 #[derive(Clone, Debug)]
 enum AppEvent {}
 
-use config::{SearchEngine, UiConfig};
+use autocomplete::OmniboxState;
+use config::{SearchEngine, StartupBehavior, TabLayout, UiConfig};
 use favicons::FaviconCache;
 use retro_audio::RetroAudio;
 use storage::{
-    load_bookmarks, load_session, save_bookmarks, save_session, Bookmark, DownloadEntry,
-    HistoryEntry, SessionEssential, SessionSnapshot, SessionTab, SessionWorkspace,
+    load_bookmarks, load_session, load_settings, save_bookmarks, save_session, save_settings,
+    Bookmark, DownloadEntry, HistoryEntry, SessionEssential, SessionSnapshot, SessionTab,
+    SessionWorkspace,
 };
 use theme::{apply_theme, load_fonts, Palette};
 use ui::internal_pages::{parse_internal_url, InternalPageState};
 use ui::invaders::InvadersGame;
 use ui::sidebar::show_sidebar;
+use ui::topbar::show_topbar;
 use ui::viewport::show_viewport;
 use ui::{ClosingTabAnim, ContextMenuPopup, FindBarState, SidebarAnimState, UiAction};
 
@@ -71,6 +77,7 @@ struct BrowserApp {
     favicon_urls: HashMap<TabId, String>,
     url_draft: String,
     focus_url: bool,
+    omnibox: OmniboxState,
     menu_open: bool,
     zoom_percent: i32,
     anim: SidebarAnimState,
@@ -104,17 +111,34 @@ impl BrowserApp {
         let egui_ctx = Context::default();
         load_fonts(&egui_ctx);
 
-        let mut config = UiConfig::default();
-        let mut state = match load_session() {
-            Some(snap) => {
-                config.restore_session = snap.restore_on_startup;
-                if snap.restore_on_startup && !snap.workspaces.is_empty() {
-                    restore_state_from_snapshot(snap)
-                } else {
-                    seed_mock_state()
-                }
+        let config = load_settings();
+        let mut state = match config.startup_behavior {
+            StartupBehavior::NewTab => {
+                let mut s = seed_mock_state();
+                let ws = s.active_workspace_id();
+                s.open_tab(ws, "New Tab", "", true);
+                s
             }
-            None => seed_mock_state(),
+            StartupBehavior::SpecificUrl => {
+                let mut s = seed_mock_state();
+                if !config.startup_url.trim().is_empty() {
+                    let url = normalize_or_search_url(&config.startup_url, config.search_engine);
+                    let title = display_title_from_url(&url);
+                    let ws = s.active_workspace_id();
+                    s.open_tab(ws, title, url, true);
+                }
+                s
+            }
+            StartupBehavior::RestoreSession => match load_session() {
+                Some(snap) => {
+                    if !snap.workspaces.is_empty() {
+                        restore_state_from_snapshot(snap)
+                    } else {
+                        seed_mock_state()
+                    }
+                }
+                None => seed_mock_state(),
+            },
         };
         if let Some(arg_url) = std::env::args()
             .skip(1)
@@ -135,8 +159,10 @@ impl BrowserApp {
         ));
 
         let adblock = AdblockEngine::with_cached_lists();
+        adblock.set_enabled(config.adblock_enabled);
         let url_draft = active_tab_url(&state);
         let bookmarks = load_bookmarks();
+        let zoom_percent = config.default_zoom_percent;
 
         Self {
             egui_ctx,
@@ -152,8 +178,9 @@ impl BrowserApp {
             favicon_urls: HashMap::new(),
             url_draft,
             focus_url: false,
+            omnibox: OmniboxState::default(),
             menu_open: false,
-            zoom_percent: 100,
+            zoom_percent,
             anim: SidebarAnimState::default(),
             next_repaint_at: None,
             bookmarks,
@@ -589,23 +616,174 @@ impl BrowserApp {
                     let next = !self.adblock.is_enabled();
                     self.adblock.set_enabled(next);
                     self.config.adblock_enabled = next;
+                    save_settings(&self.config);
+                }
+                UiAction::ToggleCosmeticFiltering => {
+                    self.config.cosmetic_filtering = !self.config.cosmetic_filtering;
+                    save_settings(&self.config);
+                }
+                UiAction::UpdateFilterListsNow => {
+                    self.adblock.refresh_lists_async();
+                }
+                UiAction::ToggleBookmarksBar => {
+                    self.config.show_bookmarks_bar = !self.config.show_bookmarks_bar;
+                    save_settings(&self.config);
+                }
+                UiAction::ToggleTabLayout => {
+                    self.config.tab_layout = match self.config.tab_layout {
+                        TabLayout::VerticalSidebar => TabLayout::HorizontalTopBar,
+                        TabLayout::HorizontalTopBar => TabLayout::VerticalSidebar,
+                    };
+                    save_settings(&self.config);
+                }
+                UiAction::SetTabLayout(layout) => {
+                    self.config.tab_layout = layout;
+                    save_settings(&self.config);
+                }
+                UiAction::ToggleBookmarkCurrent => {
+                    if let Some(tab) = self.state.active_tab_id().and_then(|id| self.state.tab(id)) {
+                        if !tab.url.is_empty() {
+                            let url = tab.url.clone();
+                            if self.bookmarks.iter().any(|b| b.url == url) {
+                                self.bookmarks.retain(|b| b.url != url);
+                            } else {
+                                self.bookmarks.push(Bookmark {
+                                    title: tab.title.clone(),
+                                    url,
+                                    pinned_to_bar: true,
+                                });
+                            }
+                            save_bookmarks(&self.bookmarks);
+                        }
+                    }
+                }
+                UiAction::ToggleBookmarkPinned(url) => {
+                    if let Some(b) = self.bookmarks.iter_mut().find(|b| b.url == url) {
+                        b.pinned_to_bar = !b.pinned_to_bar;
+                        save_bookmarks(&self.bookmarks);
+                    }
                 }
                 UiAction::SetTheme(mode) => {
                     self.config.theme = mode;
                     apply_theme(&self.egui_ctx, self.config.theme, self.config.accent);
+                    save_settings(&self.config);
                 }
                 UiAction::SetAccent(preset) => {
                     self.config.accent = preset;
                     apply_theme(&self.egui_ctx, self.config.theme, self.config.accent);
+                    save_settings(&self.config);
+                }
+                UiAction::SetDefaultZoom(pct) => {
+                    self.config.default_zoom_percent = pct.clamp(50, 200);
+                    self.zoom_percent = self.config.default_zoom_percent;
+                    save_settings(&self.config);
+                }
+                UiAction::ToggleCompactMode => {
+                    self.config.compact_mode = !self.config.compact_mode;
+                    save_settings(&self.config);
+                }
+                UiAction::SetStartupBehavior(behavior) => {
+                    self.config.startup_behavior = behavior;
+                    self.config.restore_session = behavior == StartupBehavior::RestoreSession;
+                    save_settings(&self.config);
+                    changed = true;
+                }
+                UiAction::SetStartupUrl(url) => {
+                    self.config.startup_url = url;
+                    save_settings(&self.config);
                 }
                 UiAction::SetSearchEngine(eng) => {
                     self.config.search_engine = eng;
+                    save_settings(&self.config);
+                }
+                UiAction::SetCustomSearchUrl(tmpl) => {
+                    self.config.custom_search_url = tmpl;
+                    save_settings(&self.config);
+                }
+                UiAction::ToggleSearchSuggestions => {
+                    self.config.search_suggestions = !self.config.search_suggestions;
+                    save_settings(&self.config);
                 }
                 UiAction::SetLruLimit(limit) => {
                     self.config.lru_max_live_tabs = limit;
+                    save_settings(&self.config);
                 }
-                UiAction::ToggleRestoreSession => {
-                    self.config.restore_session = !self.config.restore_session;
+                UiAction::ToggleMemorySaver => {
+                    self.config.memory_saver_enabled = !self.config.memory_saver_enabled;
+                    save_settings(&self.config);
+                }
+                UiAction::SetAutoDiscardMinutes(mins) => {
+                    self.config.auto_discard_minutes = mins;
+                    save_settings(&self.config);
+                }
+                UiAction::ToggleDoNotTrack => {
+                    self.config.do_not_track = !self.config.do_not_track;
+                    save_settings(&self.config);
+                }
+                UiAction::ToggleHttpsFirst => {
+                    self.config.https_first = !self.config.https_first;
+                    save_settings(&self.config);
+                }
+                UiAction::SetDownloadDir(dir) => {
+                    self.config.custom_download_dir = dir;
+                    save_settings(&self.config);
+                }
+                UiAction::ToggleHardwareAccel => {
+                    self.config.hardware_accel = !self.config.hardware_accel;
+                    save_settings(&self.config);
+                }
+                UiAction::ToggleExperimentalWebgpu => {
+                    self.config.experimental_webgpu = !self.config.experimental_webgpu;
+                    save_settings(&self.config);
+                }
+                UiAction::ResetAllSettings => {
+                    self.config = UiConfig::default();
+                    self.zoom_percent = self.config.default_zoom_percent;
+                    apply_theme(&self.egui_ctx, self.config.theme, self.config.accent);
+                    save_settings(&self.config);
+                }
+                UiAction::EditEssential { index, title, url } => {
+                    if !url.is_empty() {
+                        let norm = normalize_or_search_url(&url, self.config.search_engine);
+                        let t = if title.is_empty() {
+                            display_title_from_url(&norm)
+                        } else {
+                            title
+                        };
+                        self.state.set_essential(index, t, norm, None);
+                        changed = true;
+                    }
+                }
+                UiAction::RemoveEssential(index) => {
+                    self.state.set_essential(index, "", "", None);
+                    changed = true;
+                }
+                UiAction::ClearSiteCookiesAndReload(_host) => {
+                    #[cfg(feature = "cef")]
+                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                        cef.reload_ignore_cache(tab_id);
+                    }
+                }
+                UiAction::ClearBrowsingDataSelective {
+                    history,
+                    bookmarks,
+                    downloads,
+                    favicons,
+                    cef_cache: _,
+                } => {
+                    if history {
+                        self.history.clear();
+                    }
+                    if bookmarks {
+                        self.bookmarks.clear();
+                        save_bookmarks(&self.bookmarks);
+                    }
+                    if downloads {
+                        self.downloads.clear();
+                    }
+                    if favicons {
+                        self.favicons.clear_cache();
+                    }
                 }
                 UiAction::DiscardIdleNow => {
                     let evicted = self.state.run_discard_pass(DiscardPolicy {
@@ -673,7 +851,11 @@ impl BrowserApp {
                 }
                 UiAction::AddBookmark { title, url } => {
                     if !self.bookmarks.iter().any(|b| b.url == url) {
-                        self.bookmarks.push(Bookmark { title, url });
+                        self.bookmarks.push(Bookmark {
+                            title,
+                            url,
+                            pinned_to_bar: true,
+                        });
                         save_bookmarks(&self.bookmarks);
                     }
                 }
@@ -686,11 +868,6 @@ impl BrowserApp {
                 }
                 UiAction::ClearDownloads => {
                     self.downloads.clear();
-                }
-                UiAction::ClearBrowsingData => {
-                    self.history.clear();
-                    self.downloads.clear();
-                    self.recently_closed.clear();
                 }
                 UiAction::FindQueryChanged => {
                     if self.find_bar.query.is_empty() {
@@ -773,6 +950,7 @@ impl BrowserApp {
                             self.bookmarks.push(Bookmark {
                                 title: tab.title.clone(),
                                 url: tab.url.clone(),
+                                pinned_to_bar: true,
                             });
                             save_bookmarks(&self.bookmarks);
                         }
@@ -803,23 +981,50 @@ impl BrowserApp {
                 }
                 UiAction::ZoomIn => {
                     self.zoom_percent = (self.zoom_percent + 10).min(300);
+                    if let Some(host) = self
+                        .state
+                        .active_tab_id()
+                        .and_then(|id| self.state.tab(id))
+                        .and_then(|t| extract_host(&t.url))
+                    {
+                        self.config.set_zoom_for_host(&host, self.zoom_percent);
+                        save_settings(&self.config);
+                    }
                     #[cfg(feature = "cef")]
                     if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
-                        cef.zoom_delta(tab_id, 0.5);
+                        cef.set_zoom_level(tab_id, UiConfig::percent_to_cef_zoom(self.zoom_percent));
                     }
                 }
                 UiAction::ZoomOut => {
                     self.zoom_percent = (self.zoom_percent - 10).max(25);
+                    if let Some(host) = self
+                        .state
+                        .active_tab_id()
+                        .and_then(|id| self.state.tab(id))
+                        .and_then(|t| extract_host(&t.url))
+                    {
+                        self.config.set_zoom_for_host(&host, self.zoom_percent);
+                        save_settings(&self.config);
+                    }
                     #[cfg(feature = "cef")]
                     if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
-                        cef.zoom_delta(tab_id, -0.5);
+                        cef.set_zoom_level(tab_id, UiConfig::percent_to_cef_zoom(self.zoom_percent));
                     }
                 }
                 UiAction::ZoomReset => {
-                    self.zoom_percent = 100;
+                    self.zoom_percent = self.config.default_zoom_percent;
+                    if let Some(host) = self
+                        .state
+                        .active_tab_id()
+                        .and_then(|id| self.state.tab(id))
+                        .and_then(|t| extract_host(&t.url))
+                    {
+                        self.config.set_zoom_for_host(&host, self.zoom_percent);
+                        save_settings(&self.config);
+                    }
                     #[cfg(feature = "cef")]
                     if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
-                        cef.zoom_reset(tab_id);
+                        cef.set_zoom_level(tab_id, UiConfig::percent_to_cef_zoom(self.zoom_percent));
                     }
                 }
                 UiAction::ToggleFullscreen => {
@@ -890,6 +1095,7 @@ impl BrowserApp {
         });
 
         let Some((tab_id, url)) = active else {
+            self.zoom_percent = self.config.default_zoom_percent;
             #[cfg(feature = "cef")]
             {
                 self.clear_cef_texture();
@@ -899,6 +1105,9 @@ impl BrowserApp {
             }
             return;
         };
+
+        self.zoom_percent = extract_host(&url)
+            .map_or(self.config.default_zoom_percent, |h| self.config.zoom_for_host(&h));
 
         #[cfg(feature = "cef")]
         {
@@ -1054,8 +1263,12 @@ impl BrowserApp {
                     self.open_or_focus_internal("browser://downloads", "Downloads");
                     return true;
                 }
-                Key::Character(c) if shift && (c.eq_ignore_ascii_case("o") || c.eq_ignore_ascii_case("b")) => {
+                Key::Character(c) if shift && c.eq_ignore_ascii_case("o") => {
                     self.open_or_focus_internal("browser://bookmarks", "Bookmarks");
+                    return true;
+                }
+                Key::Character(c) if shift && c.eq_ignore_ascii_case("b") => {
+                    self.apply_actions(vec![UiAction::ToggleBookmarksBar]);
                     return true;
                 }
                 Key::Character(c) if c == "," => {
@@ -1382,20 +1595,46 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                 let tex_id: Option<TextureId> = None;
 
                 let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
-                    show_sidebar(
-                        ui,
-                        &self.state,
-                        &self.config,
-                        &self.adblock,
-                        &mut self.favicons,
-                        &self.favicon_urls,
-                        &mut self.url_draft,
-                        &mut self.focus_url,
-                        &mut self.menu_open,
-                        self.zoom_percent,
-                        &mut self.anim,
-                        &mut actions,
-                    );
+                    match self.config.tab_layout {
+                        TabLayout::VerticalSidebar => {
+                            show_sidebar(
+                                ui,
+                                &self.state,
+                                &self.config,
+                                &self.adblock,
+                                &mut self.favicons,
+                                &self.favicon_urls,
+                                &self.bookmarks,
+                                &self.downloads,
+                                &mut self.url_draft,
+                                &mut self.focus_url,
+                                &mut self.omnibox,
+                                &mut self.menu_open,
+                                self.zoom_percent,
+                                &mut self.anim,
+                                &mut actions,
+                            );
+                        }
+                        TabLayout::HorizontalTopBar => {
+                            show_topbar(
+                                ui,
+                                &self.state,
+                                &self.config,
+                                &self.adblock,
+                                &mut self.favicons,
+                                &self.favicon_urls,
+                                &self.bookmarks,
+                                &self.downloads,
+                                &mut self.url_draft,
+                                &mut self.focus_url,
+                                &mut self.omnibox,
+                                &mut self.menu_open,
+                                self.zoom_percent,
+                                &mut self.anim,
+                                &mut actions,
+                            );
+                        }
+                    }
                     self.viewport_rect = show_viewport(
                         ui,
                         &self.state,
@@ -1504,6 +1743,7 @@ fn internal_title(url: &str) -> String {
         Some(ui::internal_pages::InternalPage::History) => "History".to_owned(),
         Some(ui::internal_pages::InternalPage::Downloads) => "Downloads".to_owned(),
         Some(ui::internal_pages::InternalPage::Discards) => "Tab Discards".to_owned(),
+        Some(ui::internal_pages::InternalPage::Gpu) => "GPU & System".to_owned(),
         Some(ui::internal_pages::InternalPage::About) => "Internal URLs".to_owned(),
         Some(ui::internal_pages::InternalPage::Invaders) => "Invaders".to_owned(),
         None => url.to_owned(),

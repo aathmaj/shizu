@@ -9,6 +9,12 @@ use serde::{Deserialize, Serialize};
 pub struct Bookmark {
     pub title: String,
     pub url: String,
+    #[serde(default = "default_pinned_to_bar")]
+    pub pinned_to_bar: bool,
+}
+
+const fn default_pinned_to_bar() -> bool {
+    true
 }
 
 /// A session history entry.
@@ -95,6 +101,17 @@ pub fn profile_data_dir() -> PathBuf {
         return PathBuf::from(local).join("browser-profile");
     }
     std::env::temp_dir().join("browser-profile")
+}
+
+/// Loads `UiConfig` from `$XDG_DATA_HOME/browser-profile/settings.json`.
+#[must_use]
+pub fn load_settings() -> crate::config::UiConfig {
+    crate::config::load_settings_from(&profile_data_dir().join("settings.json"))
+}
+
+/// Saves `UiConfig` to `$XDG_DATA_HOME/browser-profile/settings.json`.
+pub fn save_settings(config: &crate::config::UiConfig) {
+    crate::config::save_settings_to(&profile_data_dir().join("settings.json"), config);
 }
 
 #[must_use]

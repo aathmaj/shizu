@@ -92,15 +92,33 @@ impl AdblockEngine {
         };
 
         if cache_needs_refresh(&cache_path) {
-            let target = Arc::clone(&engine);
-            let _ = std::thread::Builder::new()
-                .name("adblock-updater".to_owned())
-                .spawn(move || {
-                    refresh_lists_into(&target, &cache_path);
-                });
+            engine.refresh_lists_async();
         }
 
         engine
+    }
+
+    /// Spawns a background thread to download, compile, and cache EasyList + EasyPrivacy.
+    pub fn refresh_lists_async(self: &Arc<Self>) {
+        let target = Arc::clone(self);
+        let cache_path = default_cache_path();
+        let _ = std::thread::Builder::new()
+            .name("adblock-updater".to_owned())
+            .spawn(move || {
+                refresh_lists_into(&target, &cache_path);
+            });
+    }
+
+    /// Returns `(size_bytes, age_hours)` for the on-disk FlatBuffers cache if present.
+    #[must_use]
+    pub fn cache_info(&self) -> Option<(u64, u64)> {
+        let meta = std::fs::metadata(default_cache_path()).ok()?;
+        let age_secs = meta
+            .modified()
+            .ok()
+            .and_then(|m| SystemTime::now().duration_since(m).ok())
+            .map_or(0, |d| d.as_secs());
+        Some((meta.len(), age_secs / 3600))
     }
 
     /// Serializes the compiled engine into FlatBuffers bytes for fast cold starts.
@@ -174,6 +192,18 @@ impl AdblockEngine {
         } else {
             guard.remove(&normalized);
         }
+    }
+
+    /// Returns a sorted list of currently allowlisted hosts.
+    #[must_use]
+    pub fn allowlisted_hosts(&self) -> Vec<String> {
+        let guard = self
+            .allowlisted_hosts
+            .read()
+            .expect("allowlist lock poisoned");
+        let mut hosts: Vec<String> = guard.iter().cloned().collect();
+        hosts.sort();
+        hosts
     }
 
     /// Toggles `host` in the per-site allowlist and returns the new allowlisted state.
