@@ -11,5 +11,9 @@ cef = ["dep:cef", "dep:cef-dll-sys"]
 [dependencies]
 core = { path = "../core" }
 egui = { workspace = true }
+egui-phosphor = { workspace = true }
+egui-wgpu = { workspace = true }
+egui-winit = { workspace = true }
+pollster = { workspace = true }
 cef = { workspace = true, optional = true }
 cef-dll-sys = { workspace = true, optional = true }

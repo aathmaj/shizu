@@ -10,7 +10,7 @@ We are building a cross-platform (Linux + Windows 10/11) resource-conscious desk
 ### Explicitly Dropped in v1 (Do Not Build)
 - Local Chromium compilation (always link prebuilt CEF via `CEF_PATH`).
 - Rounded inner webview corners or outer padded frame around web pages.
-- `backdrop-filter: blur()`, glass/translucency, idle animations, or hover width-slide animations on the sidebar.
+- `backdrop-filter: blur()`, glass/translucency, or continuous idle animations.
 - Glance previews, Mods store, gradient builder.
 - Split View grouped tab rows (deferred to v2).
 
@@ -55,9 +55,9 @@ artifacts/       # Build logs, benchmarks, zen-ui-spec.md (gitignored)
 ## egui Rules
 - **Version:** Pinned to `egui` `0.38.1` via `[workspace.dependencies]`.
 - **Windowing & Rendering:** Use direct `winit` + `egui-wgpu` (do **not** use `eframe`, so zero-copy OSR `DMA-BUF`/`D3D11` integration stays clean).
-- **Reactive Only:** Never run a continuous `request_repaint()` loop; repaint only on user input, dirty browser frames, or state changes.
+- **Reactive Only:** Never run a continuous `request_repaint()` loop; repaint only on input, dirty frames, state changes, or short finite UI transitions (80–160ms, tuned for Intel Iris Xe) that stop repainting immediately once settled.
 - **`0.38.x` Breaking Changes:** Keep `default_fonts` OFF (load fonts explicitly), use `Id::unique` instead of deprecated `Id::new`, and pass `impl AsIdSalt` to `Panel` constructors.
-- **Visual Rules:** Flat palettes (including `#000000` pure-black dark mode), `4px` corner rounding on chrome, `0px` sharp inner webview corners, `1px` hairline borders, zero blur/translucency, and zero hover-slide animations.
+- **Visual Rules:** Flat palettes (including `#000000` pure-black dark mode), `4px` corner rounding on chrome, `0px` sharp inner webview corners, `1px` hairline borders, and zero blur/translucency. Short finite transitions (80–160ms) are allowed when they settle to idle.
 
 ## 5. Verification Before Finishing Any Task
 - For `crates/core` changes: run `cargo test -p core` and ensure it stays fast and dependency-free.

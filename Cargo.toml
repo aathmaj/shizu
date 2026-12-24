@@ -12,7 +12,11 @@ license = "GPL-3.0-or-later"
 version = "0.1.0"
 
 [workspace.dependencies]
-egui = "0.38.1"
+egui = { version = "0.38.1", default-features = false }
+egui-phosphor = "0.15.0"
+egui-wgpu = { version = "0.38.1", features = ["winit"] }
+egui-winit = "0.38.1"
+pollster = "0.4"
 adblock = "0.13.9"
 cef = "158.1.1"
 cef-dll-sys = "158.1.1"
