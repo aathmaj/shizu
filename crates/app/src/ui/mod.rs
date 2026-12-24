@@ -104,9 +104,29 @@ pub struct FindBarState {
 pub struct ContextMenuPopup {
     pub screen_pos: Pos2,
     pub link_url: String,
+    pub src_url: String,
     pub selection_text: String,
     pub is_editable: bool,
     pub page_url: String,
+}
+
+/// Pending site permission prompt rendered below the URL bar lock/info icon.
+#[derive(Clone, Debug)]
+pub struct PermissionPromptPopup {
+    pub id: u64,
+    pub origin: String,
+    pub perm_key: String,
+    pub label: String,
+}
+
+/// Pending JavaScript alert/confirm/prompt/beforeunload modal.
+#[derive(Clone, Debug)]
+pub struct JsDialogPopup {
+    pub id: u64,
+    pub origin: String,
+    pub kind: String,
+    pub message: String,
+    pub input_text: String,
 }
 
 /// Actions emitted by the sidebar and viewport to mutate `BrowserState` / `UiConfig` / `AdblockEngine`.
@@ -199,6 +219,31 @@ pub enum UiAction {
     RemoveBookmark(String),
     OpenNewTabWithUrl(String),
     RemoveDownload(u32),
+    DownloadPause(u32),
+    DownloadResume(u32),
+    DownloadCancel(u32),
+    ToggleAskWhereToSave,
+    RespondPermissionPrompt {
+        id: u64,
+        allow: bool,
+        remember: bool,
+    },
+    RevokeSitePermission {
+        origin: String,
+        key: String,
+    },
+    ClearAllSitePermissions,
+    RespondJsDialog {
+        id: u64,
+        accept: bool,
+        input: String,
+    },
+    ConfirmExternalProtocol {
+        url: String,
+        allow: bool,
+    },
+    ContextSaveImage(String),
+    ContextInspect,
     OpenDownloadFolder(PathBuf),
     ClearHistory,
     ClearDownloads,

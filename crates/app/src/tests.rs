@@ -10,7 +10,7 @@ use crate::config::{
     load_settings_from, save_settings_to, SearchEngine, StartupBehavior, TabLayout, ThemeMode,
     UiConfig,
 };
-use crate::favicons::sanitize_host;
+use crate::favicons::{sanitize_host, FaviconCache};
 use crate::storage::{Bookmark, HistoryEntry};
 use crate::{normalize_or_search_url, seed_mock_state};
 
@@ -124,4 +124,76 @@ fn layout_zoom_and_headless_smoke_initialization() {
 
     let adblock = AdblockEngine::with_default_rules();
     assert!(adblock.is_enabled());
+}
+
+#[test]
+fn permission_persistence_per_origin_round_trip() {
+    let dir = std::env::temp_dir().join("browser_perm_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("settings.json");
+
+    let mut cfg = UiConfig::default();
+    cfg.set_site_permission(
+        "https://meet.example.com",
+        "camera",
+        crate::config::PermissionDecision::Allow,
+    );
+    cfg.set_site_permission(
+        "https://ads.example.com",
+        "notifications",
+        crate::config::PermissionDecision::Block,
+    );
+    crate::config::save_settings_to(&path, &cfg);
+
+    let loaded = crate::config::load_settings_from(&path);
+    assert_eq!(
+        loaded.get_site_permission("https://meet.example.com", "camera"),
+        Some(crate::config::PermissionDecision::Allow)
+    );
+    assert_eq!(
+        loaded.get_site_permission("https://ads.example.com", "notifications"),
+        Some(crate::config::PermissionDecision::Block)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn download_collision_path_naming() {
+    let dir = std::env::temp_dir().join("browser_dl_collision_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let first = crate::storage::unique_download_path(&dir, "archive.tar.gz");
+    assert_eq!(first.file_name().unwrap(), "archive.tar.gz");
+    std::fs::write(&first, b"1").unwrap();
+
+    let second = crate::storage::unique_download_path(&dir, "archive.tar.gz");
+    assert_eq!(second.file_name().unwrap(), "archive.tar (1).gz");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bookmark_favicon_host_isolation() {
+    assert!(FaviconCache::is_valid_favicon_url(
+        "github.com",
+        "https://github.githubassets.com/favicons/favicon.svg"
+    ) == false);
+    assert!(FaviconCache::is_valid_favicon_url(
+        "github.com",
+        "https://github.com/favicon.ico"
+    ));
+    assert!(FaviconCache::is_valid_favicon_url(
+        "youtube.com",
+        "https://www.youtube.com/s/desktop/favicon.ico"
+    ));
+    assert!(!FaviconCache::is_valid_favicon_url(
+        "github.com",
+        "https://duckduckgo.com/favicon.ico"
+    ));
+    assert!(!FaviconCache::is_valid_favicon_url(
+        "youtube.com",
+        "https://duckduckgo.com/favicon.ico"
+    ));
+    assert_ne!(sanitize_host("github.com"), sanitize_host("duckduckgo.com"));
+    assert_ne!(sanitize_host("youtube.com"), sanitize_host("duckduckgo.com"));
 }

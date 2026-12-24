@@ -11,10 +11,13 @@ use egui::{
 use crate::config::UiConfig;
 use crate::retro_audio::RetroAudio;
 use crate::storage::{Bookmark, DownloadEntry, HistoryEntry};
-use crate::theme::{Palette, CHROME_RADIUS, SPACING_ITEM, VIEWPORT_CARD_RADIUS};
+use crate::theme::{Palette, CHROME_RADIUS, MODAL_RADIUS, SPACING_ITEM, VIEWPORT_CARD_RADIUS};
 use crate::ui::internal_pages::{parse_internal_url, show_internal_page, InternalPageState};
 use crate::ui::invaders::InvadersGame;
-use crate::ui::{ContextMenuPopup, FindBarState, SidebarAnimState, UiAction};
+use crate::ui::{
+    ContextMenuPopup, FindBarState, JsDialogPopup, PermissionPromptPopup, SidebarAnimState,
+    UiAction,
+};
 
 /// Renders the main viewport area (native internal page, opaque CEF webview, or New Tab standby)
 /// and returns its `Rect` in logical points.
@@ -319,6 +322,14 @@ fn show_context_menu(
                         ui.separator();
                     }
 
+                    if !menu.src_url.is_empty() {
+                        if ctx_item(ui, p, "Save image as...").clicked() {
+                            actions.push(UiAction::ContextSaveImage(menu.src_url.clone()));
+                            *slot = None;
+                        }
+                        ui.separator();
+                    }
+
                     if menu.is_editable {
                         if ctx_item(ui, p, "Cut").clicked() {
                             actions.push(UiAction::ContextCut);
@@ -361,6 +372,10 @@ fn show_context_menu(
                         actions.push(UiAction::ContextBookmarkPage);
                         *slot = None;
                     }
+                    if ctx_item(ui, p, "Inspect").clicked() {
+                        actions.push(UiAction::ContextInspect);
+                        *slot = None;
+                    }
                 });
         });
 
@@ -381,8 +396,187 @@ fn small_bar_btn(ui: &mut Ui, p: &Palette, label: &str) -> egui::Response {
             .fill(p.surface_elevated)
             .stroke(Stroke::new(1.0, p.border))
             .corner_radius(CornerRadius::same(CHROME_RADIUS))
-            .min_size(Vec2::splat(22.0)),
+            .min_size(Vec2::new(24.0, 22.0)),
     )
+}
+
+/// Renders the non-blocking site permission prompt popover.
+pub fn show_permission_prompt_popover(
+    ctx: &egui::Context,
+    p: &Palette,
+    prompt: &PermissionPromptPopup,
+    anchor_pos: egui::Pos2,
+    actions: &mut Vec<UiAction>,
+) {
+    Area::new(Id::unique("permission_prompt_popover"))
+        .order(Order::Foreground)
+        .fixed_pos(anchor_pos)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(p.popover_bg)
+                .stroke(Stroke::new(1.0, p.border_contrast))
+                .corner_radius(CornerRadius::same(MODAL_RADIUS))
+                .inner_margin(Margin::same(14))
+                .show(ui, |ui| {
+                    ui.set_width(300.0);
+                    ui.label(
+                        RichText::new(format!("{} wants to {}", prompt.origin, prompt.label))
+                            .size(13.0)
+                            .strong()
+                            .color(p.text_primary),
+                    );
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                Button::new(RichText::new("Allow").size(12.0).color(Color32::WHITE))
+                                    .fill(p.accent)
+                                    .corner_radius(CornerRadius::same(CHROME_RADIUS)),
+                            )
+                            .clicked()
+                        {
+                            actions.push(UiAction::RespondPermissionPrompt {
+                                id: prompt.id,
+                                allow: true,
+                                remember: true,
+                            });
+                        }
+                        if small_bar_btn(ui, p, "Allow this time").clicked() {
+                            actions.push(UiAction::RespondPermissionPrompt {
+                                id: prompt.id,
+                                allow: true,
+                                remember: false,
+                            });
+                        }
+                        if ui
+                            .add(
+                                Button::new(RichText::new("Block").size(12.0).color(p.danger))
+                                    .fill(p.surface_elevated)
+                                    .stroke(Stroke::new(1.0, p.danger))
+                                    .corner_radius(CornerRadius::same(CHROME_RADIUS)),
+                            )
+                            .clicked()
+                        {
+                            actions.push(UiAction::RespondPermissionPrompt {
+                                id: prompt.id,
+                                allow: false,
+                                remember: true,
+                            });
+                        }
+                    });
+                });
+        });
+}
+
+/// Renders a JavaScript alert/confirm/prompt/beforeunload modal.
+pub fn show_js_dialog_modal(
+    ctx: &egui::Context,
+    p: &Palette,
+    dlg: &mut JsDialogPopup,
+    actions: &mut Vec<UiAction>,
+) {
+    Area::new(Id::unique("js_dialog_modal"))
+        .order(Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(p.popover_bg)
+                .stroke(Stroke::new(1.0, p.border_contrast))
+                .corner_radius(CornerRadius::same(MODAL_RADIUS))
+                .inner_margin(Margin::same(16))
+                .show(ui, |ui| {
+                    ui.set_width(360.0);
+                    let heading = if dlg.origin.is_empty() {
+                        "Page says".to_owned()
+                    } else {
+                        format!("{} says", dlg.origin)
+                    };
+                    ui.label(RichText::new(heading).size(13.5).strong().color(p.text_primary));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(&dlg.message).size(12.5).color(p.text_secondary));
+                    if dlg.kind == "prompt" {
+                        ui.add_space(8.0);
+                        ui.add(TextEdit::singleline(&mut dlg.input_text).desired_width(f32::INFINITY));
+                    }
+                    ui.add_space(12.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let ok_label = if dlg.kind == "beforeunload" { "Leave" } else { "OK" };
+                        if ui
+                            .add(
+                                Button::new(RichText::new(ok_label).size(12.0).color(Color32::WHITE))
+                                    .fill(p.accent)
+                                    .corner_radius(CornerRadius::same(CHROME_RADIUS)),
+                            )
+                            .clicked()
+                        {
+                            actions.push(UiAction::RespondJsDialog {
+                                id: dlg.id,
+                                accept: true,
+                                input: dlg.input_text.clone(),
+                            });
+                        }
+                        if dlg.kind != "alert" && small_bar_btn(ui, p, "Cancel").clicked() {
+                            actions.push(UiAction::RespondJsDialog {
+                                id: dlg.id,
+                                accept: false,
+                                input: String::new(),
+                            });
+                        }
+                    });
+                });
+        });
+}
+
+/// Renders an external protocol confirmation modal (`mailto:`, `tel:`, etc.).
+pub fn show_external_protocol_modal(
+    ctx: &egui::Context,
+    p: &Palette,
+    url: &str,
+    actions: &mut Vec<UiAction>,
+) {
+    Area::new(Id::unique("external_protocol_modal"))
+        .order(Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(p.popover_bg)
+                .stroke(Stroke::new(1.0, p.border_contrast))
+                .corner_radius(CornerRadius::same(MODAL_RADIUS))
+                .inner_margin(Margin::same(16))
+                .show(ui, |ui| {
+                    ui.set_width(360.0);
+                    ui.label(
+                        RichText::new("Open external application?")
+                            .size(13.5)
+                            .strong()
+                            .color(p.text_primary),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(url).size(12.0).color(p.text_secondary));
+                    ui.add_space(12.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                Button::new(RichText::new("Open").size(12.0).color(Color32::WHITE))
+                                    .fill(p.accent)
+                                    .corner_radius(CornerRadius::same(CHROME_RADIUS)),
+                            )
+                            .clicked()
+                        {
+                            actions.push(UiAction::ConfirmExternalProtocol {
+                                url: url.to_owned(),
+                                allow: true,
+                            });
+                        }
+                        if small_bar_btn(ui, p, "Cancel").clicked() {
+                            actions.push(UiAction::ConfirmExternalProtocol {
+                                url: url.to_owned(),
+                                allow: false,
+                            });
+                        }
+                    });
+                });
+        });
 }
 
 fn ctx_item(ui: &mut Ui, p: &Palette, label: &str) -> egui::Response {

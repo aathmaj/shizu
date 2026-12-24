@@ -419,30 +419,53 @@ fn show_downloads(
         }
         for dl in downloads {
             let (status_label, status_col) = match dl.state {
+                DownloadState::InProgress if dl.is_paused => ("PAUSED", p.text_secondary),
                 DownloadState::InProgress => ("DOWNLOADING", p.accent),
                 DownloadState::Completed => ("COMPLETED", p.text_primary),
                 DownloadState::Canceled => ("CANCELED", p.danger),
             };
             let bytes_label = if dl.total_bytes > 0 {
                 format!(
-                    "{} / {}",
+                    "{} / {} ({:.0}%)",
                     format_bytes(dl.received_bytes),
-                    format_bytes(dl.total_bytes)
+                    format_bytes(dl.total_bytes),
+                    dl.percent()
                 )
             } else {
                 format_bytes(dl.received_bytes)
+            };
+            let speed_label = if dl.state == DownloadState::InProgress && !dl.is_paused && dl.speed_bps > 0 {
+                format!("{}/s", format_bytes(dl.speed_bps))
+            } else {
+                String::new()
             };
 
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&dl.filename).size(12.5).color(p.text_primary));
                 ui.label(RichText::new(status_label).size(10.5).monospace().color(status_col));
                 ui.label(RichText::new(&bytes_label).size(11.0).monospace().color(p.text_secondary));
-                if pill_btn(ui, p, "Open folder", false).clicked() {
-                    actions.push(UiAction::OpenDownloadFolder(dl.path.clone()));
+                if !speed_label.is_empty() {
+                    ui.label(RichText::new(&speed_label).size(11.0).monospace().color(p.accent));
                 }
-                if pill_btn(ui, p, "Remove", false).clicked() {
-                    actions.push(UiAction::RemoveDownload(dl.id));
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if dl.state == DownloadState::InProgress {
+                        if pill_btn(ui, p, "Cancel", false).clicked() {
+                            actions.push(UiAction::DownloadCancel(dl.id));
+                        }
+                        if dl.is_paused {
+                            if pill_btn(ui, p, "Resume", false).clicked() {
+                                actions.push(UiAction::DownloadResume(dl.id));
+                            }
+                        } else if pill_btn(ui, p, "Pause", false).clicked() {
+                            actions.push(UiAction::DownloadPause(dl.id));
+                        }
+                    } else if pill_btn(ui, p, "Remove", false).clicked() {
+                        actions.push(UiAction::RemoveDownload(dl.id));
+                    }
+                    if pill_btn(ui, p, "Open folder", false).clicked() {
+                        actions.push(UiAction::OpenDownloadFolder(dl.path.clone()));
+                    }
+                });
             });
             ui.add_space(SPACING_ITEM);
         }

@@ -58,6 +58,22 @@ impl FaviconCache {
         }
     }
 
+    /// Validates that `favicon_url` belongs to `host` (or a subdomain/parent) so cross-site
+    /// icons (like DuckDuckGo) can never leak onto unrelated bookmarks or tabs.
+    #[must_use]
+    pub fn is_valid_favicon_url(host: &str, favicon_url: &str) -> bool {
+        let norm_host = host.trim().to_ascii_lowercase();
+        if norm_host.is_empty() {
+            return false;
+        }
+        adblock_engine::extract_host(favicon_url).is_some_and(|fh| {
+            let fh = fh.to_ascii_lowercase();
+            fh == norm_host
+                || fh.ends_with(&format!(".{norm_host}"))
+                || norm_host.ends_with(&format!(".{fh}"))
+        })
+    }
+
     /// Returns a cached texture for `host`, loading from disk or fetching in the background if needed.
     /// Falls back to probing `https://{host}/favicon.ico` when `favicon_url` is `None`.
     pub fn get_or_fetch(
@@ -93,14 +109,7 @@ impl FaviconCache {
         }
 
         let fallback_ico = format!("https://{norm_host}/favicon.ico");
-        let valid_fav_url = favicon_url.filter(|u| {
-            adblock_engine::extract_host(u).is_some_and(|fh| {
-                let fh = fh.to_ascii_lowercase();
-                fh == norm_host
-                    || fh.ends_with(&format!(".{norm_host}"))
-                    || norm_host.ends_with(&format!(".{fh}"))
-            })
-        });
+        let valid_fav_url = favicon_url.filter(|u| Self::is_valid_favicon_url(&norm_host, u));
         let url = valid_fav_url.unwrap_or(&fallback_ico).to_owned();
         if !url.starts_with("http://") && !url.starts_with("https://") {
             return None;

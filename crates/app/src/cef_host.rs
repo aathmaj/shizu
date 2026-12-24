@@ -55,9 +55,37 @@ pub struct ContextMenuInfo {
     pub x: i32,
     pub y: i32,
     pub link_url: String,
+    pub src_url: String,
     pub selection_text: String,
     pub is_editable: bool,
     pub page_url: String,
+}
+
+/// Pending permission request queued for the UI prompt popover.
+#[derive(Clone, Debug)]
+pub struct PendingPermissionRequest {
+    pub id: u64,
+    pub origin: String,
+    pub perm_key: String,
+    pub label: String,
+}
+
+/// Pending JavaScript dialog queued for the UI modal.
+#[derive(Clone, Debug)]
+pub struct PendingJsDialog {
+    pub id: u64,
+    pub origin: String,
+    pub kind: String,
+    pub message: String,
+    pub default_prompt: String,
+}
+
+enum PendingPermCallback {
+    Media {
+        callback: MediaAccessCallback,
+        requested_mask: u32,
+    },
+    Prompt(PermissionPromptCallback),
 }
 
 /// Per-tab updates drained from CEF on `RedrawRequested`.
@@ -74,6 +102,7 @@ pub struct CefTabUpdate {
     pub context_menu: Option<ContextMenuInfo>,
     pub favicon_url: Option<String>,
     pub pointer_lock: Option<bool>,
+    pub fullscreen: Option<bool>,
 }
 
 #[derive(Default)]
@@ -94,6 +123,7 @@ struct TabBrowser {
     staged_context_menu: Option<ContextMenuInfo>,
     pending_context_menu: Option<ContextMenuInfo>,
     pending_pointer_lock: Option<bool>,
+    pending_fullscreen: Option<bool>,
 }
 
 #[derive(Default)]
@@ -101,6 +131,15 @@ struct CefShared {
     active_tab: Option<TabId>,
     tabs: HashMap<TabId, TabBrowser>,
     pending_downloads: Vec<DownloadEntry>,
+    download_callbacks: HashMap<u32, DownloadItemCallback>,
+    pending_popups: Vec<String>,
+    pending_permissions: Vec<PendingPermissionRequest>,
+    dismissed_permissions: Vec<u64>,
+    permission_callbacks: HashMap<u64, PendingPermCallback>,
+    pending_jsdialogs: Vec<PendingJsDialog>,
+    jsdialog_callbacks: HashMap<u64, JsdialogCallback>,
+    pending_external_protocols: Vec<String>,
+    next_prompt_id: u64,
     view_width: u32,
     view_height: u32,
     scale_factor: f32,
@@ -439,6 +478,16 @@ wrap_display_handler! {
             self.shared.notify_if_active(self.tab_id);
             1
         }
+
+        fn on_fullscreen_mode_change(&self, _browser: Option<&mut Browser>, fullscreen: i32) {
+            {
+                let mut guard = self.shared.inner.lock().unwrap();
+                if let Some(tb) = guard.tabs.get_mut(&self.tab_id) {
+                    tb.pending_fullscreen = Some(fullscreen != 0);
+                }
+            }
+            self.shared.notify_if_active(self.tab_id);
+        }
     }
 }
 
@@ -558,6 +607,34 @@ wrap_life_span_handler! {
     }
 
     impl LifeSpanHandler {
+        fn on_before_popup(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _popup_id: i32,
+            target_url: Option<&CefString>,
+            _target_frame_name: Option<&CefString>,
+            _target_disposition: WindowOpenDisposition,
+            _user_gesture: i32,
+            _popup_features: Option<&PopupFeatures>,
+            _window_info: Option<&mut WindowInfo>,
+            _client: Option<&mut Option<Client>>,
+            _settings: Option<&mut BrowserSettings>,
+            _extra_info: Option<&mut Option<DictionaryValue>>,
+            _no_javascript_access: Option<&mut i32>,
+        ) -> i32 {
+            // Cancel CEF's native Alloy popup window (prevents blank orphan windows on download/target=_blank)
+            // and route valid URLs to an in-app tab instead.
+            if let Some(url) = target_url.map(|s| s.to_string()) {
+                let trimmed = url.trim();
+                if !trimmed.is_empty() && trimmed != "about:blank" {
+                    self.shared.inner.lock().unwrap().pending_popups.push(url);
+                    let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
+                }
+            }
+            1
+        }
+
         fn on_after_created(&self, browser: Option<&mut Browser>) {
             if let Some(browser) = browser {
                 let is_active = {
@@ -637,6 +714,40 @@ wrap_request_handler! {
     }
 
     impl RequestHandler {
+        fn on_before_browse(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _user_gesture: i32,
+            _is_redirect: i32,
+        ) -> i32 {
+            if let Some(req) = request {
+                let url = CefString::from(&req.url()).to_string();
+                let lower = url.to_ascii_lowercase();
+                let is_internal_or_web = lower.starts_with("http://")
+                    || lower.starts_with("https://")
+                    || lower.starts_with("browser://")
+                    || lower.starts_with("chrome://")
+                    || lower.starts_with("file://")
+                    || lower.starts_with("data:")
+                    || lower.starts_with("blob:")
+                    || lower.starts_with("about:")
+                    || lower.starts_with("javascript:");
+                if !is_internal_or_web && url.contains(':') {
+                    self.shared
+                        .inner
+                        .lock()
+                        .unwrap()
+                        .pending_external_protocols
+                        .push(url);
+                    let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
+                    return 1;
+                }
+            }
+            0
+        }
+
         fn resource_request_handler(
             &self,
             _browser: Option<&mut Browser>,
@@ -708,6 +819,7 @@ wrap_context_menu_handler! {
                     x: p.xcoord(),
                     y: p.ycoord(),
                     link_url: CefString::from(&p.link_url()).to_string(),
+                    src_url: CefString::from(&p.source_url()).to_string(),
                     selection_text: CefString::from(&p.selection_text()).to_string(),
                     is_editable: p.is_editable() != 0,
                     page_url: CefString::from(&p.page_url()).to_string(),
@@ -748,6 +860,15 @@ wrap_download_handler! {
     }
 
     impl DownloadHandler {
+        fn can_download(
+            &self,
+            _browser: Option<&mut Browser>,
+            _url: Option<&CefString>,
+            _request_method: Option<&CefString>,
+        ) -> i32 {
+            1
+        }
+
         fn on_before_download(
             &self,
             _browser: Option<&mut Browser>,
@@ -755,11 +876,11 @@ wrap_download_handler! {
             suggested_name: Option<&CefString>,
             callback: Option<&mut BeforeDownloadCallback>,
         ) -> i32 {
-            let custom_dir = crate::storage::load_settings().custom_download_dir;
-            let dir = if custom_dir.trim().is_empty() {
+            let cfg = crate::storage::load_settings();
+            let dir = if cfg.custom_download_dir.trim().is_empty() {
                 downloads_dir()
             } else {
-                std::path::PathBuf::from(custom_dir.trim())
+                std::path::PathBuf::from(cfg.custom_download_dir.trim())
             };
             let _ = std::fs::create_dir_all(&dir);
             let suggested = suggested_name
@@ -781,6 +902,8 @@ wrap_download_handler! {
                     path: target_path.clone(),
                     received_bytes: item.received_bytes(),
                     total_bytes: item.total_bytes(),
+                    speed_bps: item.current_speed(),
+                    is_paused: false,
                     state: DownloadState::InProgress,
                 };
                 self.shared.inner.lock().unwrap().pending_downloads.push(entry);
@@ -788,8 +911,18 @@ wrap_download_handler! {
             }
 
             if let Some(cb) = callback {
-                let cef_path = CefString::from(path_str.as_str());
-                cb.cont(Some(&cef_path), 0);
+                if cfg.ask_where_to_save {
+                    let cb_clone = cb.clone();
+                    std::thread::spawn(move || {
+                        if let Some(chosen) = pick_save_file_native(&path_str) {
+                            let cef_path = CefString::from(chosen.as_str());
+                            cb_clone.cont(Some(&cef_path), 0);
+                        }
+                    });
+                } else {
+                    let cef_path = CefString::from(path_str.as_str());
+                    cb.cont(Some(&cef_path), 0);
+                }
                 return 1;
             }
             0
@@ -799,35 +932,271 @@ wrap_download_handler! {
             &self,
             _browser: Option<&mut Browser>,
             download_item: Option<&mut DownloadItem>,
-            _callback: Option<&mut DownloadItemCallback>,
+            callback: Option<&mut DownloadItemCallback>,
         ) {
             let Some(item) = download_item else {
                 return;
             };
+            let id = item.id();
             let full_path = PathBuf::from(CefString::from(&item.full_path()).to_string());
             let filename = full_path
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("download")
                 .to_owned();
-            let state = if item.is_complete() != 0 {
+            let is_complete = item.is_complete() != 0;
+            let is_canceled = item.is_canceled() != 0 || item.is_interrupted() != 0;
+            let is_paused = !is_complete && !is_canceled && item.is_in_progress() == 0;
+            let state = if is_complete {
                 DownloadState::Completed
-            } else if item.is_canceled() != 0 || item.is_interrupted() != 0 {
+            } else if is_canceled {
                 DownloadState::Canceled
             } else {
                 DownloadState::InProgress
             };
             let entry = DownloadEntry {
-                id: item.id(),
+                id,
                 filename,
                 url: CefString::from(&item.url()).to_string(),
                 path: full_path,
                 received_bytes: item.received_bytes(),
                 total_bytes: item.total_bytes(),
+                speed_bps: item.current_speed(),
+                is_paused,
                 state,
             };
-            self.shared.inner.lock().unwrap().pending_downloads.push(entry);
+            {
+                let mut guard = self.shared.inner.lock().unwrap();
+                if state == DownloadState::InProgress {
+                    if let Some(cb) = callback {
+                        guard.download_callbacks.insert(id, cb.clone());
+                    }
+                } else {
+                    guard.download_callbacks.remove(&id);
+                }
+                guard.pending_downloads.push(entry);
+            }
             let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
+        }
+    }
+}
+
+wrap_dialog_handler! {
+    struct OsrDialogHandler;
+
+    impl DialogHandler {
+        fn on_file_dialog(
+            &self,
+            _browser: Option<&mut Browser>,
+            mode: FileDialogMode,
+            title: Option<&CefString>,
+            default_file_path: Option<&CefString>,
+            _accept_filters: Option<&mut CefStringList>,
+            _accept_extensions: Option<&mut CefStringList>,
+            _accept_descriptions: Option<&mut CefStringList>,
+            callback: Option<&mut FileDialogCallback>,
+        ) -> i32 {
+            let Some(cb) = callback else {
+                return 0;
+            };
+            let cb_clone = cb.clone();
+            let title_str = title.map(|s| s.to_string()).unwrap_or_default();
+            let default_path = default_file_path.map(|s| s.to_string()).unwrap_or_default();
+            let raw_mode = *mode.as_ref();
+
+            std::thread::spawn(move || {
+                let paths = pick_files_native(raw_mode, &title_str, &default_path);
+                if paths.is_empty() {
+                    cb_clone.cancel();
+                } else {
+                    let mut list = CefStringList::new();
+                    for p in &paths {
+                        list.append(p.as_str());
+                    }
+                    cb_clone.cont(Some(&mut list));
+                }
+            });
+            1
+        }
+    }
+}
+
+wrap_permission_handler! {
+    struct OsrPermissionHandler {
+        shared: SharedState,
+    }
+
+    impl PermissionHandler {
+        fn on_request_media_access_permission(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            requesting_origin: Option<&CefString>,
+            requested_permissions: u32,
+            callback: Option<&mut MediaAccessCallback>,
+        ) -> i32 {
+            let Some(cb) = callback else {
+                return 0;
+            };
+            let origin = requesting_origin
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "this site".to_owned());
+            let (perm_key, label) = describe_media_permissions(requested_permissions);
+
+            if let Some(decision) = crate::storage::load_settings().get_site_permission(&origin, &perm_key) {
+                match decision {
+                    crate::config::PermissionDecision::Allow => cb.cont(requested_permissions),
+                    crate::config::PermissionDecision::Block => cb.cancel(),
+                }
+                return 1;
+            }
+
+            let id = {
+                let mut guard = self.shared.inner.lock().unwrap();
+                guard.next_prompt_id = guard.next_prompt_id.wrapping_add(1).max(1);
+                let id = guard.next_prompt_id;
+                guard.permission_callbacks.insert(
+                    id,
+                    PendingPermCallback::Media {
+                        callback: cb.clone(),
+                        requested_mask: requested_permissions,
+                    },
+                );
+                guard.pending_permissions.push(PendingPermissionRequest {
+                    id,
+                    origin,
+                    perm_key,
+                    label,
+                });
+                id
+            };
+            let _ = id;
+            let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
+            1
+        }
+
+        fn on_show_permission_prompt(
+            &self,
+            _browser: Option<&mut Browser>,
+            prompt_id: u64,
+            requesting_origin: Option<&CefString>,
+            requested_permissions: u32,
+            callback: Option<&mut PermissionPromptCallback>,
+        ) -> i32 {
+            let Some(cb) = callback else {
+                return 0;
+            };
+            let origin = requesting_origin
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "this site".to_owned());
+            let (perm_key, label) = describe_prompt_permissions(requested_permissions);
+
+            if let Some(decision) = crate::storage::load_settings().get_site_permission(&origin, &perm_key) {
+                let res = match decision {
+                    crate::config::PermissionDecision::Allow => PermissionRequestResult::ACCEPT,
+                    crate::config::PermissionDecision::Block => PermissionRequestResult::DENY,
+                };
+                cb.cont(res);
+                return 1;
+            }
+
+            {
+                let mut guard = self.shared.inner.lock().unwrap();
+                guard
+                    .permission_callbacks
+                    .insert(prompt_id, PendingPermCallback::Prompt(cb.clone()));
+                guard.pending_permissions.push(PendingPermissionRequest {
+                    id: prompt_id,
+                    origin,
+                    perm_key,
+                    label,
+                });
+            }
+            let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
+            1
+        }
+
+        fn on_dismiss_permission_prompt(
+            &self,
+            _browser: Option<&mut Browser>,
+            prompt_id: u64,
+            _result: PermissionRequestResult,
+        ) {
+            let mut guard = self.shared.inner.lock().unwrap();
+            guard.permission_callbacks.remove(&prompt_id);
+            guard.dismissed_permissions.push(prompt_id);
+            let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
+        }
+    }
+}
+
+wrap_jsdialog_handler! {
+    struct OsrJsdialogHandler {
+        shared: SharedState,
+    }
+
+    impl JsdialogHandler {
+        fn on_jsdialog(
+            &self,
+            _browser: Option<&mut Browser>,
+            origin_url: Option<&CefString>,
+            dialog_type: JsdialogType,
+            message_text: Option<&CefString>,
+            default_prompt_text: Option<&CefString>,
+            callback: Option<&mut JsdialogCallback>,
+            _suppress_message: Option<&mut i32>,
+        ) -> i32 {
+            let Some(cb) = callback else {
+                return 0;
+            };
+            let kind = if dialog_type == JsdialogType::CONFIRM {
+                "confirm"
+            } else if dialog_type == JsdialogType::PROMPT {
+                "prompt"
+            } else {
+                "alert"
+            };
+            let mut guard = self.shared.inner.lock().unwrap();
+            guard.next_prompt_id = guard.next_prompt_id.wrapping_add(1).max(1);
+            let id = guard.next_prompt_id;
+            guard.jsdialog_callbacks.insert(id, cb.clone());
+            guard.pending_jsdialogs.push(PendingJsDialog {
+                id,
+                origin: origin_url.map(|s| s.to_string()).unwrap_or_default(),
+                kind: kind.to_owned(),
+                message: message_text.map(|s| s.to_string()).unwrap_or_default(),
+                default_prompt: default_prompt_text.map(|s| s.to_string()).unwrap_or_default(),
+            });
+            let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
+            1
+        }
+
+        fn on_before_unload_dialog(
+            &self,
+            _browser: Option<&mut Browser>,
+            message_text: Option<&CefString>,
+            _is_reload: i32,
+            callback: Option<&mut JsdialogCallback>,
+        ) -> i32 {
+            let Some(cb) = callback else {
+                return 0;
+            };
+            let mut guard = self.shared.inner.lock().unwrap();
+            guard.next_prompt_id = guard.next_prompt_id.wrapping_add(1).max(1);
+            let id = guard.next_prompt_id;
+            guard.jsdialog_callbacks.insert(id, cb.clone());
+            guard.pending_jsdialogs.push(PendingJsDialog {
+                id,
+                origin: String::new(),
+                kind: "beforeunload".to_owned(),
+                message: message_text
+                    .map(|s| s.to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "Leave this page? Changes you made may not be saved.".to_owned()),
+                default_prompt: String::new(),
+            });
+            let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
+            1
         }
     }
 }
@@ -842,6 +1211,9 @@ wrap_client! {
         find: FindHandler,
         context_menu: ContextMenuHandler,
         download: DownloadHandler,
+        dialog: DialogHandler,
+        permission: PermissionHandler,
+        jsdialog: JsdialogHandler,
     }
 
     impl Client {
@@ -875,6 +1247,18 @@ wrap_client! {
 
         fn download_handler(&self) -> Option<DownloadHandler> {
             Some(self.download.clone())
+        }
+
+        fn dialog_handler(&self) -> Option<DialogHandler> {
+            Some(self.dialog.clone())
+        }
+
+        fn permission_handler(&self) -> Option<PermissionHandler> {
+            Some(self.permission.clone())
+        }
+
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
+            Some(self.jsdialog.clone())
         }
     }
 }
@@ -976,6 +1360,9 @@ impl CefHost {
             OsrFindHandler::new(tab_id, self.shared.clone()),
             OsrContextMenuHandler::new(tab_id, self.shared.clone()),
             OsrDownloadHandler::new(self.shared.clone()),
+            OsrDialogHandler::new(),
+            OsrPermissionHandler::new(self.shared.clone()),
+            OsrJsdialogHandler::new(self.shared.clone()),
         );
 
         let window_info = WindowInfo {
@@ -1316,6 +1703,111 @@ impl CefHost {
         std::mem::take(&mut guard.pending_downloads)
     }
 
+    pub fn take_popups(&self) -> Vec<String> {
+        let mut guard = self.shared.inner.lock().unwrap();
+        std::mem::take(&mut guard.pending_popups)
+    }
+
+    pub fn take_permissions(&self) -> Vec<PendingPermissionRequest> {
+        let mut guard = self.shared.inner.lock().unwrap();
+        std::mem::take(&mut guard.pending_permissions)
+    }
+
+    pub fn take_dismissed_permissions(&self) -> Vec<u64> {
+        let mut guard = self.shared.inner.lock().unwrap();
+        std::mem::take(&mut guard.dismissed_permissions)
+    }
+
+    pub fn take_jsdialogs(&self) -> Vec<PendingJsDialog> {
+        let mut guard = self.shared.inner.lock().unwrap();
+        std::mem::take(&mut guard.pending_jsdialogs)
+    }
+
+    pub fn take_external_protocols(&self) -> Vec<String> {
+        let mut guard = self.shared.inner.lock().unwrap();
+        std::mem::take(&mut guard.pending_external_protocols)
+    }
+
+    pub fn respond_permission(&self, id: u64, allow: bool) {
+        let cb = self.shared.inner.lock().unwrap().permission_callbacks.remove(&id);
+        if let Some(cb) = cb {
+            match cb {
+                PendingPermCallback::Media {
+                    callback,
+                    requested_mask,
+                } => {
+                    if allow {
+                        callback.cont(requested_mask);
+                    } else {
+                        callback.cancel();
+                    }
+                }
+                PendingPermCallback::Prompt(callback) => {
+                    let res = if allow {
+                        PermissionRequestResult::ACCEPT
+                    } else {
+                        PermissionRequestResult::DENY
+                    };
+                    callback.cont(res);
+                }
+            }
+        }
+    }
+
+    pub fn respond_jsdialog(&self, id: u64, accept: bool, input: &str) {
+        let cb = self.shared.inner.lock().unwrap().jsdialog_callbacks.remove(&id);
+        if let Some(cb) = cb {
+            let s = CefString::from(input);
+            cb.cont(i32::from(accept), Some(&s));
+        }
+    }
+
+    pub fn pause_download(&self, id: u32) {
+        if let Some(cb) = self.shared.inner.lock().unwrap().download_callbacks.get(&id).cloned() {
+            cb.pause();
+        }
+    }
+
+    pub fn resume_download(&self, id: u32) {
+        if let Some(cb) = self.shared.inner.lock().unwrap().download_callbacks.get(&id).cloned() {
+            cb.resume();
+        }
+    }
+
+    pub fn cancel_download(&self, id: u32) {
+        if let Some(cb) = self.shared.inner.lock().unwrap().download_callbacks.remove(&id) {
+            cb.cancel();
+        }
+    }
+
+    pub fn start_download(&self, tab_id: TabId, url: &str) {
+        if let Some(browser) = self.browser_for(tab_id) {
+            if let Some(host) = browser.host() {
+                let cef_url = CefString::from(url);
+                host.start_download(Some(&cef_url));
+            }
+        }
+    }
+
+    pub fn open_devtools(&self, tab_id: TabId) {
+        wrap_client! {
+            struct DevToolsClient;
+            impl Client {}
+        }
+        if let Some(browser) = self.browser_for(tab_id) {
+            if let Some(host) = browser.host() {
+                let window_info = WindowInfo {
+                    windowless_rendering_enabled: 0,
+                    ..Default::default()
+                };
+                let settings = BrowserSettings::default();
+                let mut client = DevToolsClient::new();
+                let pt = Point::default();
+                host.show_dev_tools(Some(&window_info), Some(&mut client), Some(&settings), Some(&pt));
+            }
+        }
+    }
+
     pub fn take_updates(&self) -> Vec<CefTabUpdate> {
         let mut guard = self.shared.inner.lock().unwrap();
         let active_tab = guard.active_tab;
@@ -1343,6 +1835,7 @@ impl CefHost {
             let context_menu = tb.pending_context_menu.take();
             let favicon_url = tb.pending_favicon_url.take();
             let pointer_lock = tb.pending_pointer_lock.take();
+            let fullscreen = tb.pending_fullscreen.take();
             let blocked_count = if tb.blocked_dirty {
                 tb.blocked_dirty = false;
                 Some(tb.blocked_count)
@@ -1361,6 +1854,7 @@ impl CefHost {
                 || context_menu.is_some()
                 || favicon_url.is_some()
                 || pointer_lock.is_some()
+                || fullscreen.is_some()
             {
                 out.push(CefTabUpdate {
                     tab_id,
@@ -1375,6 +1869,7 @@ impl CefHost {
                     context_menu,
                     favicon_url,
                     pointer_lock,
+                    fullscreen,
                 });
             }
         }
@@ -1534,6 +2029,129 @@ fn escape_js_single_quoted(input: &str) -> String {
         }
     }
     out
+}
+
+fn pick_save_file_native(default_path: &str) -> Option<String> {
+    if let Ok(out) = std::process::Command::new("zenity")
+        .args(["--file-selection", "--save", "--confirm-overwrite", "--filename", default_path])
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+        return None;
+    }
+    if let Ok(out) = std::process::Command::new("kdialog")
+        .args(["--getsavefilename", default_path])
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+fn pick_files_native(
+    raw_mode: sys::cef_file_dialog_mode_t,
+    title: &str,
+    default_path: &str,
+) -> Vec<String> {
+    let base_mode = raw_mode as u32 & 0xFF;
+    let is_folder = base_mode == sys::cef_file_dialog_mode_t::FILE_DIALOG_OPEN_FOLDER as u32;
+    let is_multiple = base_mode == sys::cef_file_dialog_mode_t::FILE_DIALOG_OPEN_MULTIPLE as u32;
+    let is_save = base_mode == sys::cef_file_dialog_mode_t::FILE_DIALOG_SAVE as u32;
+
+    let mut args = vec!["--file-selection"];
+    if is_folder {
+        args.push("--directory");
+    } else if is_multiple {
+        args.push("--multiple");
+        args.push("--separator=\n");
+    } else if is_save {
+        args.push("--save");
+        args.push("--confirm-overwrite");
+    }
+    if !title.is_empty() {
+        args.push("--title");
+        args.push(title);
+    }
+    if !default_path.is_empty() {
+        args.push("--filename");
+        args.push(default_path);
+    }
+
+    if let Ok(out) = std::process::Command::new("zenity").args(&args).output() {
+        if out.status.success() {
+            return String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+        }
+        return Vec::new();
+    }
+
+    let kd_flag = if is_folder {
+        "--getexistingdirectory"
+    } else if is_save {
+        "--getsavefilename"
+    } else {
+        "--getopenfilename"
+    };
+    let start_dir = if default_path.is_empty() { "." } else { default_path };
+    if let Ok(out) = std::process::Command::new("kdialog")
+        .args([kd_flag, start_dir])
+        .output()
+    {
+        if out.status.success() {
+            return String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+fn describe_media_permissions(mask: u32) -> (String, String) {
+    let audio = (mask & 1) != 0;
+    let video = (mask & 2) != 0;
+    let screen = (mask & (4 | 8)) != 0;
+    match (video, audio, screen) {
+        (true, true, _) => ("media_av".to_owned(), "use your camera and microphone".to_owned()),
+        (true, false, false) => ("camera".to_owned(), "use your camera".to_owned()),
+        (false, true, false) => ("microphone".to_owned(), "use your microphone".to_owned()),
+        (_, _, true) => ("screen_capture".to_owned(), "share your screen".to_owned()),
+        _ => (format!("media_{mask}"), "access media devices".to_owned()),
+    }
+}
+
+fn describe_prompt_permissions(mask: u32) -> (String, String) {
+    if (mask & (1 << 7)) != 0 {
+        ("geolocation".to_owned(), "know your location".to_owned())
+    } else if (mask & (1 << 11)) != 0 {
+        ("notifications".to_owned(), "show notifications".to_owned())
+    } else if (mask & ((1 << 2) | (1 << 3))) != 0 {
+        ("clipboard".to_owned(), "read your clipboard".to_owned())
+    } else if (mask & (1 << 9)) != 0 || (mask & (1 << 10)) != 0 {
+        ("midi".to_owned(), "use MIDI devices".to_owned())
+    } else if (mask & (1 << 1)) != 0 {
+        ("camera".to_owned(), "use your camera".to_owned())
+    } else if (mask & (1 << 0)) != 0 {
+        ("microphone".to_owned(), "use your microphone".to_owned())
+    } else {
+        (format!("perm_{mask}"), "access site permissions".to_owned())
+    }
 }
 
 fn resource_type_str(rt: ResourceType) -> &'static str {

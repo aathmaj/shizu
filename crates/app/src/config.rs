@@ -178,6 +178,13 @@ impl SearchEngine {
     }
 }
 
+/// Per-origin permission decision.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PermissionDecision {
+    Allow,
+    Block,
+}
+
 /// Persisted UI & browser settings (`settings.json`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -212,11 +219,13 @@ pub struct UiConfig {
     pub do_not_track: bool,
     pub https_first: bool,
     pub custom_download_dir: String,
+    pub ask_where_to_save: bool,
     pub hardware_accel: bool,
     pub experimental_webgpu: bool,
     pub ozone_platform: OzonePlatform,
     pub background_throttling: bool,
     pub unpacked_extensions: Vec<String>,
+    pub site_permissions: HashMap<String, HashMap<String, PermissionDecision>>,
     pub site_zoom: HashMap<String, i32>,
 }
 
@@ -253,17 +262,49 @@ impl Default for UiConfig {
             do_not_track: false,
             https_first: false,
             custom_download_dir: String::new(),
+            ask_where_to_save: false,
             hardware_accel: true,
             experimental_webgpu: true,
             ozone_platform: OzonePlatform::Auto,
             background_throttling: true,
             unpacked_extensions: Vec::new(),
+            site_permissions: HashMap::new(),
             site_zoom: HashMap::new(),
         }
     }
 }
 
 impl UiConfig {
+    /// Looks up a persisted permission decision for `origin` and `perm_key`.
+    #[cfg_attr(not(feature = "cef"), allow(dead_code))]
+    #[must_use]
+    pub fn get_site_permission(&self, origin: &str, perm_key: &str) -> Option<PermissionDecision> {
+        self.site_permissions
+            .get(origin)
+            .and_then(|m| m.get(perm_key).copied())
+    }
+
+    /// Saves a per-origin permission decision.
+    pub fn set_site_permission(&mut self, origin: &str, perm_key: &str, decision: PermissionDecision) {
+        if origin.is_empty() || perm_key.is_empty() {
+            return;
+        }
+        self.site_permissions
+            .entry(origin.to_owned())
+            .or_default()
+            .insert(perm_key.to_owned(), decision);
+    }
+
+    /// Removes a specific permission entry for `origin`.
+    pub fn revoke_site_permission(&mut self, origin: &str, perm_key: &str) {
+        if let Some(map) = self.site_permissions.get_mut(origin) {
+            map.remove(perm_key);
+            if map.is_empty() {
+                self.site_permissions.remove(origin);
+            }
+        }
+    }
+
     /// Returns whether the bookmarks bar should be rendered for the current tab state.
     #[must_use]
     pub fn is_bookmarks_bar_visible(&self, is_new_tab: bool) -> bool {

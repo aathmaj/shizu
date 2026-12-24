@@ -42,7 +42,21 @@ pub struct DownloadEntry {
     pub path: PathBuf,
     pub received_bytes: i64,
     pub total_bytes: i64,
+    pub speed_bps: i64,
+    pub is_paused: bool,
     pub state: DownloadState,
+}
+
+impl DownloadEntry {
+    #[allow(dead_code)]
+    #[must_use]
+    pub fn percent(&self) -> f32 {
+        if self.total_bytes <= 0 {
+            0.0
+        } else {
+            ((self.received_bytes as f32 / self.total_bytes as f32) * 100.0).clamp(0.0, 100.0)
+        }
+    }
 }
 
 /// Resolves `$XDG_DOWNLOAD_DIR` or `$HOME/Downloads`.

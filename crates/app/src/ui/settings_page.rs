@@ -811,6 +811,44 @@ fn show_cat_privacy(
         nested_checkbox(ui, p, &mut page_state.clear_favicons, "Favicon cache");
         nested_checkbox(ui, p, &mut page_state.clear_cef_cache, "Cookies & CEF cache");
         nested_checkbox(ui, p, &mut page_state.clear_bookmarks, "Bookmarks");
+        row_divider(ui, p);
+
+        settings_row(
+            ui,
+            p,
+            "Site permissions",
+            Some("Camera, microphone, location, notifications, and clipboard decisions"),
+            |ui| {
+                if !config.site_permissions.is_empty()
+                    && action_button(ui, p, "Reset all", true).clicked()
+                {
+                    actions.push(UiAction::ClearAllSitePermissions);
+                }
+            },
+        );
+        for (origin, perms) in &config.site_permissions {
+            for (key, decision) in perms {
+                row_divider(ui, p);
+                let dec_str = match decision {
+                    crate::config::PermissionDecision::Allow => "Allowed",
+                    crate::config::PermissionDecision::Block => "Blocked",
+                };
+                settings_row(
+                    ui,
+                    p,
+                    &format!("{origin} — {key}"),
+                    Some(dec_str),
+                    |ui| {
+                        if action_button(ui, p, "Revoke", false).clicked() {
+                            actions.push(UiAction::RevokeSitePermission {
+                                origin: origin.clone(),
+                                key: key.clone(),
+                            });
+                        }
+                    },
+                );
+            }
+        }
     });
 }
 
@@ -969,6 +1007,19 @@ fn show_cat_downloads(
                         .hint_text(&*default_dir.to_string_lossy())
                         .desired_width(200.0),
                 );
+            },
+        );
+        row_divider(ui, p);
+
+        settings_row(
+            ui,
+            p,
+            "Ask where to save each file",
+            Some("Prompt with a native file picker instead of saving automatically"),
+            |ui| {
+                if pill_toggle(ui, p, "tog_ask_save", config.ask_where_to_save).clicked() {
+                    actions.push(UiAction::ToggleAskWhereToSave);
+                }
             },
         );
         row_divider(ui, p);

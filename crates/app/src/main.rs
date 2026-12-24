@@ -55,8 +55,14 @@ use ui::internal_pages::{parse_internal_url, InternalPageState};
 use ui::invaders::InvadersGame;
 use ui::sidebar::show_sidebar;
 use ui::topbar::show_topbar;
-use ui::viewport::show_viewport;
-use ui::{ClosingTabAnim, ContextMenuPopup, FindBarState, SidebarAnimState, UiAction};
+use ui::viewport::{
+    show_external_protocol_modal, show_js_dialog_modal, show_permission_prompt_popover,
+    show_viewport,
+};
+use ui::{
+    ClosingTabAnim, ContextMenuPopup, FindBarState, JsDialogPopup, PermissionPromptPopup,
+    SidebarAnimState, UiAction,
+};
 
 #[cfg(feature = "cef")]
 struct NativeOsrTexture {
@@ -158,6 +164,9 @@ struct BrowserApp {
     audio: RetroAudio,
     find_bar: FindBarState,
     context_menu: Option<ContextMenuPopup>,
+    permission_prompt: Option<PermissionPromptPopup>,
+    js_dialog: Option<JsDialogPopup>,
+    external_protocol_url: Option<String>,
 
     viewport_rect: Rect,
     pointer_pos: (f32, f32),
@@ -273,6 +282,9 @@ impl BrowserApp {
             audio: RetroAudio::default(),
             find_bar: FindBarState::default(),
             context_menu: None,
+            permission_prompt: None,
+            js_dialog: None,
+            external_protocol_url: None,
             viewport_rect: Rect::NOTHING,
             pointer_pos: (0.0, 0.0),
             left_button_down: false,
@@ -460,10 +472,22 @@ impl BrowserApp {
                             (self.viewport_rect.top() + cm.y as f32).round(),
                         ),
                         link_url: cm.link_url,
+                        src_url: cm.src_url,
                         selection_text: cm.selection_text,
                         is_editable: cm.is_editable,
                         page_url: cm.page_url,
                     });
+                }
+            }
+            if let Some(fs) = upd.fullscreen {
+                if active_id == Some(upd.tab_id) {
+                    if let Some(window) = &self.window {
+                        window.set_fullscreen(if fs {
+                            Some(Fullscreen::Borderless(None))
+                        } else {
+                            None
+                        });
+                    }
                 }
             }
 
@@ -541,7 +565,44 @@ impl BrowserApp {
             self.upload_osr_frame(frame);
         }
 
+        let mut popup_urls = Vec::new();
         if let Some(cef) = &self.cef_host {
+            popup_urls = cef.take_popups();
+            for p in cef.take_permissions() {
+                if self.permission_prompt.is_none() {
+                    self.permission_prompt = Some(PermissionPromptPopup {
+                        id: p.id,
+                        origin: p.origin,
+                        perm_key: p.perm_key,
+                        label: p.label,
+                    });
+                } else {
+                    cef.respond_permission(p.id, false);
+                }
+            }
+            for dismissed_id in cef.take_dismissed_permissions() {
+                if self.permission_prompt.as_ref().is_some_and(|p| p.id == dismissed_id) {
+                    self.permission_prompt = None;
+                }
+            }
+            for dlg in cef.take_jsdialogs() {
+                if self.js_dialog.is_none() {
+                    self.js_dialog = Some(JsDialogPopup {
+                        id: dlg.id,
+                        origin: dlg.origin,
+                        kind: dlg.kind,
+                        message: dlg.message,
+                        input_text: dlg.default_prompt,
+                    });
+                } else {
+                    cef.respond_jsdialog(dlg.id, false, "");
+                }
+            }
+            for ext_url in cef.take_external_protocols() {
+                if self.external_protocol_url.is_none() {
+                    self.external_protocol_url = Some(ext_url);
+                }
+            }
             for dl in cef.take_downloads() {
                 if let Some(existing) = self.downloads.iter_mut().find(|d| d.id == dl.id) {
                     *existing = dl;
@@ -549,6 +610,9 @@ impl BrowserApp {
                     self.downloads.insert(0, dl);
                 }
             }
+        }
+        for url in popup_urls {
+            self.apply_actions(vec![UiAction::OpenNewTabWithUrl(url)]);
         }
     }
 
@@ -1262,6 +1326,95 @@ impl BrowserApp {
                 UiAction::RemoveDownload(id) => {
                     self.downloads.retain(|d| d.id != id);
                 }
+                UiAction::DownloadPause(id) => {
+                    #[cfg(feature = "cef")]
+                    if let Some(cef) = &self.cef_host {
+                        cef.pause_download(id);
+                    }
+                    #[cfg(not(feature = "cef"))]
+                    let _ = id;
+                }
+                UiAction::DownloadResume(id) => {
+                    #[cfg(feature = "cef")]
+                    if let Some(cef) = &self.cef_host {
+                        cef.resume_download(id);
+                    }
+                    #[cfg(not(feature = "cef"))]
+                    let _ = id;
+                }
+                UiAction::DownloadCancel(id) => {
+                    #[cfg(feature = "cef")]
+                    if let Some(cef) = &self.cef_host {
+                        cef.cancel_download(id);
+                    }
+                    #[cfg(not(feature = "cef"))]
+                    let _ = id;
+                }
+                UiAction::ToggleAskWhereToSave => {
+                    self.config.ask_where_to_save = !self.config.ask_where_to_save;
+                    save_settings(&self.config);
+                }
+                UiAction::RespondPermissionPrompt { id, allow, remember } => {
+                    if let Some(prompt) = self.permission_prompt.take() {
+                        if remember {
+                            let dec = if allow {
+                                config::PermissionDecision::Allow
+                            } else {
+                                config::PermissionDecision::Block
+                            };
+                            self.config.set_site_permission(&prompt.origin, &prompt.perm_key, dec);
+                            save_settings(&self.config);
+                        }
+                    }
+                    #[cfg(feature = "cef")]
+                    if let Some(cef) = &self.cef_host {
+                        cef.respond_permission(id, allow);
+                    }
+                    #[cfg(not(feature = "cef"))]
+                    let _ = (id, allow);
+                }
+                UiAction::RevokeSitePermission { origin, key } => {
+                    self.config.revoke_site_permission(&origin, &key);
+                    save_settings(&self.config);
+                }
+                UiAction::ClearAllSitePermissions => {
+                    self.config.site_permissions.clear();
+                    save_settings(&self.config);
+                }
+                UiAction::RespondJsDialog { id, accept, input } => {
+                    self.js_dialog = None;
+                    #[cfg(feature = "cef")]
+                    if let Some(cef) = &self.cef_host {
+                        cef.respond_jsdialog(id, accept, &input);
+                    }
+                    #[cfg(not(feature = "cef"))]
+                    let _ = (id, accept, input);
+                }
+                UiAction::ConfirmExternalProtocol { url, allow } => {
+                    self.external_protocol_url = None;
+                    if allow {
+                        #[cfg(target_os = "linux")]
+                        let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+                        #[cfg(target_os = "windows")]
+                        let _ = std::process::Command::new("cmd")
+                            .args(["/C", "start", "", &url])
+                            .spawn();
+                    }
+                }
+                UiAction::ContextSaveImage(src_url) => {
+                    #[cfg(feature = "cef")]
+                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                        cef.start_download(tab_id, &src_url);
+                    }
+                    #[cfg(not(feature = "cef"))]
+                    let _ = src_url;
+                }
+                UiAction::ContextInspect => {
+                    #[cfg(feature = "cef")]
+                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                        cef.open_devtools(tab_id);
+                    }
+                }
                 UiAction::OpenDownloadFolder(path) => {
                     let dir = path.parent().unwrap_or(&path);
                     #[cfg(target_os = "linux")]
@@ -1943,6 +2096,27 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                         &mut self.context_menu,
                         &mut actions,
                     );
+
+                    let modal_palette = Palette::for_mode(self.config.theme, self.config.accent);
+                    if let Some(prompt) = &self.permission_prompt {
+                        let anchor = egui::pos2(
+                            (self.viewport_rect.left() + 16.0).round(),
+                            (self.viewport_rect.top() + 12.0).round(),
+                        );
+                        show_permission_prompt_popover(
+                            ui.ctx(),
+                            &modal_palette,
+                            prompt,
+                            anchor,
+                            &mut actions,
+                        );
+                    }
+                    if let Some(dlg) = &mut self.js_dialog {
+                        show_js_dialog_modal(ui.ctx(), &modal_palette, dlg, &mut actions);
+                    }
+                    if let Some(ext_url) = &self.external_protocol_url {
+                        show_external_protocol_modal(ui.ctx(), &modal_palette, ext_url, &mut actions);
+                    }
                 });
 
                 #[cfg(feature = "cef")]

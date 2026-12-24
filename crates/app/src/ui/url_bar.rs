@@ -395,6 +395,7 @@ pub fn show_url_bar(
             ui.ctx(),
             anim.site_info_anchor.unwrap_or(pill_rect),
             state,
+            config,
             adblock,
             p,
             &mut anim.site_info_open,
@@ -604,6 +605,7 @@ fn show_site_info_popover(
     ctx: &egui::Context,
     anchor: Rect,
     state: &BrowserState,
+    config: &UiConfig,
     adblock: &AdblockEngine,
     p: &Palette,
     open: &mut bool,
@@ -644,6 +646,44 @@ fn show_site_info_popover(
                                 p.text_secondary
                             }),
                     );
+                    if !host.is_empty() && host != "local" {
+                        if let Some((origin, perms)) = config
+                            .site_permissions
+                            .iter()
+                            .find(|(o, _)| o.contains(&host))
+                        {
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("Permissions").size(11.0).color(p.text_secondary));
+                            for (key, dec) in perms {
+                                ui.horizontal(|ui| {
+                                    let status = match dec {
+                                        crate::config::PermissionDecision::Allow => "Allowed",
+                                        crate::config::PermissionDecision::Block => "Blocked",
+                                    };
+                                    ui.label(
+                                        RichText::new(format!("{key}: {status}"))
+                                            .size(11.0)
+                                            .color(p.text_primary),
+                                    );
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("Revoke").size(10.5).color(p.danger),
+                                            )
+                                            .fill(p.surface_elevated),
+                                        )
+                                        .clicked()
+                                    {
+                                        actions.push(UiAction::RevokeSitePermission {
+                                            origin: origin.clone(),
+                                            key: key.clone(),
+                                        });
+                                    }
+                                });
+                            }
+                        }
+                    }
+
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.label(
