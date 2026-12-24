@@ -176,7 +176,7 @@ pub fn build_local_suggestions_filtered(
                             kind: SuggestionKind::OpenTab(tab.id),
                             title: tab.title.clone(),
                             url: tab.url.clone(),
-                            display_url: format!("Switch to tab · {}", tab.url),
+                            display_url: format!("Switch to tab ({})", tab.url),
                         },
                     ));
                 }

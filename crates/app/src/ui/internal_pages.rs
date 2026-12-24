@@ -12,7 +12,7 @@ use crate::storage::{Bookmark, DownloadEntry, DownloadState, HistoryEntry};
 use crate::theme::{Palette, CHROME_RADIUS, MODAL_RADIUS, SPACING_ITEM, SPACING_SECTION};
 use crate::ui::invaders::InvadersGame;
 use crate::ui::settings_page::{show_settings_page, SettingsCategory};
-use crate::ui::UiAction;
+use crate::ui::{BookmarkContextMenu, BookmarkEditState, SidebarAnimState, UiAction};
 
 /// Supported `browser://*` / `chrome://*` internal pages.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -109,6 +109,7 @@ pub fn show_internal_page(
     history: &[HistoryEntry],
     downloads: &[DownloadEntry],
     page_state: &mut InternalPageState,
+    anim: &mut SidebarAnimState,
     invaders: &mut InvadersGame,
     audio: &mut RetroAudio,
     actions: &mut Vec<UiAction>,
@@ -129,11 +130,11 @@ pub fn show_internal_page(
             Frame::new()
                 .inner_margin(Margin::symmetric(28, 24))
                 .show(ui, |ui| {
-                    ui.set_max_width(780.0);
+                    ui.set_max_width(680.0);
                     match page {
                         InternalPage::Settings => {}
                         InternalPage::Bookmarks => {
-                            show_bookmarks(ui, p, bookmarks, page_state, actions);
+                            show_bookmarks(ui, p, bookmarks, page_state, anim, actions);
                         }
                         InternalPage::History => {
                             show_history(ui, p, history, page_state, actions);
@@ -174,7 +175,10 @@ fn section_card(ui: &mut Ui, p: &Palette, add_contents: impl FnOnce(&mut Ui)) {
         .stroke(Stroke::new(1.0, p.border))
         .corner_radius(CornerRadius::same(MODAL_RADIUS))
         .inner_margin(Margin::same(16))
-        .show(ui, add_contents);
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add_contents(ui);
+        });
     ui.add_space(SPACING_SECTION);
 }
 
@@ -233,9 +237,10 @@ fn show_bookmarks(
     p: &Palette,
     bookmarks: &[Bookmark],
     page_state: &mut InternalPageState,
+    anim: &mut SidebarAnimState,
     actions: &mut Vec<UiAction>,
 ) {
-    page_header(ui, p, "ARCHIVE // SAVED", "Bookmarks");
+    page_header(ui, p, "Saved pages and bookmarks bar items", "Bookmarks");
 
     section_card(ui, p, |ui| {
         ui.horizontal(|ui| {
@@ -287,28 +292,53 @@ fn show_bookmarks(
             {
                 continue;
             }
-            ui.horizontal(|ui| {
-                if pill_btn(ui, p, &bm.title, false)
-                    .on_hover_text(&bm.url)
-                    .clicked()
-                {
+            let row_resp = ui.horizontal(|ui| {
+                let open_btn = pill_btn(ui, p, &bm.title, false).on_hover_text(&bm.url);
+                if open_btn.clicked() {
                     actions.push(UiAction::NavigateUrl(bm.url.clone()));
                 }
-                ui.label(RichText::new(&bm.url).size(11.0).color(p.text_secondary));
-                if pill_btn(
-                    ui,
-                    p,
-                    if bm.pinned_to_bar { "Pinned" } else { "Pin to bar" },
-                    bm.pinned_to_bar,
-                )
-                .clicked()
-                {
-                    actions.push(UiAction::ToggleBookmarkPinned(bm.url.clone()));
+                if open_btn.secondary_clicked() {
+                    if let Some(pos) = ui.ctx().pointer_latest_pos() {
+                        anim.bookmark_context_menu = Some(BookmarkContextMenu {
+                            url: bm.url.clone(),
+                            screen_pos: pos,
+                        });
+                    }
                 }
-                if pill_btn(ui, p, "Remove", false).clicked() {
-                    actions.push(UiAction::RemoveBookmark(bm.url.clone()));
-                }
+                ui.label(RichText::new(&bm.url).size(11.5).color(p.text_secondary));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if pill_btn(ui, p, "Delete", false).clicked() {
+                        actions.push(UiAction::RemoveBookmark(bm.url.clone()));
+                    }
+                    if pill_btn(ui, p, "Edit", false).clicked() {
+                        anim.bookmark_edit = Some(BookmarkEditState {
+                            original_url: bm.url.clone(),
+                            title: bm.title.clone(),
+                            url: bm.url.clone(),
+                            pinned_to_bar: bm.pinned_to_bar,
+                            screen_pos: ui.ctx().pointer_latest_pos(),
+                        });
+                    }
+                    if pill_btn(
+                        ui,
+                        p,
+                        if bm.pinned_to_bar { "Pinned" } else { "Pin to bar" },
+                        bm.pinned_to_bar,
+                    )
+                    .clicked()
+                    {
+                        actions.push(UiAction::ToggleBookmarkPinned(bm.url.clone()));
+                    }
+                });
             });
+            if row_resp.response.secondary_clicked() {
+                if let Some(pos) = ui.ctx().pointer_latest_pos() {
+                    anim.bookmark_context_menu = Some(BookmarkContextMenu {
+                        url: bm.url.clone(),
+                        screen_pos: pos,
+                    });
+                }
+            }
             ui.add_space(SPACING_ITEM);
         }
     });
@@ -321,7 +351,7 @@ fn show_history(
     page_state: &mut InternalPageState,
     actions: &mut Vec<UiAction>,
 ) {
-    page_header(ui, p, "LOG // NAVIGATION", "History");
+    page_header(ui, p, "Session navigation history", "History");
 
     section_card(ui, p, |ui| {
         ui.horizontal(|ui| {
@@ -373,7 +403,7 @@ fn show_downloads(
     downloads: &[DownloadEntry],
     actions: &mut Vec<UiAction>,
 ) {
-    page_header(ui, p, "TRANSFER // QUEUE", "Downloads");
+    page_header(ui, p, "Active and recent file transfers", "Downloads");
     section_card(ui, p, |ui| {
         if pill_btn(ui, p, "Clear Downloads", false).clicked() {
             actions.push(UiAction::ClearDownloads);

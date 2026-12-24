@@ -121,8 +121,39 @@ fn task_verify(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn task_visual(root: &Path) -> Result<(), String> {
+    let out_dir = PathBuf::from("/tmp/browser-shots");
+    std::fs::create_dir_all(&out_dir)
+        .map_err(|e| format!("failed to create {}: {e}", out_dir.display()))?;
+
+    let bin = root.join("target/release/app");
+    if !bin.is_file() {
+        task_build(root)?;
+    }
+
+    let runner = root.join("scripts/run-browser.sh");
+    let shots: &[(&str, &[&str])] = &[
+        ("vertical.png", &["--tab-layout", "vertical"]),
+        ("horizontal.png", &["--tab-layout", "horizontal"]),
+        ("settings.png", &["--open-url", "browser://settings"]),
+        ("bookmarks.png", &["--open-url", "browser://bookmarks"]),
+        ("menu_open.png", &["--open-menu"]),
+        ("omnibox.png", &["--focus-url", "--query", "rust"]),
+    ];
+
+    for (name, extra_args) in shots {
+        let out_path = out_dir.join(name);
+        let out_str = out_path.to_string_lossy().into_owned();
+        let mut args = vec!["--screenshot-out", out_str.as_str(), "--screenshot-delay-ms", "650"];
+        args.extend_from_slice(extra_args);
+        run_cmd(root, runner.to_str().unwrap_or("scripts/run-browser.sh"), &args, &[])?;
+        println!("Captured {}", out_path.display());
+    }
+    Ok(())
+}
+
 fn print_usage() {
-    eprintln!("Usage: cargo xtask <check|test|build|smoke|verify>");
+    eprintln!("Usage: cargo xtask <check|test|build|smoke|visual|verify>");
 }
 
 fn main() -> ExitCode {
@@ -137,6 +168,7 @@ fn main() -> ExitCode {
         "test" => task_test(&root),
         "build" => task_build(&root),
         "smoke" => task_smoke(&root),
+        "visual" => task_visual(&root),
         "verify" => task_verify(&root),
         _ => {
             print_usage();

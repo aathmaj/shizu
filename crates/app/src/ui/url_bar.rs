@@ -20,7 +20,9 @@ use crate::theme::{
 };
 use crate::ui::icons::{self, IconKind};
 use crate::ui::internal_pages::parse_internal_url;
-use crate::ui::{SidebarAnimState, UiAction};
+use crate::ui::{
+    BookmarkContextMenu, BookmarkEditState, SidebarAnimState, UiAction,
+};
 
 /// Strips `http://` / `https://` and root trailing `/` for clean unfocused URL display.
 #[must_use]
@@ -125,12 +127,16 @@ pub fn show_url_bar(
         anim.site_info_anchor = Some(pill_rect);
     }
 
-    // Bookmark star
-    let is_bookmarked = !active_url.is_empty() && bookmarks.iter().any(|b| b.url == active_url);
+    // Bookmark star (with subtle scale pop + Edit Bookmark popover when already bookmarked)
+    let existing_bm = bookmarks.iter().find(|b| b.url == active_url);
+    let is_bookmarked = !active_url.is_empty() && existing_bm.is_some();
     let star_hovered = star_resp.hovered();
     let star_hover_t =
         ui.ctx()
-            .animate_bool_with_time(Id::unique("url_star_hover"), star_hovered, 0.10);
+            .animate_bool_with_time(Id::unique("url_star_hover"), star_hovered, 0.12);
+    let star_pop_t =
+        ui.ctx()
+            .animate_bool_with_time(Id::unique("url_star_pop"), is_bookmarked, 0.15);
     if star_hover_t > 0.01 {
         ui.painter().rect_filled(
             star_rect,
@@ -143,21 +149,45 @@ pub fn show_url_bar(
     } else {
         IconKind::Star
     };
-    let star_col = if is_bookmarked {
-        p.accent
-    } else if star_hovered {
-        p.text_primary
+    let star_col = lerp_color(
+        if star_hovered { p.text_primary } else { p.text_secondary },
+        p.accent,
+        star_pop_t,
+    );
+    let pop_scale = 1.0 + 0.18 * (star_pop_t * std::f32::consts::PI).sin();
+    if (pop_scale - 1.0).abs() > 0.01 {
+        let icon_sz = 16.0 * pop_scale;
+        let min = pos2(
+            star_rect.center().x - icon_sz * 0.5,
+            star_rect.center().y - icon_sz * 0.5,
+        );
+        let tex = icons::texture_for_icon(ui.ctx(), star_kind);
+        ui.painter().image(
+            tex.id(),
+            Rect::from_min_size(min, Vec2::splat(icon_sz)),
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            star_col,
+        );
     } else {
-        p.text_secondary
-    };
-    icons::paint(ui, star_rect.center(), star_kind, star_col);
+        icons::paint(ui, star_rect.center(), star_kind, star_col);
+    }
     let star_tip = if is_bookmarked {
-        "Remove bookmark (Ctrl+D)"
+        "Edit bookmark (Ctrl+D)"
     } else {
         "Bookmark this page (Ctrl+D)"
     };
     if star_resp.on_hover_text(star_tip).clicked() {
-        actions.push(UiAction::ToggleBookmarkCurrent);
+        if let Some(bm) = existing_bm {
+            anim.bookmark_edit = Some(BookmarkEditState {
+                original_url: bm.url.clone(),
+                title: bm.title.clone(),
+                url: bm.url.clone(),
+                pinned_to_bar: bm.pinned_to_bar,
+                screen_pos: Some(pos2(star_rect.right() - 280.0, pill_rect.bottom() + 6.0)),
+            });
+        } else {
+            actions.push(UiAction::ToggleBookmarkCurrent);
+        }
     }
 
     // Shield icon
@@ -371,6 +401,203 @@ pub fn show_url_bar(
             actions,
         );
     }
+
+    if let Some(bm_ctx) = anim.bookmark_context_menu.clone() {
+        show_bookmark_context_menu(ui.ctx(), bookmarks, p, &bm_ctx, anim, actions);
+    }
+
+    if anim.bookmark_edit.is_some() {
+        show_bookmark_edit_modal(ui.ctx(), p, anim, actions);
+    }
+}
+
+pub fn show_bookmark_context_menu(
+    ctx: &egui::Context,
+    bookmarks: &[Bookmark],
+    p: &Palette,
+    menu: &BookmarkContextMenu,
+    anim: &mut SidebarAnimState,
+    actions: &mut Vec<UiAction>,
+) {
+    let Some(bm) = bookmarks.iter().find(|b| b.url == menu.url) else {
+        anim.bookmark_context_menu = None;
+        return;
+    };
+    let bm = bm.clone();
+
+    let area_resp = Area::new(Id::unique("bookmark_context_menu"))
+        .order(Order::Foreground)
+        .fixed_pos(menu.screen_pos)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(p.popover_bg)
+                .stroke(Stroke::new(1.0, p.border_contrast))
+                .corner_radius(CornerRadius::same(MODAL_RADIUS))
+                .inner_margin(Margin::same(4))
+                .show(ui, |ui| {
+                    ui.set_width(176.0);
+                    ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
+                    for (idx, label) in ["Open", "Open in new tab", "Edit...", "Delete"].iter().enumerate() {
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(168.0, 28.0), Sense::click());
+                        let ht = ui.ctx().animate_bool_with_time(
+                            Id::unique(("bm_ctx_row", idx)),
+                            resp.hovered(),
+                            0.12,
+                        );
+                        if ht > 0.01 {
+                            ui.painter().rect_filled(
+                                r,
+                                CornerRadius::same(CHROME_RADIUS),
+                                lerp_color(Color32::TRANSPARENT, p.surface_hover, ht),
+                            );
+                        }
+                        let col = if *label == "Delete" {
+                            p.danger
+                        } else if resp.hovered() {
+                            p.text_primary
+                        } else {
+                            p.text_secondary
+                        };
+                        ui.painter().text(
+                            pos2(r.left() + 10.0, r.center().y),
+                            Align2::LEFT_CENTER,
+                            *label,
+                            FontId::proportional(12.5),
+                            col,
+                        );
+                        if resp.clicked() {
+                            match *label {
+                                "Open" => actions.push(UiAction::NavigateUrl(bm.url.clone())),
+                                "Open in new tab" => {
+                                    actions.push(UiAction::OpenNewTabWithUrl(bm.url.clone()))
+                                }
+                                "Edit..." => {
+                                    anim.bookmark_edit = Some(BookmarkEditState {
+                                        original_url: bm.url.clone(),
+                                        title: bm.title.clone(),
+                                        url: bm.url.clone(),
+                                        pinned_to_bar: bm.pinned_to_bar,
+                                        screen_pos: Some(menu.screen_pos),
+                                    });
+                                }
+                                "Delete" => actions.push(UiAction::RemoveBookmark(bm.url.clone())),
+                                _ => {}
+                            }
+                            anim.bookmark_context_menu = None;
+                        }
+                    }
+                });
+        });
+
+    if area_resp.response.clicked_elsewhere() {
+        anim.bookmark_context_menu = None;
+    }
+}
+
+pub fn show_bookmark_edit_modal(
+    ctx: &egui::Context,
+    p: &Palette,
+    anim: &mut SidebarAnimState,
+    actions: &mut Vec<UiAction>,
+) {
+    let Some(mut edit) = anim.bookmark_edit.take() else {
+        return;
+    };
+    let mut keep_open = true;
+    let pos = edit.screen_pos.unwrap_or_else(|| pos2(280.0, 120.0));
+
+    let area_resp = Area::new(Id::unique("bookmark_edit_modal"))
+        .order(Order::Foreground)
+        .fixed_pos(pos)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(p.popover_bg)
+                .stroke(Stroke::new(1.0, p.border_contrast))
+                .corner_radius(CornerRadius::same(MODAL_RADIUS))
+                .inner_margin(Margin::same(14))
+                .show(ui, |ui| {
+                    ui.set_width(280.0);
+                    ui.label(
+                        RichText::new("Edit bookmark")
+                            .size(14.0)
+                            .strong()
+                            .color(p.text_primary),
+                    );
+                    ui.add_space(8.0);
+
+                    ui.label(RichText::new("Name").size(11.5).color(p.text_secondary));
+                    ui.add(
+                        TextEdit::singleline(&mut edit.title)
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.add_space(6.0);
+
+                    ui.label(RichText::new("URL").size(11.5).color(p.text_secondary));
+                    ui.add(
+                        TextEdit::singleline(&mut edit.url)
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.add_space(6.0);
+
+                    ui.checkbox(
+                        &mut edit.pinned_to_bar,
+                        RichText::new("Show on bookmarks bar").size(12.0).color(p.text_secondary),
+                    );
+                    ui.add_space(10.0);
+
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("Remove").size(12.0).color(p.danger))
+                                    .fill(p.surface_elevated)
+                                    .stroke(Stroke::new(1.0, p.danger))
+                                    .corner_radius(CornerRadius::same(CHROME_RADIUS)),
+                            )
+                            .clicked()
+                        {
+                            actions.push(UiAction::RemoveBookmark(edit.original_url.clone()));
+                            keep_open = false;
+                        }
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new("Save").size(12.0).color(Color32::WHITE))
+                                        .fill(p.accent)
+                                        .corner_radius(CornerRadius::same(CHROME_RADIUS)),
+                                )
+                                .clicked()
+                            {
+                                actions.push(UiAction::UpdateBookmark {
+                                    original_url: edit.original_url.clone(),
+                                    title: edit.title.clone(),
+                                    url: edit.url.clone(),
+                                    pinned_to_bar: edit.pinned_to_bar,
+                                });
+                                keep_open = false;
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new("Cancel").size(12.0).color(p.text_primary))
+                                        .fill(p.surface_elevated)
+                                        .stroke(Stroke::new(1.0, p.border))
+                                        .corner_radius(CornerRadius::same(CHROME_RADIUS)),
+                                )
+                                .clicked()
+                            {
+                                keep_open = false;
+                            }
+                        });
+                    });
+                });
+        });
+
+    if area_resp.response.clicked_elsewhere() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        keep_open = false;
+    }
+    if keep_open {
+        anim.bookmark_edit = Some(edit);
+    }
 }
 
 fn show_site_info_popover(
@@ -461,6 +688,7 @@ pub fn show_bookmarks_bar(
     bookmarks: &[Bookmark],
     favicons: &mut FaviconCache,
     p: &Palette,
+    anim: &mut SidebarAnimState,
     actions: &mut Vec<UiAction>,
 ) {
     let pinned: Vec<&Bookmark> = bookmarks.iter().filter(|b| b.pinned_to_bar).collect();
@@ -505,7 +733,7 @@ pub fn show_bookmarks_bar(
                         Color32::WHITE,
                     );
                 } else {
-                    icons::paint(ui, icon_center, IconKind::StarFilled, p.text_secondary);
+                    icons::paint(ui, icon_center, IconKind::Globe, p.text_secondary);
                 }
 
                 let text_clip = Rect::from_min_size(
@@ -525,6 +753,14 @@ pub fn show_bookmarks_bar(
                     .with_clip_rect(text_clip)
                     .galley(text_pos, galley, p.text_primary);
 
+                if resp.secondary_clicked() {
+                    if let Some(pos) = ui.ctx().pointer_latest_pos() {
+                        anim.bookmark_context_menu = Some(BookmarkContextMenu {
+                            url: bm.url.clone(),
+                            screen_pos: pos,
+                        });
+                    }
+                }
                 if resp.on_hover_text(&bm.url).clicked() {
                     actions.push(UiAction::NavigateUrl(bm.url.clone()));
                 }

@@ -21,7 +21,8 @@ use crate::theme::{
 use crate::ui::icons::{self, IconKind};
 use crate::ui::internal_pages::parse_internal_url;
 use crate::ui::sidebar::{
-    nav_icon_button, nav_icon_button_colored, show_browser_menu, show_tab_context_menu,
+    morphing_menu_button, nav_icon_button, nav_icon_button_colored, reload_icon_button,
+    show_browser_menu, show_tab_context_menu,
 };
 use crate::ui::url_bar::{show_bookmarks_bar, show_url_bar};
 use crate::ui::{ClosingTabAnim, SidebarAnimState, TabContextMenu, UiAction};
@@ -82,9 +83,11 @@ pub fn show_topbar(
                     {
                         actions.push(UiAction::Forward);
                     }
-                    if nav_icon_button(ui, &p, "top_reload", "Reload (Ctrl+R)", IconKind::Reload)
-                        .clicked()
-                    {
+                    let active_loading = state
+                        .active_tab_id()
+                        .and_then(|id| state.tab(id))
+                        .is_some_and(|t| t.protection.is_loading);
+                    if reload_icon_button(ui, &p, "top_reload", active_loading).clicked() {
                         actions.push(UiAction::Reload);
                     }
                     if config.show_home_button
@@ -127,16 +130,7 @@ pub fn show_topbar(
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = SPACING_ITEM;
-                        if nav_icon_button_colored(
-                            ui,
-                            &p,
-                            "top_browser_menu",
-                            "Menu",
-                            IconKind::DotsVertical,
-                            *menu_open,
-                        )
-                        .clicked()
-                        {
+                        if morphing_menu_button(ui, &p, "top_browser_menu", *menu_open).clicked() {
                             *menu_open = !*menu_open;
                             if *menu_open {
                                 anim.menu_opened_at = Some(Instant::now());
@@ -171,7 +165,7 @@ pub fn show_topbar(
                 .is_some_and(|t| t.url.is_empty());
             if config.is_bookmarks_bar_visible(is_new_tab) {
                 ui.add_space(4.0);
-                show_bookmarks_bar(ui, bookmarks, favicons, &p, actions);
+                show_bookmarks_bar(ui, bookmarks, favicons, &p, anim, actions);
             }
 
             let rect = ui.max_rect();
@@ -183,7 +177,10 @@ pub fn show_topbar(
 
     if *menu_open {
         let r = panel_resp.response.rect;
-        let anchor = Rect::from_min_max(pos2(r.right() - 228.0, r.top()), r.max);
+        let anchor = Rect::from_min_max(
+            pos2(r.right() - 232.0, r.top() + TAB_STRIP_HEIGHT + NAV_TOOLBAR_HEIGHT + 8.0),
+            r.max,
+        );
         show_browser_menu(
             ui.ctx(),
             anchor,
@@ -282,7 +279,7 @@ fn show_horizontal_tab_strip(
                             );
                             let stroke_col = lerp_color(
                                 lerp_color(Color32::TRANSPARENT, p.border, hover_t),
-                                p.border_contrast,
+                                p.border,
                                 active_t,
                             );
                             ui.painter().rect(
@@ -294,9 +291,9 @@ fn show_horizontal_tab_strip(
                             );
 
                             if active_t > 0.01 {
-                                let bar_w = ((tab_w - 16.0) * ease_out_cubic(active_t)).round();
+                                let bar_w = (24.0 * ease_out_cubic(active_t)).round();
                                 let bar_rect = Rect::from_center_size(
-                                    pos2(rect.center().x.round(), (rect.bottom() - 1.5).round()),
+                                    pos2(rect.center().x.round(), (rect.bottom() - 2.5).round()),
                                     Vec2::new(bar_w, 2.0),
                                 );
                                 ui.painter().rect_filled(

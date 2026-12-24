@@ -58,6 +58,10 @@ pub fn paint_with(
     painter.image(tex_id, rect, uv, tint);
 }
 
+pub(crate) fn texture_for_icon(ctx: &egui::Context, kind: IconKind) -> TextureHandle {
+    texture_for(ctx, kind)
+}
+
 fn texture_for(ctx: &egui::Context, kind: IconKind) -> TextureHandle {
     let id = Id::unique(("pixelarticon_16", kind));
     if let Some(existing) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) {

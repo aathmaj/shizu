@@ -14,6 +14,8 @@ mod ui;
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -65,6 +67,66 @@ struct NativeOsrTexture {
     height: u32,
 }
 
+#[derive(Default)]
+struct CliLaunchOptions {
+    screenshot_out: Option<PathBuf>,
+    screenshot_delay_ms: u64,
+    tab_layout: Option<TabLayout>,
+    open_menu: bool,
+    open_url: Option<String>,
+    focus_url: bool,
+    query: Option<String>,
+    positional_url: Option<String>,
+}
+
+fn parse_cli_options() -> CliLaunchOptions {
+    let mut opts = CliLaunchOptions {
+        screenshot_delay_ms: 800,
+        ..Default::default()
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--screenshot-out" => {
+                if let Some(p) = args.next() {
+                    opts.screenshot_out = Some(PathBuf::from(p));
+                }
+            }
+            "--screenshot-delay-ms" => {
+                if let Some(ms) = args.next().and_then(|v| v.parse::<u64>().ok()) {
+                    opts.screenshot_delay_ms = ms;
+                }
+            }
+            "--tab-layout" => {
+                if let Some(v) = args.next() {
+                    opts.tab_layout = match v.to_ascii_lowercase().as_str() {
+                        "horizontal" => Some(TabLayout::HorizontalTopBar),
+                        "vertical" => Some(TabLayout::VerticalSidebar),
+                        _ => None,
+                    };
+                }
+            }
+            "--open-menu" => opts.open_menu = true,
+            "--open-url" => {
+                if let Some(u) = args.next() {
+                    opts.open_url = Some(u);
+                }
+            }
+            "--focus-url" => opts.focus_url = true,
+            "--query" => {
+                if let Some(q) = args.next() {
+                    opts.query = Some(q);
+                }
+            }
+            _ if !arg.starts_with('-') && opts.positional_url.is_none() => {
+                opts.positional_url = Some(arg);
+            }
+            _ => {}
+        }
+    }
+    opts
+}
+
 struct BrowserApp {
     egui_ctx: Context,
     painter: Painter,
@@ -105,6 +167,11 @@ struct BrowserApp {
     webview_focused: bool,
     pointer_locked: bool,
     webview_cursor: CursorIcon,
+    screenshot_out: Option<PathBuf>,
+    screenshot_delay_ms: u64,
+    screenshot_deadline: Option<Instant>,
+    screenshot_in_flight: bool,
+    screenshot_done: Arc<AtomicBool>,
     #[cfg(feature = "cef")]
     cef_texture: Option<NativeOsrTexture>,
     #[cfg(feature = "cef")]
@@ -116,7 +183,15 @@ impl BrowserApp {
         let egui_ctx = Context::default();
         load_fonts(&egui_ctx);
 
-        let config = load_settings();
+        let cli = parse_cli_options();
+        let mut config = load_settings();
+        if let Some(layout) = cli.tab_layout {
+            config.tab_layout = layout;
+            if layout == TabLayout::HorizontalTopBar {
+                config.show_bookmarks_bar = true;
+                config.bookmarks_bar_mode = config::BookmarksBarMode::Always;
+            }
+        }
         let mut state = match config.startup_behavior {
             StartupBehavior::NewTab => {
                 let mut s = seed_mock_state();
@@ -145,13 +220,14 @@ impl BrowserApp {
                 None => seed_mock_state(),
             },
         };
-        if let Some(arg_url) = std::env::args()
-            .skip(1)
-            .find(|a| !a.starts_with('-'))
-            .map(|a| normalize_or_search_url(&a, config.search_engine))
-        {
+        if let Some(raw_url) = cli.open_url.or(cli.positional_url) {
+            let arg_url = normalize_or_search_url(&raw_url, config.search_engine);
             let ws = state.active_workspace_id();
-            let title = display_title_from_url(&arg_url);
+            let title = if parse_internal_url(&arg_url).is_some() {
+                internal_title(&arg_url)
+            } else {
+                display_title_from_url(&arg_url)
+            };
             state.open_tab(ws, title, arg_url, true);
         }
         apply_theme(&egui_ctx, config.theme, config.accent);
@@ -165,7 +241,7 @@ impl BrowserApp {
 
         let adblock = AdblockEngine::with_cached_lists();
         adblock.set_enabled(config.adblock_enabled);
-        let url_draft = active_tab_url(&state);
+        let url_draft = cli.query.unwrap_or_else(|| active_tab_url(&state));
         let bookmarks = load_bookmarks();
         let zoom_percent = config.default_zoom_percent;
 
@@ -182,9 +258,9 @@ impl BrowserApp {
             favicons: FaviconCache::new(),
             favicon_urls: HashMap::new(),
             url_draft,
-            focus_url: false,
+            focus_url: cli.focus_url,
             omnibox: OmniboxState::default(),
-            menu_open: false,
+            menu_open: cli.open_menu,
             zoom_percent,
             anim: SidebarAnimState::default(),
             next_repaint_at: None,
@@ -204,6 +280,11 @@ impl BrowserApp {
             webview_focused: false,
             pointer_locked: false,
             webview_cursor: CursorIcon::Default,
+            screenshot_out: cli.screenshot_out,
+            screenshot_delay_ms: cli.screenshot_delay_ms,
+            screenshot_deadline: None,
+            screenshot_in_flight: false,
+            screenshot_done: Arc::new(AtomicBool::new(false)),
             #[cfg(feature = "cef")]
             cef_texture: None,
             #[cfg(feature = "cef")]
@@ -397,6 +478,14 @@ impl BrowserApp {
                     }
                 }
                 if let Some(new_url) = upd.url {
+                    let prev_host = self
+                        .state
+                        .tab(upd.tab_id)
+                        .and_then(|t| extract_host(&t.url));
+                    let next_host = extract_host(&new_url);
+                    if prev_host != next_host {
+                        self.favicon_urls.remove(&upd.tab_id);
+                    }
                     let title = self
                         .state
                         .tab(upd.tab_id)
@@ -541,6 +630,7 @@ impl BrowserApp {
                             display_title_from_url(&normalized)
                         };
                         let target_id = if let Some(tab_id) = self.state.active_tab_id() {
+                            self.favicon_urls.remove(&tab_id);
                             if let Some(tab) = self.state.tab_mut(tab_id) {
                                 tab.url = normalized.clone();
                                 tab.title = title.clone();
@@ -1126,6 +1216,49 @@ impl BrowserApp {
                     self.persist_session();
                     std::process::exit(0);
                 }
+                UiAction::UpdateBookmark {
+                    original_url,
+                    title,
+                    url,
+                    pinned_to_bar,
+                } => {
+                    let norm = normalize_or_search_url(&url, self.config.search_engine);
+                    if let Some(bm) = self.bookmarks.iter_mut().find(|b| b.url == original_url) {
+                        bm.title = if title.trim().is_empty() {
+                            display_title_from_url(&norm)
+                        } else {
+                            title.trim().to_owned()
+                        };
+                        bm.url = norm;
+                        bm.pinned_to_bar = pinned_to_bar;
+                        save_bookmarks(&self.bookmarks);
+                    }
+                }
+                UiAction::OpenNewTabWithUrl(raw_url) => {
+                    let norm = normalize_or_search_url(&raw_url, self.config.search_engine);
+                    let title = if parse_internal_url(&norm).is_some() {
+                        internal_title(&norm)
+                    } else {
+                        display_title_from_url(&norm)
+                    };
+                    let ws = self.state.active_workspace_id();
+                    if let Some(tab_id) = self.state.open_tab(ws, title, norm.clone(), true) {
+                        self.sync_url_draft();
+                        if parse_internal_url(&norm).is_none() {
+                            self.focus_webview();
+                            #[cfg(feature = "cef")]
+                            if let Some(cef) = &self.cef_host {
+                                cef.set_active_tab(Some(tab_id));
+                                cef.navigate(tab_id, &norm);
+                            }
+                            #[cfg(not(feature = "cef"))]
+                            let _ = tab_id;
+                        } else {
+                            self.activate_cef_for_current_tab();
+                        }
+                        changed = true;
+                    }
+                }
                 UiAction::RemoveDownload(id) => {
                     self.downloads.retain(|d| d.id != id);
                 }
@@ -1642,6 +1775,10 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
         }
 
         self.egui_state = Some(egui_state);
+        if self.screenshot_out.is_some() {
+            self.screenshot_deadline =
+                Some(Instant::now() + Duration::from_millis(self.screenshot_delay_ms));
+        }
         window.request_redraw();
         self.window = Some(window);
     }
@@ -1799,6 +1936,7 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                         &self.history,
                         &self.downloads,
                         &mut self.page_state,
+                        &mut self.anim,
                         &mut self.invaders,
                         &mut self.audio,
                         &mut self.find_bar,
@@ -1823,15 +1961,59 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                 let mut textures_delta = full_output.textures_delta;
                 let clear = Palette::for_mode(self.config.theme, self.config.accent).clear_rgba;
 
+                let mut capture_callbacks = Vec::new();
+                if let (Some(out_path), Some(deadline)) =
+                    (&self.screenshot_out, self.screenshot_deadline)
+                {
+                    if Instant::now() >= deadline && !self.screenshot_in_flight {
+                        self.screenshot_in_flight = true;
+                        let path_clone = out_path.clone();
+                        let done_flag = Arc::clone(&self.screenshot_done);
+                        let proxy = self.proxy.clone();
+                        let _ = proxy;
+                        capture_callbacks.push(egui::ScreenshotCallback::new(move |img| {
+                            if let Some(parent) = path_clone.parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
+                            let w = img.resolution()[0] as u32;
+                            let h = img.resolution()[1] as u32;
+                            let raw: Vec<u8> =
+                                img.pixels().iter().flat_map(|c| c.to_array()).collect();
+                            if let Err(err) = image::save_buffer(
+                                &path_clone,
+                                &raw,
+                                w,
+                                h,
+                                image::ColorType::Rgba8,
+                            ) {
+                                eprintln!(
+                                    "failed to save screenshot {}: {err}",
+                                    path_clone.display()
+                                );
+                            }
+                            done_flag.store(true, Ordering::SeqCst);
+                        }));
+                    }
+                }
+
                 self.painter.paint_and_update_textures(
                     ViewportId::ROOT,
                     full_output.pixels_per_point,
                     clear,
                     &clipped,
                     &mut textures_delta,
-                    Vec::new(),
+                    capture_callbacks,
                     &window,
                 );
+
+                if self.screenshot_done.load(Ordering::SeqCst) {
+                    #[cfg(feature = "cef")]
+                    if let Some(cef) = self.cef_host.take() {
+                        cef.shutdown();
+                    }
+                    event_loop.exit();
+                    return;
+                }
 
                 let state_changed = self.apply_actions(actions);
                 let anim_active = self.anim.prune_and_is_active(Instant::now());
@@ -1839,6 +2021,17 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                     .viewport_output
                     .get(&ViewportId::ROOT)
                     .map_or(Duration::MAX, |v| v.repaint_delay);
+
+                if let Some(deadline) = self.screenshot_deadline {
+                    if Instant::now() < deadline {
+                        self.next_repaint_at = Some(deadline);
+                        event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+                        return;
+                    } else if !self.screenshot_done.load(Ordering::SeqCst) {
+                        window.request_redraw();
+                        return;
+                    }
+                }
 
                 if state_changed || anim_active || repaint_delay.is_zero() {
                     self.next_repaint_at = None;

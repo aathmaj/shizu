@@ -155,21 +155,16 @@ fn show_expanded_sidebar(
             if nav_icon_button(ui, p, "fwd", "Forward (Alt+Right)", IconKind::ArrowRight).clicked() {
                 actions.push(UiAction::Forward);
             }
-            if nav_icon_button(ui, p, "reload", "Reload (Ctrl+R)", IconKind::Reload).clicked() {
+            let active_loading = state
+                .active_tab_id()
+                .and_then(|id| state.tab(id))
+                .is_some_and(|t| t.protection.is_loading);
+            if reload_icon_button(ui, p, "reload", active_loading).clicked() {
                 actions.push(UiAction::Reload);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = SPACING_ITEM;
-                if nav_icon_button_colored(
-                    ui,
-                    p,
-                    "browser_menu",
-                    "Menu",
-                    IconKind::DotsVertical,
-                    *menu_open,
-                )
-                .clicked()
-                {
+                if morphing_menu_button(ui, p, "browser_menu", *menu_open).clicked() {
                     *menu_open = !*menu_open;
                     if *menu_open {
                         anim.menu_opened_at = Some(Instant::now());
@@ -230,7 +225,7 @@ fn show_expanded_sidebar(
         .is_some_and(|t| t.url.is_empty());
     if config.is_bookmarks_bar_visible(is_new_tab) {
         ui.add_space(SPACING_ITEM);
-        show_bookmarks_bar(ui, bookmarks, favicons, p, actions);
+        show_bookmarks_bar(ui, bookmarks, favicons, p, anim, actions);
     }
 
     ui.add_space(SPACING_SECTION);
@@ -498,10 +493,15 @@ fn show_essentials_grid(
                     .tab_id
                     .and_then(|id| favicon_urls.get(&id).map(String::as_str));
                 if let Some(tex) = favicons.get_or_fetch(ui.ctx(), &host, fav_url) {
-                    let icon_rect = Rect::from_center_size(
-                        pos2(rect.center().x.round(), rect.center().y.round()),
-                        Vec2::splat(16.0),
-                    );
+                    let center = pos2(rect.center().x.round(), rect.center().y.round());
+                    if p.is_dark {
+                        ui.painter().rect_filled(
+                            Rect::from_center_size(center, Vec2::splat(22.0)),
+                            CornerRadius::same(4),
+                            Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 18),
+                        );
+                    }
+                    let icon_rect = Rect::from_center_size(center, Vec2::splat(16.0));
                     let tint = if is_discarded {
                         Color32::from_white_alpha(120)
                     } else {
@@ -1087,8 +1087,18 @@ pub(crate) fn nav_icon_button_colored(
     let hover_t = ui.ctx().animate_bool_with_time(
         Id::unique(("nav_hover", id_tag)),
         resp.hovered(),
-        0.10,
+        0.12,
     );
+    let nudge_t = ui.ctx().animate_bool_with_time(
+        Id::unique(("nav_nudge", id_tag)),
+        resp.hovered() || resp.is_pointer_button_down_on(),
+        0.12,
+    );
+    let dx = match kind {
+        IconKind::ArrowLeft => -1.5 * nudge_t,
+        IconKind::ArrowRight => 1.5 * nudge_t,
+        _ => 0.0,
+    };
     let bg = lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t);
     let base_col = if highlighted {
         p.accent
@@ -1099,8 +1109,99 @@ pub(crate) fn nav_icon_button_colored(
 
     ui.painter()
         .rect_filled(rect, CornerRadius::same(CHROME_RADIUS), bg);
-    icons::paint(ui, rect.center(), kind, icon_col);
+    icons::paint(ui, pos2(rect.center().x + dx, rect.center().y), kind, icon_col);
     resp.on_hover_text(tooltip)
+}
+
+pub(crate) fn reload_icon_button(
+    ui: &mut Ui,
+    p: &Palette,
+    id_tag: &str,
+    is_loading: bool,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+    let hover_t = ui.ctx().animate_bool_with_time(
+        Id::unique(("reload_hover", id_tag)),
+        resp.hovered(),
+        0.12,
+    );
+    let bg = lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(CHROME_RADIUS), bg);
+
+    let tint = if is_loading {
+        p.accent
+    } else {
+        lerp_color(p.text_secondary, p.text_primary, hover_t)
+    };
+
+    if is_loading {
+        let angle = (ui.ctx().input(|i| i.time) as f32 * 7.5) % std::f32::consts::TAU;
+        let tex = icons::texture_for_icon(ui.ctx(), IconKind::Reload);
+        let mesh_rect = Rect::from_center_size(rect.center(), Vec2::splat(16.0));
+        let mut mesh = egui::Mesh::with_texture(tex.id());
+        mesh.add_rect_with_uv(
+            mesh_rect,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            tint,
+        );
+        mesh.rotate(egui::emath::Rot2::from_angle(angle), rect.center());
+        ui.painter().add(mesh);
+        ui.ctx().request_repaint();
+    } else {
+        icons::paint(ui, rect.center(), IconKind::Reload, tint);
+    }
+    resp.on_hover_text("Reload (Ctrl+R)")
+}
+
+pub(crate) fn morphing_menu_button(
+    ui: &mut Ui,
+    p: &Palette,
+    id_tag: &str,
+    open: bool,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+    let hover_t = ui.ctx().animate_bool_with_time(
+        Id::unique(("menu_hover", id_tag)),
+        resp.hovered(),
+        0.12,
+    );
+    let open_t = ui.ctx().animate_bool_with_time(
+        Id::unique(("menu_morph", id_tag)),
+        open,
+        0.14,
+    );
+
+    let bg = lerp_color(
+        lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t),
+        p.surface_active,
+        open_t,
+    );
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(CHROME_RADIUS), bg);
+
+    let col = lerp_color(
+        lerp_color(p.text_secondary, p.text_primary, hover_t),
+        p.accent,
+        open_t,
+    );
+    let c = rect.center();
+    if open_t < 0.5 {
+        let spread = 4.5 * (1.0 - open_t * 2.0);
+        let r = 1.35 + 0.25 * hover_t;
+        for dy in [-spread, 0.0, spread] {
+            ui.painter()
+                .circle_filled(pos2(c.x.round(), (c.y + dy).round()), r, col);
+        }
+    } else {
+        let arm = 4.5 * ((open_t - 0.5) * 2.0);
+        let stroke = Stroke::new(1.5, col);
+        ui.painter()
+            .line_segment([pos2(c.x - arm, c.y - arm), pos2(c.x + arm, c.y + arm)], stroke);
+        ui.painter()
+            .line_segment([pos2(c.x + arm, c.y - arm), pos2(c.x - arm, c.y + arm)], stroke);
+    }
+    resp.on_hover_text("Menu")
 }
 
 fn compact_tile_button(

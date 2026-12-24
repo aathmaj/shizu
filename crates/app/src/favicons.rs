@@ -66,53 +66,63 @@ impl FaviconCache {
         host: &str,
         favicon_url: Option<&str>,
     ) -> Option<TextureHandle> {
-        if host.is_empty() {
+        let norm_host = host.trim().to_ascii_lowercase();
+        if norm_host.is_empty() {
             return None;
         }
-        if let Some(entry) = self.textures.get(host) {
+        if let Some(entry) = self.textures.get(&norm_host) {
             if entry.is_some() {
                 return entry.clone();
             }
-            if self.in_flight.contains(host) {
+            if self.in_flight.contains(&norm_host) {
                 return None;
             }
         }
 
-        let cache_path = self.dir.join(format!("{}.rgba", sanitize_host(host)));
+        let cache_path = self.dir.join(format!("{}.rgba", sanitize_host(&norm_host)));
         if let Ok(bytes) = std::fs::read(&cache_path) {
             if bytes.len() == RGBA_BYTES {
                 let img = ColorImage::from_rgba_unmultiplied(
                     [ICON_SIZE as usize, ICON_SIZE as usize],
                     &bytes,
                 );
-                let tex = ctx.load_texture(format!("fav_{host}"), img, TextureOptions::LINEAR);
-                self.textures.insert(host.to_owned(), Some(tex.clone()));
+                let tex = ctx.load_texture(format!("fav_{norm_host}"), img, TextureOptions::LINEAR);
+                self.textures.insert(norm_host, Some(tex.clone()));
                 return Some(tex);
             }
         }
 
-        let fallback_ico = format!("https://{host}/favicon.ico");
-        let url = favicon_url.unwrap_or(&fallback_ico).to_owned();
+        let fallback_ico = format!("https://{norm_host}/favicon.ico");
+        let valid_fav_url = favicon_url.filter(|u| {
+            adblock_engine::extract_host(u).is_some_and(|fh| {
+                let fh = fh.to_ascii_lowercase();
+                fh == norm_host
+                    || fh.ends_with(&format!(".{norm_host}"))
+                    || norm_host.ends_with(&format!(".{fh}"))
+            })
+        });
+        let url = valid_fav_url.unwrap_or(&fallback_ico).to_owned();
         if !url.starts_with("http://") && !url.starts_with("https://") {
             return None;
         }
-        if !self.in_flight.insert(host.to_owned()) {
+        if !self.in_flight.insert(norm_host.clone()) {
             return None;
         }
-        self.textures.insert(host.to_owned(), None);
+        self.textures.insert(norm_host.clone(), None);
 
-        let host_owned = host.to_owned();
+        let host_owned = norm_host;
         let pending = Arc::clone(&self.pending);
         let ctx_clone = ctx.clone();
 
         std::thread::spawn(move || {
-            if let Some(rgba) = fetch_and_decode_favicon(&url) {
+            let rgba = fetch_and_decode_favicon(&url).unwrap_or_default();
+            if rgba.len() == RGBA_BYTES {
                 let _ = std::fs::write(&cache_path, &rgba);
-                if let Ok(mut guard) = pending.lock() {
-                    guard.push((host_owned, rgba));
-                }
-                ctx_clone.request_repaint();
             }
+            if let Ok(mut guard) = pending.lock() {
+                guard.push((host_owned, rgba));
+            }
+            ctx_clone.request_repaint();
         });
 
         None

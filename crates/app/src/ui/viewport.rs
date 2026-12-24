@@ -14,7 +14,7 @@ use crate::storage::{Bookmark, DownloadEntry, HistoryEntry};
 use crate::theme::{Palette, CHROME_RADIUS, SPACING_ITEM, VIEWPORT_CARD_RADIUS};
 use crate::ui::internal_pages::{parse_internal_url, show_internal_page, InternalPageState};
 use crate::ui::invaders::InvadersGame;
-use crate::ui::{ContextMenuPopup, FindBarState, UiAction};
+use crate::ui::{ContextMenuPopup, FindBarState, SidebarAnimState, UiAction};
 
 /// Renders the main viewport area (native internal page, opaque CEF webview, or New Tab standby)
 /// and returns its `Rect` in logical points.
@@ -31,6 +31,7 @@ pub fn show_viewport(
     history: &[HistoryEntry],
     downloads: &[DownloadEntry],
     page_state: &mut InternalPageState,
+    anim: &mut SidebarAnimState,
     invaders: &mut InvadersGame,
     audio: &mut RetroAudio,
     find_bar: &mut FindBarState,
@@ -80,6 +81,7 @@ pub fn show_viewport(
                 history,
                 downloads,
                 page_state,
+                anim,
                 invaders,
                 audio,
                 actions,

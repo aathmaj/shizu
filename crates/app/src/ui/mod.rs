@@ -43,6 +43,23 @@ pub struct EssentialEditState {
     pub screen_pos: Pos2,
 }
 
+/// Bookmark row / bar right-click context menu state.
+#[derive(Clone, Debug)]
+pub struct BookmarkContextMenu {
+    pub url: String,
+    pub screen_pos: Pos2,
+}
+
+/// Modal/popover state for editing an existing bookmark.
+#[derive(Clone, Debug)]
+pub struct BookmarkEditState {
+    pub original_url: String,
+    pub title: String,
+    pub url: String,
+    pub pinned_to_bar: bool,
+    pub screen_pos: Option<Pos2>,
+}
+
 /// Finite UI animation & sidebar interaction state (settles to `ControlFlow::Wait` at rest).
 #[derive(Default, Debug)]
 pub struct SidebarAnimState {
@@ -50,6 +67,8 @@ pub struct SidebarAnimState {
     pub menu_opened_at: Option<Instant>,
     pub dragging_tab: Option<TabId>,
     pub tab_context_menu: Option<TabContextMenu>,
+    pub bookmark_context_menu: Option<BookmarkContextMenu>,
+    pub bookmark_edit: Option<BookmarkEditState>,
     pub site_info_open: bool,
     pub site_info_anchor: Option<egui::Rect>,
     pub essential_edit: Option<EssentialEditState>,
@@ -171,7 +190,14 @@ pub enum UiAction {
     DiscardTab(TabId),
     ToggleTabProtect(TabId),
     AddBookmark { title: String, url: String },
+    UpdateBookmark {
+        original_url: String,
+        title: String,
+        url: String,
+        pinned_to_bar: bool,
+    },
     RemoveBookmark(String),
+    OpenNewTabWithUrl(String),
     RemoveDownload(u32),
     OpenDownloadFolder(PathBuf),
     ClearHistory,
