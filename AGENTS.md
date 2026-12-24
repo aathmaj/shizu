@@ -51,6 +51,12 @@ artifacts/       # Build logs, benchmarks, zen-ui-spec.md (gitignored)
    - Keep locks short inside `OnBeforeResourceLoad`; update filter lists asynchronously off the startup path.
 8. **Git & Privacy:** Do not put personal emails or names in commits. Use noreply git email (`ICantPlayChess@users.noreply.github.com`).
 9. **CEF Version Guard:** `cef-dll-sys` does not verify `CEF_PATH` matches `Cargo.lock`. Run `scripts/check-cef-version` before CEF builds.
+10. **SSD & Disk-Write Hygiene (Do Not Thrash the SSD):**
+   - Do **not** run `cargo clean` or wipe `target/` or CEF caches unless explicitly asked or recovering from corruption.
+   - Reuse existing build artifacts and prebuilt CEF directories; avoid repeated full rebuilds or redundant debug+release builds in the same task.
+   - Prefer `cargo check` for type/lint checks, and limit builds/tests to the specific crate (`-p core`, `-p app`) when iterating.
+   - Keep `CARGO_INCREMENTAL=0` for one-off or release builds and avoid generating unnecessary full debuginfo; watch free space and avoid heavy swap activity (cap `-j` if memory gets tight).
+   - Do not write large temporary files, repeated screenshots, or unbounded logs to disk (use `/tmp` only for small ephemeral outputs if needed).
 
 ## egui Rules
 - **Version:** Pinned to `egui` `0.38.1` via `[workspace.dependencies]`.
