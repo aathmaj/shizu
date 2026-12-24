@@ -10,6 +10,7 @@ cef = ["dep:cef", "dep:cef-dll-sys"]
 
 [dependencies]
 core = { path = "../core" }
+adblock-engine = { path = "../adblock" }
 egui = { workspace = true }
 egui-phosphor = { workspace = true }
 egui-wgpu = { workspace = true }

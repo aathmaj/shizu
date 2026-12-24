@@ -1,1 +1,249 @@
-//! Adblock engine wrapper crate (Day-1 placeholder).
+//! Thread-safe `adblock-rust` wrapper with FlatBuffers disk caching,
+//! per-site allowlist, and cosmetic resource lookup.
+//!
+//! `single-thread` is intentionally disabled on `adblock_rs` so `Engine`
+//! is `Send + Sync` and can be shared behind a short-lived `RwLock` across
+//! UI and CEF `OnBeforeResourceLoad` threads.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::RwLock;
+
+use adblock::request::Request;
+use adblock::Engine;
+
+/// Built-in minimal rule set used for Day-3 verification and default initialization.
+pub const DEFAULT_SAMPLE_RULES: &str = "\
+||doubleclick.net^
+||googlesyndication.com^
+||google-analytics.com^
+||ads.example.com^
+example.com##.ad-banner
+example.com##+js(abort-on-property-read, adsbygoogle)
+";
+
+/// Result of evaluating a network request against the adblock engine.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BlockDecision {
+    pub blocked: bool,
+    pub redirect: Option<String>,
+    pub rewritten_url: Option<String>,
+    pub matched_filter: Option<String>,
+    pub exception: Option<String>,
+}
+
+/// Cosmetic CSS selectors and scriptlets for a page URL.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CosmeticResources {
+    pub hide_selectors: HashSet<String>,
+    pub injected_script: String,
+    pub generichide: bool,
+}
+
+/// Thread-safe content blocker wrapping `adblock_rs::Engine`.
+pub struct AdblockEngine {
+    engine: RwLock<Engine>,
+    allowlisted_hosts: RwLock<HashSet<String>>,
+    enabled: AtomicBool,
+}
+
+impl AdblockEngine {
+    /// Creates an empty adblock engine with blocking enabled.
+    #[must_use]
+    pub fn new_empty() -> Self {
+        Self {
+            engine: RwLock::new(Engine::default()),
+            allowlisted_hosts: RwLock::new(HashSet::new()),
+            enabled: AtomicBool::new(true),
+        }
+    }
+
+    /// Builds an engine from raw Adblock Plus / uBO filter list text.
+    #[must_use]
+    pub fn from_filter_list(list_text: &str) -> Self {
+        Self {
+            engine: RwLock::new(Engine::new_with_list_text(list_text)),
+            allowlisted_hosts: RwLock::new(HashSet::new()),
+            enabled: AtomicBool::new(true),
+        }
+    }
+
+    /// Builds an engine preloaded with `DEFAULT_SAMPLE_RULES`.
+    #[must_use]
+    pub fn with_default_rules() -> Self {
+        Self::from_filter_list(DEFAULT_SAMPLE_RULES)
+    }
+
+    /// Serializes the compiled engine into FlatBuffers bytes for fast cold starts.
+    #[must_use]
+    pub fn serialize_cache(&self) -> Vec<u8> {
+        let guard = self.engine.read().expect("adblock engine lock poisoned");
+        guard.serialize()
+    }
+
+    /// Replaces the active engine from serialized FlatBuffers cache bytes.
+    pub fn load_cache(&self, bytes: &[u8]) -> Result<(), String> {
+        let mut next = Engine::default();
+        next.deserialize(bytes).map_err(|e| format!("{e:?}"))?;
+        let mut guard = self.engine.write().expect("adblock engine lock poisoned");
+        *guard = next;
+        Ok(())
+    }
+
+    /// Writes the serialized FlatBuffers cache atomically to `path`.
+    pub fn save_cache_to_path(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let bytes = self.serialize_cache();
+        std::fs::write(path, bytes)
+    }
+
+    /// Loads an engine from a FlatBuffers cache file on disk.
+    pub fn load_cache_from_path(path: &Path) -> std::io::Result<Result<Self, String>> {
+        let bytes = std::fs::read(path)?;
+        let engine = Self::new_empty();
+        match engine.load_cache(&bytes) {
+            Ok(()) => Ok(Ok(engine)),
+            Err(err) => Ok(Err(err)),
+        }
+    }
+
+    /// Returns whether content blocking is globally enabled.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
+    /// Sets the global content blocking flag.
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Returns `true` if `host` is currently on the per-site allowlist.
+    #[must_use]
+    pub fn is_allowlisted(&self, host: &str) -> bool {
+        let normalized = normalize_host(host);
+        let guard = self
+            .allowlisted_hosts
+            .read()
+            .expect("allowlist lock poisoned");
+        guard.contains(&normalized)
+    }
+
+    /// Adds or removes `host` from the per-site allowlist.
+    pub fn set_allowlisted(&self, host: &str, allow: bool) {
+        let normalized = normalize_host(host);
+        let mut guard = self
+            .allowlisted_hosts
+            .write()
+            .expect("allowlist lock poisoned");
+        if allow {
+            guard.insert(normalized);
+        } else {
+            guard.remove(&normalized);
+        }
+    }
+
+    /// Toggles `host` in the per-site allowlist and returns the new allowlisted state.
+    pub fn toggle_allowlist(&self, host: &str) -> bool {
+        let normalized = normalize_host(host);
+        let mut guard = self
+            .allowlisted_hosts
+            .write()
+            .expect("allowlist lock poisoned");
+        if guard.contains(&normalized) {
+            guard.remove(&normalized);
+            false
+        } else {
+            guard.insert(normalized);
+            true
+        }
+    }
+
+    /// Evaluates whether a network request should be blocked.
+    ///
+    /// Lock scopes are kept minimal so CEF `OnBeforeResourceLoad` stays non-blocking.
+    #[must_use]
+    pub fn should_block(&self, url: &str, source_url: &str, resource_type: &str) -> BlockDecision {
+        if !self.is_enabled() {
+            return BlockDecision::default();
+        }
+
+        if let Some(source_host) = extract_host(source_url) {
+            if self.is_allowlisted(&source_host) {
+                return BlockDecision::default();
+            }
+        }
+
+        let Ok(request) = Request::new(url, source_url, resource_type, "GET") else {
+            return BlockDecision::default();
+        };
+
+        let result = {
+            let guard = self.engine.read().expect("adblock engine lock poisoned");
+            guard.check_network_request(&request)
+        };
+
+        BlockDecision {
+            blocked: result.should_block(),
+            redirect: result.redirect,
+            rewritten_url: result.rewritten_url,
+            matched_filter: result.filter.map(|f| f.to_string()),
+            exception: result.exception.map(|e| e.to_string()),
+        }
+    }
+
+    /// Returns cosmetic CSS selectors and injected scriptlets for `url`.
+    #[must_use]
+    pub fn url_cosmetic_resources(&self, url: &str) -> CosmeticResources {
+        if !self.is_enabled() {
+            return CosmeticResources::default();
+        }
+        if let Some(host) = extract_host(url) {
+            if self.is_allowlisted(&host) {
+                return CosmeticResources::default();
+            }
+        }
+
+        let res = {
+            let guard = self.engine.read().expect("adblock engine lock poisoned");
+            guard.url_cosmetic_resources(url)
+        };
+
+        CosmeticResources {
+            hide_selectors: res.hide_selectors,
+            injected_script: res.injected_script,
+            generichide: res.generichide,
+        }
+    }
+
+    /// Returns CSS selectors that should be hidden on `url`.
+    #[must_use]
+    pub fn hidden_css_selectors(&self, url: &str) -> HashSet<String> {
+        self.url_cosmetic_resources(url).hide_selectors
+    }
+}
+
+/// Extracts a lowercase hostname (without port) from an HTTP(S) URL.
+#[must_use]
+pub fn extract_host(url: &str) -> Option<String> {
+    let after_scheme = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let authority = after_scheme.split('/').next()?;
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = host_port.split(':').next()?.trim();
+    if host.is_empty() {
+        None
+    } else {
+        Some(normalize_host(host))
+    }
+}
+
+fn normalize_host(host: &str) -> String {
+    host.trim().to_ascii_lowercase()
+}

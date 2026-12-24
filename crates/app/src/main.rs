@@ -8,6 +8,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use adblock_engine::{extract_host, AdblockEngine};
 use core::{BrowserState, DiscardPolicy, TabLifecycle};
 use egui::{Context, ViewportId};
 use egui_wgpu::winit::Painter;
@@ -23,7 +24,7 @@ use config::UiConfig;
 use theme::{apply_theme, load_fonts, Palette};
 use ui::sidebar::show_sidebar;
 use ui::viewport::show_viewport;
-use ui::UiAction;
+use ui::{UiAction, UtilityPopover};
 
 struct BrowserApp {
     egui_ctx: Context,
@@ -33,9 +34,11 @@ struct BrowserApp {
     modifiers: ModifiersState,
 
     state: BrowserState,
+    adblock: AdblockEngine,
     config: UiConfig,
     url_draft: String,
     focus_url: bool,
+    active_popover: Option<UtilityPopover>,
     next_repaint_at: Option<Instant>,
 }
 
@@ -55,6 +58,7 @@ impl BrowserApp {
         ));
 
         let state = seed_mock_state();
+        let adblock = AdblockEngine::with_default_rules();
         let url_draft = active_tab_url(&state);
 
         Self {
@@ -64,9 +68,11 @@ impl BrowserApp {
             window: None,
             modifiers: ModifiersState::empty(),
             state,
+            adblock,
             config,
             url_draft,
             focus_url: false,
+            active_popover: None,
             next_repaint_at: None,
         }
     }
@@ -131,11 +137,32 @@ impl BrowserApp {
                     self.state.close_tab(tab_id);
                     self.sync_url_draft();
                 }
-                UiAction::ToggleShield => {
-                    self.config.adblock_enabled = !self.config.adblock_enabled;
+                UiAction::ToggleSiteBlocking => {
+                    let host = self
+                        .state
+                        .active_tab_id()
+                        .and_then(|id| self.state.tab(id))
+                        .and_then(|t| extract_host(&t.url));
+                    if let Some(host) = host {
+                        if !self.adblock.is_enabled() {
+                            self.adblock.set_enabled(true);
+                            self.adblock.set_allowlisted(&host, false);
+                        } else {
+                            self.adblock.toggle_allowlist(&host);
+                        }
+                    } else {
+                        let next = !self.adblock.is_enabled();
+                        self.adblock.set_enabled(next);
+                        self.config.adblock_enabled = next;
+                    }
                 }
-                UiAction::CycleTheme => {
-                    self.config.theme.cycle();
+                UiAction::ToggleAdblockDefault => {
+                    let next = !self.adblock.is_enabled();
+                    self.adblock.set_enabled(next);
+                    self.config.adblock_enabled = next;
+                }
+                UiAction::SetTheme(mode) => {
+                    self.config.theme = mode;
                     apply_theme(&self.egui_ctx, self.config.theme);
                 }
                 UiAction::DiscardIdleNow => {
@@ -270,8 +297,10 @@ impl ApplicationHandler for BrowserApp {
                         ui,
                         &self.state,
                         &self.config,
+                        &self.adblock,
                         &mut self.url_draft,
                         &mut self.focus_url,
+                        &mut self.active_popover,
                         &mut actions,
                     );
                     show_viewport(ui, &self.state, &self.config, &mut actions);

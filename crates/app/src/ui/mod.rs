@@ -6,7 +6,17 @@ pub mod viewport;
 
 use core::{TabId, WorkspaceId};
 
-/// Actions emitted by the sidebar and viewport to mutate `BrowserState` / `UiConfig`.
+use crate::config::ThemeMode;
+
+/// Which bottom-strip utility popover is currently open, if any.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum UtilityPopover {
+    Downloads,
+    History,
+    Settings,
+}
+
+/// Actions emitted by the sidebar and viewport to mutate `BrowserState` / `UiConfig` / `AdblockEngine`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiAction {
     Back,
@@ -19,7 +29,8 @@ pub enum UiAction {
     NewTab,
     ActivateTab(TabId),
     CloseTab(TabId),
-    ToggleShield,
-    CycleTheme,
+    ToggleSiteBlocking,
+    ToggleAdblockDefault,
+    SetTheme(ThemeMode),
     DiscardIdleNow,
 }

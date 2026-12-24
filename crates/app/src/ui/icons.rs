@@ -54,23 +54,27 @@ pub fn paint_arrow_right(painter: &Painter, center: Pos2, size: f32, color: Colo
     ));
 }
 
-/// Circular reload arrow.
+/// Balanced ~290° clockwise circular reload arc ending in a proportional arrowhead.
 pub fn paint_reload(painter: &Painter, center: Pos2, size: f32, color: Color32) {
     let c = snap(center);
     let r = (size * 0.34).round();
     let s = Stroke::new(STROKE_WIDTH, color);
-    let pts = arc_points(c, r, -FRAC_PI_2 + 0.35, -FRAC_PI_2 + TAU - 0.55, 16);
-    if let Some(&tip) = pts.last() {
-        painter.add(Shape::line(pts, s));
-        painter.add(Shape::line(
-            vec![
-                pos2(tip.x - 3.5, tip.y - 1.0),
-                tip,
-                pos2(tip.x + 0.5, tip.y - 3.8),
-            ],
-            s,
-        ));
-    }
+    // ~290 degrees (5.06 rad) ending at top-right (-0.45 rad).
+    let end_angle: f32 = -0.45;
+    let start_angle: f32 = end_angle - 5.06;
+    let pts = arc_points(c, r, start_angle, end_angle, 20);
+    painter.add(Shape::line(pts, s));
+
+    // Proportional triangular arrowhead pointing clockwise along tangent at end_angle.
+    let tip_center = pos2(c.x + r * end_angle.cos(), c.y + r * end_angle.sin());
+    let tangent = vec2(-end_angle.sin(), end_angle.cos());
+    let radial = vec2(end_angle.cos(), end_angle.sin());
+    let arrow = vec![
+        tip_center + tangent * 2.4,
+        tip_center - tangent * 1.8 + radial * 2.6,
+        tip_center - tangent * 1.8 - radial * 2.6,
+    ];
+    painter.add(Shape::convex_polygon(arrow, color, Stroke::NONE));
 }
 
 /// Sidebar panel toggle icon.
@@ -230,7 +234,68 @@ pub fn paint_theme(painter: &Painter, center: Pos2, size: f32, color: Color32, m
     }
 }
 
+/// Downloads tray icon (downward arrow into tray).
+pub fn paint_downloads(painter: &Painter, center: Pos2, size: f32, color: Color32) {
+    let c = snap(center);
+    let r = (size * 0.36).round();
+    let s = Stroke::new(STROKE_WIDTH, color);
+    // Arrow shaft & chevron
+    painter.line_segment([pos2(c.x, c.y - r * 0.85), pos2(c.x, c.y + r * 0.35)], s);
+    painter.add(Shape::line(
+        vec![
+            pos2(c.x - r * 0.55, c.y - r * 0.15),
+            pos2(c.x, c.y + r * 0.4),
+            pos2(c.x + r * 0.55, c.y - r * 0.15),
+        ],
+        s,
+    ));
+    // Bottom tray
+    painter.add(Shape::line(
+        vec![
+            pos2(c.x - r * 0.85, c.y + r * 0.35),
+            pos2(c.x - r * 0.85, c.y + r * 0.85),
+            pos2(c.x + r * 0.85, c.y + r * 0.85),
+            pos2(c.x + r * 0.85, c.y + r * 0.35),
+        ],
+        s,
+    ));
+}
+
+/// History clock icon.
+pub fn paint_history(painter: &Painter, center: Pos2, size: f32, color: Color32) {
+    let c = snap(center);
+    let r = (size * 0.36).round();
+    let s = Stroke::new(STROKE_WIDTH, color);
+    painter.circle_stroke(c, r, s);
+    painter.add(Shape::line(
+        vec![
+            pos2(c.x, c.y - r * 0.55),
+            c,
+            pos2(c.x + r * 0.48, c.y + r * 0.2),
+        ],
+        s,
+    ));
+}
+
+/// Settings gear icon.
+pub fn paint_settings(painter: &Painter, center: Pos2, size: f32, color: Color32) {
+    let c = snap(center);
+    let inner_r = (size * 0.16).round();
+    let outer_r = (size * 0.30).round();
+    let tooth_r = (size * 0.42).round();
+    let s = Stroke::new(STROKE_WIDTH, color);
+    painter.circle_stroke(c, inner_r, s);
+    painter.circle_stroke(c, outer_r, s);
+    for i in 0..6 {
+        let a = i as f32 * (TAU / 6.0);
+        let p0 = pos2(c.x + outer_r * a.cos(), c.y + outer_r * a.sin());
+        let p1 = pos2(c.x + tooth_r * a.cos(), c.y + tooth_r * a.sin());
+        painter.line_segment([p0, p1], s);
+    }
+}
+
 /// Broom / trim icon for LRU discard pass.
+#[allow(dead_code)]
 pub fn paint_broom(painter: &Painter, center: Pos2, size: f32, color: Color32) {
     let c = snap(center);
     let r = (size * 0.36).round();

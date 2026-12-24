@@ -17,6 +17,6 @@ egui-phosphor = "0.15.0"
 egui-wgpu = { version = "0.38.1", features = ["winit"] }
 egui-winit = "0.38.1"
 pollster = "0.4"
-adblock = "0.13.9"
+adblock = { version = "0.13.9", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 cef = "158.1.1"
 cef-dll-sys = "158.1.1"
