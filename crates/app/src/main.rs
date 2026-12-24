@@ -347,6 +347,13 @@ impl BrowserApp {
                 }
                 Key::Character(c) if c.eq_ignore_ascii_case("w") => {
                     if let Some(tab_id) = self.state.active_tab_id() {
+                        if let Some(tab) = self.state.tab(tab_id) {
+                            self.anim.closing_tabs.push(ui::ClosingTabAnim {
+                                title: tab.title.clone(),
+                                started_at: Instant::now(),
+                                burst_origin: egui::pos2(220.0, 220.0),
+                            });
+                        }
                         self.apply_actions(vec![UiAction::CloseTab(tab_id)]);
                         return true;
                     }
