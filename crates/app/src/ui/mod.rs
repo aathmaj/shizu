@@ -1,4 +1,4 @@
-//! Reactive `egui` 0.38.1 UI components and finite EVA-UI transition state.
+//! Reactive `egui` 0.38.1 UI components and understated finite transition state.
 
 pub mod icons;
 pub mod internal_pages;
@@ -6,6 +6,7 @@ pub mod invaders;
 pub mod sidebar;
 pub mod viewport;
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use core::{TabId, WorkspaceId};
@@ -13,59 +14,32 @@ use egui::Pos2;
 
 use crate::config::{AccentPreset, SearchEngine, ThemeMode};
 
-/// Which bottom-strip utility popover is currently open, if any.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum UtilityPopover {
-    Downloads,
-    History,
-    Settings,
-}
-
-/// Finite 160ms tab-close "poof" animation entry.
+/// Finite ~140ms tab-close vertical shrink + fade entry.
 #[derive(Clone, Debug)]
 pub struct ClosingTabAnim {
     pub title: String,
     pub started_at: Instant,
-    pub burst_origin: Pos2,
 }
 
-/// Finite UI animation state (always settles to `ControlFlow::Wait` at rest).
+/// Finite UI animation state (settles to `ControlFlow::Wait` at rest).
 #[derive(Default, Debug)]
 pub struct SidebarAnimState {
     pub closing_tabs: Vec<ClosingTabAnim>,
-    pub shield_pulse_at: Option<Instant>,
-    pub popover_opened_at: Option<Instant>,
-    pub trim_pulse_at: Option<Instant>,
+    pub menu_opened_at: Option<Instant>,
 }
 
 impl SidebarAnimState {
     /// Prunes completed finite animations and returns `true` if any are still active.
     pub fn prune_and_is_active(&mut self, now: Instant) -> bool {
         self.closing_tabs
-            .retain(|c| now.duration_since(c.started_at) < Duration::from_millis(160));
+            .retain(|c| now.duration_since(c.started_at) < Duration::from_millis(140));
         if self
-            .shield_pulse_at
-            .is_some_and(|t| now.duration_since(t) >= Duration::from_millis(160))
+            .menu_opened_at
+            .is_some_and(|t| now.duration_since(t) >= Duration::from_millis(100))
         {
-            self.shield_pulse_at = None;
+            self.menu_opened_at = None;
         }
-        if self
-            .popover_opened_at
-            .is_some_and(|t| now.duration_since(t) >= Duration::from_millis(120))
-        {
-            self.popover_opened_at = None;
-        }
-        if self
-            .trim_pulse_at
-            .is_some_and(|t| now.duration_since(t) >= Duration::from_millis(160))
-        {
-            self.trim_pulse_at = None;
-        }
-
-        !self.closing_tabs.is_empty()
-            || self.shield_pulse_at.is_some()
-            || self.popover_opened_at.is_some()
-            || self.trim_pulse_at.is_some()
+        !self.closing_tabs.is_empty() || self.menu_opened_at.is_some()
     }
 }
 
@@ -100,8 +74,16 @@ pub enum UiAction {
     ActivateEssential(usize),
     SwitchWorkspace(WorkspaceId),
     NewTab,
+    ReopenClosedTab,
     ActivateTab(TabId),
     CloseTab(TabId),
+    OpenInternal { url: &'static str, title: &'static str },
+    OpenFind,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    ToggleFullscreen,
+    Quit,
     ToggleSiteBlocking,
     ToggleAdblockDefault,
     SetTheme(ThemeMode),
@@ -114,6 +96,8 @@ pub enum UiAction {
     ToggleTabProtect(TabId),
     AddBookmark { title: String, url: String },
     RemoveBookmark(String),
+    RemoveDownload(u32),
+    OpenDownloadFolder(PathBuf),
     ClearHistory,
     ClearDownloads,
     ClearBrowsingData,

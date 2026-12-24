@@ -11,9 +11,10 @@ use std::sync::{Arc, Mutex};
 
 use adblock_engine::AdblockEngine;
 use cef::args::Args;
+use egui::CursorIcon;
 use cef::*;
 use core::TabId;
-use egui::CursorIcon;
+use crate::storage::{downloads_dir, unique_download_path, DownloadEntry, DownloadState};
 use egui_winit::winit::event_loop::EventLoopProxy;
 use egui_winit::winit::keyboard::{Key, ModifiersState, NamedKey};
 
@@ -95,6 +96,7 @@ struct TabBrowser {
 struct CefShared {
     active_tab: Option<TabId>,
     tabs: HashMap<TabId, TabBrowser>,
+    pending_downloads: Vec<DownloadEntry>,
     view_width: u32,
     view_height: u32,
     scale_factor: f32,
@@ -613,6 +615,91 @@ wrap_context_menu_handler! {
     }
 }
 
+wrap_download_handler! {
+    struct OsrDownloadHandler {
+        shared: SharedState,
+    }
+
+    impl DownloadHandler {
+        fn on_before_download(
+            &self,
+            _browser: Option<&mut Browser>,
+            download_item: Option<&mut DownloadItem>,
+            suggested_name: Option<&CefString>,
+            callback: Option<&mut BeforeDownloadCallback>,
+        ) -> i32 {
+            let dir = downloads_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let suggested = suggested_name
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "download.bin".to_owned());
+            let target_path = unique_download_path(&dir, &suggested);
+            let path_str = target_path.to_string_lossy().into_owned();
+
+            if let Some(item) = download_item {
+                let filename = target_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&suggested)
+                    .to_owned();
+                let entry = DownloadEntry {
+                    id: item.id(),
+                    filename,
+                    url: CefString::from(&item.url()).to_string(),
+                    path: target_path.clone(),
+                    received_bytes: item.received_bytes(),
+                    total_bytes: item.total_bytes(),
+                    state: DownloadState::InProgress,
+                };
+                self.shared.inner.lock().unwrap().pending_downloads.push(entry);
+                let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
+            }
+
+            if let Some(cb) = callback {
+                let cef_path = CefString::from(path_str.as_str());
+                cb.cont(Some(&cef_path), 0);
+                return 1;
+            }
+            0
+        }
+
+        fn on_download_updated(
+            &self,
+            _browser: Option<&mut Browser>,
+            download_item: Option<&mut DownloadItem>,
+            _callback: Option<&mut DownloadItemCallback>,
+        ) {
+            let Some(item) = download_item else {
+                return;
+            };
+            let full_path = PathBuf::from(CefString::from(&item.full_path()).to_string());
+            let filename = full_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("download")
+                .to_owned();
+            let state = if item.is_complete() != 0 {
+                DownloadState::Completed
+            } else if item.is_canceled() != 0 || item.is_interrupted() != 0 {
+                DownloadState::Canceled
+            } else {
+                DownloadState::InProgress
+            };
+            let entry = DownloadEntry {
+                id: item.id(),
+                filename,
+                url: CefString::from(&item.url()).to_string(),
+                path: full_path,
+                received_bytes: item.received_bytes(),
+                total_bytes: item.total_bytes(),
+                state,
+            };
+            self.shared.inner.lock().unwrap().pending_downloads.push(entry);
+            let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
+        }
+    }
+}
+
 wrap_client! {
     struct OsrClient {
         render: RenderHandler,
@@ -622,6 +709,7 @@ wrap_client! {
         request: RequestHandler,
         find: FindHandler,
         context_menu: ContextMenuHandler,
+        download: DownloadHandler,
     }
 
     impl Client {
@@ -651,6 +739,10 @@ wrap_client! {
 
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
             Some(self.context_menu.clone())
+        }
+
+        fn download_handler(&self) -> Option<DownloadHandler> {
+            Some(self.download.clone())
         }
     }
 }
@@ -751,6 +843,7 @@ impl CefHost {
             OsrRequestHandler::new(tab_id, self.shared.clone(), Arc::clone(&self.adblock)),
             OsrFindHandler::new(tab_id, self.shared.clone()),
             OsrContextMenuHandler::new(tab_id, self.shared.clone()),
+            OsrDownloadHandler::new(self.shared.clone()),
         );
 
         let window_info = WindowInfo {
@@ -1055,6 +1148,11 @@ impl CefHost {
                 }
             }
         }
+    }
+
+    pub fn take_downloads(&self) -> Vec<DownloadEntry> {
+        let mut guard = self.shared.inner.lock().unwrap();
+        std::mem::take(&mut guard.pending_downloads)
     }
 
     pub fn take_updates(&self) -> Vec<CefTabUpdate> {

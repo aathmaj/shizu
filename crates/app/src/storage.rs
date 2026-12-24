@@ -18,12 +18,68 @@ pub struct HistoryEntry {
     pub url: String,
 }
 
-/// A session download entry.
+/// Download lifecycle status.
+#[allow(dead_code)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DownloadState {
+    InProgress,
+    Completed,
+    Canceled,
+}
+
+/// A session download entry tracked from `cef::DownloadHandler`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DownloadEntry {
+    pub id: u32,
     pub filename: String,
     pub url: String,
-    pub status: String,
+    pub path: PathBuf,
+    pub received_bytes: i64,
+    pub total_bytes: i64,
+    pub state: DownloadState,
+}
+
+/// Resolves `$XDG_DOWNLOAD_DIR` or `$HOME/Downloads`.
+#[allow(dead_code)]
+#[must_use]
+pub fn downloads_dir() -> PathBuf {
+    if let Some(xdg) = std::env::var_os("XDG_DOWNLOAD_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(xdg);
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home).join("Downloads");
+    }
+    std::env::temp_dir()
+}
+
+/// Generates a non-colliding file path inside `dir` (e.g. `file (1).zip`).
+#[allow(dead_code)]
+#[must_use]
+pub fn unique_download_path(dir: &std::path::Path, suggested_name: &str) -> PathBuf {
+    let clean_name = std::path::Path::new(suggested_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("download.bin");
+    let candidate = dir.join(clean_name);
+    if !candidate.exists() {
+        return candidate;
+    }
+
+    let p = std::path::Path::new(clean_name);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("download");
+    let ext = p.extension().and_then(|e| e.to_str());
+    for i in 1..10_000 {
+        let name = match ext {
+            Some(e) => format!("{stem} ({i}).{e}"),
+            None => format!("{stem} ({i})"),
+        };
+        let next = dir.join(name);
+        if !next.exists() {
+            return next;
+        }
+    }
+    dir.join(format!("{stem}-overflow"))
 }
 
 /// Returns `$XDG_DATA_HOME/browser-profile` (or `~/.local/share/browser-profile`).

@@ -11,7 +11,7 @@ use egui::{
 use crate::config::UiConfig;
 use crate::retro_audio::RetroAudio;
 use crate::storage::{Bookmark, DownloadEntry, HistoryEntry};
-use crate::theme::{paint_corner_ticks, Palette, CHROME_RADIUS, SPACING_ITEM, VIEWPORT_RADIUS};
+use crate::theme::{Palette, CHROME_RADIUS, SPACING_ITEM};
 use crate::ui::internal_pages::{parse_internal_url, show_internal_page, InternalPageState};
 use crate::ui::invaders::InvadersGame;
 use crate::ui::{ContextMenuPopup, FindBarState, UiAction};
@@ -44,15 +44,16 @@ pub fn show_viewport(
         && cef_texture.is_some()
         && active_tab.is_some_and(|t| !t.url.is_empty() && !t.is_discarded());
 
-    let frame = Frame::new()
-        .fill(if has_opaque_page {
-            Color32::BLACK
-        } else {
-            p.viewport_bg
-        })
-        .inner_margin(Margin::ZERO)
-        .outer_margin(Margin::ZERO)
-        .corner_radius(CornerRadius::same(VIEWPORT_RADIUS));
+    let frame = if has_opaque_page {
+        Frame::NONE
+    } else {
+        Frame::new()
+            .fill(p.viewport_bg)
+            .inner_margin(Margin::ZERO)
+            .outer_margin(Margin::ZERO)
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::ZERO)
+    };
 
     let resp = CentralPanel::default().frame(frame).show(ui, |ui| {
         if let Some(page) = internal_page {
@@ -216,7 +217,7 @@ fn show_find_bar(
         .fixed_pos(pos)
         .pivot(Align2::RIGHT_TOP)
         .show(ctx, |ui| {
-            let frame_resp = Frame::new()
+            Frame::new()
                 .fill(p.popover_bg)
                 .stroke(Stroke::new(1.0, p.border_contrast))
                 .corner_radius(CornerRadius::same(CHROME_RADIUS))
@@ -266,7 +267,6 @@ fn show_find_bar(
                         }
                     });
                 });
-            paint_corner_ticks(ui.painter(), frame_resp.response.rect, 4.0, p.accent);
         });
 }
 
@@ -286,7 +286,7 @@ fn show_context_menu(
         .order(Order::Foreground)
         .fixed_pos(menu.screen_pos)
         .show(ctx, |ui| {
-            let frame_resp = Frame::new()
+            Frame::new()
                 .fill(p.popover_bg)
                 .stroke(Stroke::new(1.0, p.border_contrast))
                 .corner_radius(CornerRadius::same(CHROME_RADIUS))
@@ -349,7 +349,6 @@ fn show_context_menu(
                         *slot = None;
                     }
                 });
-            paint_corner_ticks(ui.painter(), frame_resp.response.rect, 4.0, p.accent);
         });
 
     let clicked_outside = ctx.input(|i| {

@@ -8,8 +8,8 @@ use egui::{
 
 use crate::config::{AccentPreset, SearchEngine, ThemeMode, UiConfig};
 use crate::retro_audio::RetroAudio;
-use crate::storage::{Bookmark, DownloadEntry, HistoryEntry};
-use crate::theme::{paint_corner_ticks, Palette, CHROME_RADIUS, SPACING_ITEM, SPACING_SECTION};
+use crate::storage::{Bookmark, DownloadEntry, DownloadState, HistoryEntry};
+use crate::theme::{Palette, CHROME_RADIUS, SPACING_ITEM, SPACING_SECTION};
 use crate::ui::invaders::InvadersGame;
 use crate::ui::UiAction;
 
@@ -122,13 +122,12 @@ fn page_header(ui: &mut Ui, p: &Palette, tag: &str, title: &str) {
 }
 
 fn section_card(ui: &mut Ui, p: &Palette, add_contents: impl FnOnce(&mut Ui)) {
-    let resp = Frame::new()
+    Frame::new()
         .fill(p.surface_elevated)
         .stroke(Stroke::new(1.0, p.border))
         .corner_radius(CornerRadius::same(CHROME_RADIUS))
         .inner_margin(Margin::same(14))
         .show(ui, add_contents);
-    paint_corner_ticks(ui.painter(), resp.response.rect, 5.0, p.border_contrast);
     ui.add_space(SPACING_SECTION);
 }
 
@@ -437,10 +436,31 @@ fn show_downloads(
             return;
         }
         for dl in downloads {
+            let (status_label, status_col) = match dl.state {
+                DownloadState::InProgress => ("DOWNLOADING", p.accent),
+                DownloadState::Completed => ("COMPLETED", p.text_primary),
+                DownloadState::Canceled => ("CANCELED", p.danger),
+            };
+            let bytes_label = if dl.total_bytes > 0 {
+                format!(
+                    "{} / {}",
+                    format_bytes(dl.received_bytes),
+                    format_bytes(dl.total_bytes)
+                )
+            } else {
+                format_bytes(dl.received_bytes)
+            };
+
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&dl.filename).size(12.5).color(p.text_primary));
-                ui.label(RichText::new(&dl.status).size(11.5).color(p.accent));
-                ui.label(RichText::new(&dl.url).size(11.0).color(p.text_secondary));
+                ui.label(RichText::new(status_label).size(10.5).monospace().color(status_col));
+                ui.label(RichText::new(&bytes_label).size(11.0).monospace().color(p.text_secondary));
+                if pill_btn(ui, p, "Open folder", false).clicked() {
+                    actions.push(UiAction::OpenDownloadFolder(dl.path.clone()));
+                }
+                if pill_btn(ui, p, "Remove", false).clicked() {
+                    actions.push(UiAction::RemoveDownload(dl.id));
+                }
             });
             ui.add_space(SPACING_ITEM);
         }
@@ -517,7 +537,6 @@ fn show_about(ui: &mut Ui, p: &Palette, actions: &mut Vec<UiAction>) {
             ("browser://history", "Session navigation history (Ctrl+H)"),
             ("browser://downloads", "Downloads queue (Ctrl+J)"),
             ("browser://discards", "Live tab memory & LRU discard controls"),
-            ("browser://invaders", "Offline retro Space Invaders game (chrome://dino)"),
             ("browser://about", "This internal URL index (chrome://chrome-urls)"),
         ] {
             ui.horizontal(|ui| {
@@ -529,6 +548,20 @@ fn show_about(ui: &mut Ui, p: &Palette, actions: &mut Vec<UiAction>) {
             ui.add_space(SPACING_ITEM);
         }
     });
+}
+
+/// Formats a byte count into human-readable units.
+fn format_bytes(bytes: i64) -> String {
+    let b = bytes.max(0) as f64;
+    if b < 1024.0 {
+        format!("{bytes} B")
+    } else if b < 1024.0 * 1024.0 {
+        format!("{:.1} KB", b / 1024.0)
+    } else if b < 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.1} MB", b / (1024.0 * 1024.0))
+    } else {
+        format!("{:.2} GB", b / (1024.0 * 1024.0 * 1024.0))
+    }
 }
 
 /// Helper to avoid unused `TabId` warning in non-cef builds if needed.

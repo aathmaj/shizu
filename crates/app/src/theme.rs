@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use egui::{pos2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Painter, Rect, Stroke, Visuals};
+use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke, Visuals};
 
 use crate::config::{AccentPreset, ThemeMode};
 
@@ -16,6 +16,7 @@ pub const SPACING_SECTION: f32 = 8.0;
 /// 4px corner rounding on every chrome element.
 pub const CHROME_RADIUS: u8 = 4;
 /// 0px sharp corners on the inner webview viewport.
+#[allow(dead_code)]
 pub const VIEWPORT_RADIUS: u8 = 0;
 
 pub const SIDEBAR_EXPANDED_WIDTH: f32 = 248.0;
@@ -26,7 +27,6 @@ pub const NAV_ROW_HEIGHT: f32 = 28.0;
 pub const URL_PILL_HEIGHT: f32 = 32.0;
 pub const ESSENTIAL_HEIGHT: f32 = 36.0;
 pub const TAB_ROW_HEIGHT: f32 = 30.0;
-pub const UTILITY_ROW_HEIGHT: f32 = 36.0;
 
 /// Color palette for a given `ThemeMode` (translucent ~75% alpha dark chrome for compositor blur).
 #[derive(Copy, Clone, Debug)]
@@ -172,7 +172,7 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, accent: AccentPreset) {
     ctx.set_theme(egui_theme);
     ctx.style_mut_of(egui_theme, |style| {
         style.visuals = visuals;
-        style.animation_time = 0.09;
+        style.animation_time = 0.10;
         style.spacing.item_spacing = egui::vec2(BASE_GRID, BASE_GRID);
     });
 }
@@ -182,23 +182,6 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, accent: AccentPreset) {
 pub fn ease_out_cubic(t: f32) -> f32 {
     let inv = 1.0 - t.clamp(0.0, 1.0);
     1.0 - inv * inv * inv
-}
-
-/// Paints crisp 1px EVA-UI tactical corner ticks on a rect.
-pub fn paint_corner_ticks(painter: &Painter, rect: Rect, len: f32, color: Color32) {
-    let s = Stroke::new(1.0, color);
-    let l = rect.left().round();
-    let r = rect.right().round();
-    let t = rect.top().round();
-    let b = rect.bottom().round();
-    painter.line_segment([pos2(l, t + len), pos2(l, t)], s);
-    painter.line_segment([pos2(l, t), pos2(l + len, t)], s);
-    painter.line_segment([pos2(r - len, t), pos2(r, t)], s);
-    painter.line_segment([pos2(r, t), pos2(r, t + len)], s);
-    painter.line_segment([pos2(l, b - len), pos2(l, b)], s);
-    painter.line_segment([pos2(l, b), pos2(l + len, b)], s);
-    painter.line_segment([pos2(r - len, b), pos2(r, b)], s);
-    painter.line_segment([pos2(r, b - len), pos2(r, b)], s);
 }
 
 /// Linearly interpolates between two `Color32` values (`t` clamped to `0.0..=1.0`).

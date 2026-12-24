@@ -5,6 +5,7 @@ use egui::{
 };
 
 /// Pixelarticons (`16×16` 1:1 grid) used across browser chrome.
+#[allow(dead_code)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum IconKind {
     ArrowLeft,
@@ -24,6 +25,7 @@ pub enum IconKind {
     Download,
     Clock,
     Sliders,
+    DotsVertical,
 }
 
 /// Paints a `16×16` Pixelarticon at exact `1:1` (`16×16px`) integer coordinates
@@ -378,6 +380,24 @@ fn bitmap_for(kind: IconKind) -> [&'static str; 16] {
             "......##........",
             "..############..",
             "......##........",
+            "................",
+            "................",
+            "................",
+        ],
+        IconKind::DotsVertical => [
+            "................",
+            "................",
+            "................",
+            ".......##.......",
+            ".......##.......",
+            "................",
+            ".......##.......",
+            ".......##.......",
+            "................",
+            ".......##.......",
+            ".......##.......",
+            "................",
+            "................",
             "................",
             "................",
             "................",

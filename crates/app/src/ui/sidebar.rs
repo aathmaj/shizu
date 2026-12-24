@@ -1,4 +1,4 @@
-//! Zen-inspired slim vertical-tab left sidebar with EVA-UI tactical precision (`egui` 0.38.1).
+//! Zen-inspired slim vertical-tab left sidebar (`egui` 0.38.1).
 
 use std::time::Instant;
 
@@ -6,18 +6,18 @@ use adblock_engine::{extract_host, AdblockEngine};
 use core::{BrowserState, TabLifecycle, WorkspaceId};
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat, TextWrapping};
 use egui::{
-    pos2, vec2, Align, Align2, Area, Button, Color32, CornerRadius, FontId, Frame, Id, Key,
-    Layout, Margin, Order, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2,
+    pos2, Align, Align2, Area, Button, Color32, CornerRadius, FontId, Frame, Id, Key, Layout,
+    Margin, Order, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2,
 };
 
-use crate::config::{AccentPreset, ThemeMode, UiConfig};
+use crate::config::UiConfig;
 use crate::theme::{
-    ease_out_cubic, lerp_color, paint_corner_ticks, Palette, CHROME_RADIUS, ESSENTIAL_HEIGHT,
-    NAV_ROW_HEIGHT, SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_EXPANDED_WIDTH, SIDEBAR_PADDING,
-    SPACING_ITEM, SPACING_SECTION, TAB_ROW_HEIGHT, URL_PILL_HEIGHT, UTILITY_ROW_HEIGHT,
+    ease_out_cubic, lerp_color, Palette, CHROME_RADIUS, ESSENTIAL_HEIGHT, NAV_ROW_HEIGHT,
+    SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_EXPANDED_WIDTH, SIDEBAR_PADDING, SPACING_ITEM,
+    SPACING_SECTION, TAB_ROW_HEIGHT, URL_PILL_HEIGHT,
 };
 use crate::ui::icons::{self, IconKind};
-use crate::ui::{ClosingTabAnim, SidebarAnimState, UiAction, UtilityPopover};
+use crate::ui::{ClosingTabAnim, SidebarAnimState, UiAction};
 
 /// Renders the left vertical sidebar and collects any user-triggered `UiAction`.
 #[allow(clippy::too_many_arguments)]
@@ -28,7 +28,8 @@ pub fn show_sidebar(
     adblock: &AdblockEngine,
     url_draft: &mut String,
     focus_url: &mut bool,
-    active_popover: &mut Option<UtilityPopover>,
+    menu_open: &mut bool,
+    zoom_percent: i32,
     anim: &mut SidebarAnimState,
     actions: &mut Vec<UiAction>,
 ) {
@@ -41,7 +42,7 @@ pub fn show_sidebar(
     let width = ui.ctx().animate_value_with_time(
         Id::unique("sidebar_width_anim"),
         target_width,
-        0.16,
+        0.14,
     );
     let is_collapsed_visual = width < (SIDEBAR_COLLAPSED_WIDTH + SIDEBAR_EXPANDED_WIDTH) * 0.5;
 
@@ -49,6 +50,7 @@ pub fn show_sidebar(
         .fill(p.sidebar_bg)
         .inner_margin(Margin::same(SIDEBAR_PADDING as i8))
         .outer_margin(Margin::ZERO)
+        .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::ZERO);
 
     let panel_resp = egui::Panel::left(Id::unique("zen_sidebar"))
@@ -66,33 +68,29 @@ pub fn show_sidebar(
             );
 
             if is_collapsed_visual {
-                show_collapsed_sidebar(ui, state, &p, active_popover, anim, actions);
+                show_collapsed_sidebar(ui, state, &p, menu_open, anim, actions);
             } else {
                 show_expanded_sidebar(
                     ui,
                     state,
-                    config,
                     adblock,
                     &p,
                     url_draft,
                     focus_url,
-                    active_popover,
+                    menu_open,
                     anim,
                     actions,
                 );
             }
         });
 
-    if let Some(kind) = *active_popover {
-        show_utility_popover(
+    if *menu_open {
+        show_browser_menu(
             ui.ctx(),
             panel_resp.response.rect,
-            kind,
-            state,
-            config,
-            adblock,
             &p,
-            active_popover,
+            menu_open,
+            zoom_percent,
             anim,
             actions,
         );
@@ -103,12 +101,11 @@ pub fn show_sidebar(
 fn show_expanded_sidebar(
     ui: &mut Ui,
     state: &BrowserState,
-    _config: &UiConfig,
     adblock: &AdblockEngine,
     p: &Palette,
     url_draft: &mut String,
     focus_url: &mut bool,
-    active_popover: &mut Option<UtilityPopover>,
+    menu_open: &mut bool,
     anim: &mut SidebarAnimState,
     actions: &mut Vec<UiAction>,
 ) {
@@ -128,6 +125,22 @@ fn show_expanded_sidebar(
                 actions.push(UiAction::Reload);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = SPACING_ITEM;
+                if nav_icon_button_colored(
+                    ui,
+                    p,
+                    "browser_menu",
+                    "Menu",
+                    IconKind::DotsVertical,
+                    *menu_open,
+                )
+                .clicked()
+                {
+                    *menu_open = !*menu_open;
+                    if *menu_open {
+                        anim.menu_opened_at = Some(Instant::now());
+                    }
+                }
                 if nav_icon_button(
                     ui,
                     p,
@@ -146,7 +159,7 @@ fn show_expanded_sidebar(
     ui.add_space(SPACING_SECTION);
 
     // 2. Compact URL pill
-    show_url_pill(ui, state, adblock, p, url_draft, focus_url, anim, actions);
+    show_url_pill(ui, state, adblock, p, url_draft, focus_url, actions);
 
     ui.add_space(SPACING_SECTION);
 
@@ -164,8 +177,8 @@ fn show_expanded_sidebar(
 
     ui.add_space(SPACING_SECTION);
 
-    // 5. Scrollable vertical tab rows + closing "poof" animations
-    let scroll_height = (ui.available_height() - UTILITY_ROW_HEIGHT - SPACING_SECTION).max(40.0);
+    // 5. Scrollable vertical tab rows + closing shrink/fade animations
+    let scroll_height = ui.available_height().max(40.0);
     ui.allocate_ui(Vec2::new(ui.available_width(), scroll_height), |ui| {
         ScrollArea::vertical()
             .id_salt(Id::unique("tab_list_scroll"))
@@ -180,23 +193,18 @@ fn show_expanded_sidebar(
                     }
                 }
                 for closing in &anim.closing_tabs {
-                    show_closing_tab_poof(ui, p, closing);
+                    show_closing_tab_fade(ui, p, closing);
                     ui.add_space(SPACING_ITEM);
                 }
             });
     });
-
-    ui.add_space(SPACING_SECTION);
-
-    // 6. Bottom utility strip
-    show_utility_strip(ui, p, active_popover, anim);
 }
 
 fn show_collapsed_sidebar(
     ui: &mut Ui,
     state: &BrowserState,
     p: &Palette,
-    active_popover: &mut Option<UtilityPopover>,
+    menu_open: &mut bool,
     anim: &mut SidebarAnimState,
     actions: &mut Vec<UiAction>,
 ) {
@@ -211,6 +219,22 @@ fn show_collapsed_sidebar(
         .clicked()
         {
             actions.push(UiAction::ToggleSidebar);
+        }
+        ui.add_space(SPACING_ITEM);
+        if nav_icon_button_colored(
+            ui,
+            p,
+            "browser_menu_c",
+            "Menu",
+            IconKind::DotsVertical,
+            *menu_open,
+        )
+        .clicked()
+        {
+            *menu_open = !*menu_open;
+            if *menu_open {
+                anim.menu_opened_at = Some(Instant::now());
+            }
         }
         ui.add_space(SPACING_ITEM);
         if nav_icon_button(ui, p, "new_tab_c", "New Tab (Ctrl+T)", IconKind::Plus).clicked() {
@@ -245,7 +269,7 @@ fn show_collapsed_sidebar(
         ui.add_space(SPACING_SECTION);
 
         let ws = state.active_workspace();
-        let scroll_height = (ui.available_height() - UTILITY_ROW_HEIGHT - SPACING_SECTION).max(40.0);
+        let scroll_height = ui.available_height().max(40.0);
         ui.allocate_ui(Vec2::new(ui.available_width(), scroll_height), |ui| {
             ScrollArea::vertical()
                 .id_salt(Id::unique("collapsed_tabs_scroll"))
@@ -271,30 +295,9 @@ fn show_collapsed_sidebar(
                     }
                 });
         });
-
-        ui.add_space(SPACING_SECTION);
-        let settings_open = *active_popover == Some(UtilityPopover::Settings);
-        if nav_icon_button_colored(
-            ui,
-            p,
-            "settings_c",
-            "Settings",
-            IconKind::Sliders,
-            settings_open,
-        )
-        .clicked()
-        {
-            *active_popover = if settings_open {
-                None
-            } else {
-                anim.popover_opened_at = Some(Instant::now());
-                Some(UtilityPopover::Settings)
-            };
-        }
     });
 }
 
-#[allow(clippy::too_many_arguments)]
 fn show_url_pill(
     ui: &mut Ui,
     state: &BrowserState,
@@ -302,7 +305,6 @@ fn show_url_pill(
     p: &Palette,
     url_draft: &mut String,
     focus_url: &mut bool,
-    anim: &mut SidebarAnimState,
     actions: &mut Vec<UiAction>,
 ) {
     let url_id = Id::unique("compact_url_pill");
@@ -318,7 +320,7 @@ fn show_url_pill(
     let has_focus = ui.ctx().memory(|m| m.has_focus(url_id));
     let focus_t = ui
         .ctx()
-        .animate_bool_with_time(Id::unique("url_focus_anim"), has_focus, 0.09);
+        .animate_bool_with_time(Id::unique("url_focus_anim"), has_focus, 0.10);
     let border_color = lerp_color(p.border, p.accent, focus_t);
 
     let (pill_rect, pill_resp) = ui.allocate_exact_size(
@@ -326,7 +328,6 @@ fn show_url_pill(
         Sense::click(),
     );
 
-    // 8px right padding + 16x16 shield icon inside a 24x24 hit target.
     let shield_rect = Rect::from_center_size(
         pos2((pill_rect.right() - 16.0).round(), pill_rect.center().y.round()),
         Vec2::splat(22.0),
@@ -345,16 +346,6 @@ fn show_url_pill(
         egui::StrokeKind::Inside,
     );
 
-    if focus_t > 0.05 {
-        paint_corner_ticks(
-            ui.painter(),
-            pill_rect,
-            4.0,
-            lerp_color(Color32::TRANSPARENT, p.accent, focus_t),
-        );
-    }
-
-    // 8px left padding + 16x16 leading lock/search icon.
     let icon_center = pos2((pill_rect.left() + 16.0).round(), pill_rect.center().y.round());
     let leading_kind = if url_draft.starts_with("https://") {
         IconKind::Lock
@@ -363,7 +354,6 @@ fn show_url_pill(
     };
     icons::paint(ui, icon_center, leading_kind, p.text_secondary);
 
-    // Right-side content blocking shield icon inside URL pill
     let active_host = state
         .active_tab_id()
         .and_then(|id| state.tab(id))
@@ -376,26 +366,13 @@ fn show_url_pill(
     let shield_hover_t = ui.ctx().animate_bool_with_time(
         Id::unique("url_shield_hover"),
         shield_hovered,
-        0.09,
+        0.10,
     );
     if shield_hover_t > 0.01 {
         ui.painter().rect_filled(
             shield_rect,
             CornerRadius::same(CHROME_RADIUS),
             lerp_color(Color32::TRANSPARENT, p.surface_hover, shield_hover_t),
-        );
-    }
-
-    // Brief pixel pulse ring on shield toggle
-    if let Some(pulse_at) = anim.shield_pulse_at {
-        let t = (pulse_at.elapsed().as_secs_f32() / 0.16).min(1.0);
-        let ring_r = 8.0 + ease_out_cubic(t) * 6.0;
-        let ring_col = lerp_color(p.accent, Color32::TRANSPARENT, t);
-        ui.painter().rect_stroke(
-            Rect::from_center_size(shield_rect.center(), Vec2::splat(ring_r * 2.0)),
-            CornerRadius::same(CHROME_RADIUS),
-            Stroke::new(1.0, ring_col),
-            egui::StrokeKind::Inside,
         );
     }
 
@@ -410,6 +387,7 @@ fn show_url_pill(
         IconKind::ShieldOff
     };
     icons::paint(ui, shield_rect.center(), shield_kind, shield_col);
+
     let blocked_count = state
         .active_tab_id()
         .and_then(|id| state.tab(id))
@@ -420,11 +398,9 @@ fn show_url_pill(
         "ALLOWLISTED".to_owned()
     };
     if shield_resp.on_hover_text(shield_tip).clicked() {
-        anim.shield_pulse_at = Some(Instant::now());
         actions.push(UiAction::ToggleSiteBlocking);
     }
 
-    // 8px left + 16px icon + 4px gap = 28px; 4px gap + 16px shield + 8px right = 28px
     let text_rect = Rect::from_min_max(
         pos2(pill_rect.left() + 28.0, pill_rect.top() + 6.0),
         pos2(pill_rect.right() - 28.0, pill_rect.bottom() - 6.0),
@@ -540,12 +516,12 @@ fn show_essentials_grid(
                 let hover_t = ui.ctx().animate_bool_with_time(
                     Id::unique(("ess_hover", slot.index)),
                     resp.hovered() && !is_active,
-                    0.09,
+                    0.10,
                 );
                 let active_t = ui.ctx().animate_bool_with_time(
                     Id::unique(("ess_active", slot.index)),
                     is_active,
-                    0.14,
+                    0.12,
                 );
 
                 let bg = lerp_color(
@@ -553,11 +529,7 @@ fn show_essentials_grid(
                     p.surface_active,
                     active_t,
                 );
-                let border_col = lerp_color(
-                    lerp_color(p.border, p.border_contrast, hover_t),
-                    p.accent,
-                    active_t * 0.5,
-                );
+                let border_col = lerp_color(p.border, p.border_contrast, active_t.max(hover_t));
                 let text_color = if is_discarded {
                     p.text_discarded
                 } else {
@@ -618,12 +590,12 @@ fn show_workspace_switcher(
             let hover_t = ui.ctx().animate_bool_with_time(
                 Id::unique(("ws_hover", ws_id.0)),
                 resp.hovered() && !selected,
-                0.09,
+                0.10,
             );
             let active_t = ui.ctx().animate_bool_with_time(
                 Id::unique(("ws_active", ws_id.0)),
                 selected,
-                0.14,
+                0.12,
             );
 
             let bg = lerp_color(
@@ -664,7 +636,7 @@ fn new_tab_button(ui: &mut Ui, p: &Palette) -> egui::Response {
     let hover_t = ui.ctx().animate_bool_with_time(
         Id::unique("new_tab_hover"),
         resp.hovered(),
-        0.09,
+        0.10,
     );
     let bg = lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t);
     let border_col = lerp_color(p.border, p.border_contrast, hover_t);
@@ -721,12 +693,12 @@ fn show_tab_row(
     let hover_t = ui.ctx().animate_bool_with_time(
         Id::unique(("tab_hover", tab.id.0)),
         hovered && !is_active,
-        0.09,
+        0.10,
     );
     let active_t = ui.ctx().animate_bool_with_time(
         Id::unique(("tab_active", tab.id.0)),
         is_active,
-        0.14,
+        0.12,
     );
 
     let bg = lerp_color(
@@ -748,7 +720,6 @@ fn show_tab_row(
         egui::StrokeKind::Inside,
     );
 
-    // Subtle animated left indicator bar for active tab
     if active_t > 0.01 {
         let bar_h = (14.0 * ease_out_cubic(active_t)).round();
         let bar_rect = Rect::from_center_size(
@@ -780,7 +751,6 @@ fn show_tab_row(
         icons::paint(ui, icon_center, IconKind::Globe, p.text_secondary);
     }
 
-    // Truncated single-line tab title with right padding so close button never hugs border.
     let title_left = rect.left() + 30.0;
     let title_right = rect.right() - 32.0;
     let max_title_w = (title_right - title_left).max(20.0);
@@ -820,7 +790,6 @@ fn show_tab_row(
         anim.closing_tabs.push(ClosingTabAnim {
             title: tab.title.clone(),
             started_at: Instant::now(),
-            burst_origin: close_rect.center(),
         });
         actions.push(UiAction::CloseTab(tab.id));
     } else if row_resp.clicked() {
@@ -828,9 +797,9 @@ fn show_tab_row(
     }
 }
 
-/// Renders the ~160ms tab-close "poof" (collapsing row + 6 pixel-snapped square particles).
-fn show_closing_tab_poof(ui: &mut Ui, p: &Palette, closing: &ClosingTabAnim) {
-    let raw_t = (closing.started_at.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0);
+/// Clean ~140ms vertical shrink + alpha fade on tab close.
+fn show_closing_tab_fade(ui: &mut Ui, p: &Palette, closing: &ClosingTabAnim) {
+    let raw_t = (closing.started_at.elapsed().as_secs_f32() / 0.14).clamp(0.0, 1.0);
     let ease = ease_out_cubic(raw_t);
     let h = (TAB_ROW_HEIGHT * (1.0 - ease)).max(1.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
@@ -840,7 +809,7 @@ fn show_closing_tab_poof(ui: &mut Ui, p: &Palette, closing: &ClosingTabAnim) {
     ui.painter()
         .rect_filled(rect, CornerRadius::same(CHROME_RADIUS), fill);
 
-    if h > 10.0 {
+    if h > 12.0 {
         let text_col = lerp_color(Color32::TRANSPARENT, p.text_secondary, alpha);
         ui.painter().text(
             pos2((rect.left() + 30.0).round(), rect.center().y.round()),
@@ -850,336 +819,194 @@ fn show_closing_tab_poof(ui: &mut Ui, p: &Palette, closing: &ClosingTabAnim) {
             text_col,
         );
     }
-
-    // 6 crisp pixel-snapped square particles bursting outward near the close button.
-    let dirs = [
-        vec2(-1.0, -0.8),
-        vec2(0.9, -0.9),
-        vec2(-1.3, 0.2),
-        vec2(1.2, 0.3),
-        vec2(-0.6, 1.1),
-        vec2(0.7, 1.0),
-    ];
-    let p_col = lerp_color(Color32::TRANSPARENT, p.accent, alpha);
-    for dir in dirs {
-        let dist = 14.0 * ease;
-        let center = pos2(
-            (closing.burst_origin.x + dir.x * dist).round(),
-            (closing.burst_origin.y + dir.y * dist).round(),
-        );
-        let sz = if raw_t < 0.5 { 3.0 } else { 2.0 };
-        ui.painter().rect_filled(
-            Rect::from_center_size(center, Vec2::splat(sz)),
-            CornerRadius::ZERO,
-            p_col,
-        );
-    }
 }
 
-fn show_utility_strip(
-    ui: &mut Ui,
-    p: &Palette,
-    active_popover: &mut Option<UtilityPopover>,
-    anim: &mut SidebarAnimState,
-) {
-    draw_hairline(ui, p);
-    ui.add_space(SPACING_SECTION);
-
-    let avail = ui.available_width();
-    let btn_size = 28.0;
-    let gap = ((avail - btn_size * 3.0) * 0.5).max(8.0);
-
-    ui.allocate_ui_with_layout(
-        Vec2::new(avail, btn_size),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-
-            let dl_open = *active_popover == Some(UtilityPopover::Downloads);
-            if nav_icon_button_colored(
-                ui,
-                p,
-                "util_downloads",
-                "Downloads",
-                IconKind::Download,
-                dl_open,
-            )
-            .clicked()
-            {
-                *active_popover = if dl_open {
-                    None
-                } else {
-                    anim.popover_opened_at = Some(Instant::now());
-                    Some(UtilityPopover::Downloads)
-                };
-            }
-
-            let hist_open = *active_popover == Some(UtilityPopover::History);
-            if nav_icon_button_colored(
-                ui,
-                p,
-                "util_history",
-                "History",
-                IconKind::Clock,
-                hist_open,
-            )
-            .clicked()
-            {
-                *active_popover = if hist_open {
-                    None
-                } else {
-                    anim.popover_opened_at = Some(Instant::now());
-                    Some(UtilityPopover::History)
-                };
-            }
-
-            let set_open = *active_popover == Some(UtilityPopover::Settings);
-            if nav_icon_button_colored(
-                ui,
-                p,
-                "util_settings",
-                "Settings",
-                IconKind::Sliders,
-                set_open,
-            )
-            .clicked()
-            {
-                *active_popover = if set_open {
-                    None
-                } else {
-                    anim.popover_opened_at = Some(Instant::now());
-                    Some(UtilityPopover::Settings)
-                };
-            }
-        },
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn show_utility_popover(
+/// Standard three-dots (`⋮`) browser dropdown menu (~220px wide, 4px radius, 1px border).
+fn show_browser_menu(
     ctx: &egui::Context,
     sidebar_rect: Rect,
-    kind: UtilityPopover,
-    state: &BrowserState,
-    config: &UiConfig,
-    adblock: &AdblockEngine,
     p: &Palette,
-    active_popover: &mut Option<UtilityPopover>,
-    anim: &mut SidebarAnimState,
+    menu_open: &mut bool,
+    zoom_percent: i32,
+    anim: &SidebarAnimState,
     actions: &mut Vec<UiAction>,
 ) {
     if ctx.input(|i| i.key_pressed(Key::Escape)) {
-        *active_popover = None;
+        *menu_open = false;
         return;
     }
 
-    let pop_t = anim
-        .popover_opened_at
-        .map_or(1.0, |t| ease_out_cubic(t.elapsed().as_secs_f32() / 0.12));
-    let y_offset = (1.0 - pop_t) * 6.0;
+    let fade = anim
+        .menu_opened_at
+        .map_or(1.0, |t| (t.elapsed().as_secs_f32() / 0.10).clamp(0.0, 1.0));
+    let bg = lerp_color(Color32::TRANSPARENT, p.popover_bg, fade);
+    let border = lerp_color(Color32::TRANSPARENT, p.border_contrast, fade);
 
-    let pop_width = SIDEBAR_EXPANDED_WIDTH - SIDEBAR_PADDING * 2.0;
     let pos = pos2(
-        (sidebar_rect.left() + SIDEBAR_PADDING).round(),
-        (sidebar_rect.bottom() - 46.0 + y_offset).max(60.0).round(),
+        (sidebar_rect.right() - 8.0).round(),
+        (sidebar_rect.top() + SIDEBAR_PADDING + NAV_ROW_HEIGHT + 4.0).round(),
     );
 
-    let area_resp = Area::new(Id::unique("utility_popover"))
+    let area_resp = Area::new(Id::unique("three_dots_browser_menu"))
         .order(Order::Foreground)
         .fixed_pos(pos)
-        .pivot(Align2::LEFT_BOTTOM)
+        .pivot(Align2::RIGHT_TOP)
         .show(ctx, |ui| {
-            let border_col = lerp_color(p.accent, p.border_contrast, pop_t);
-            let frame_resp = Frame::new()
-                .fill(p.popover_bg)
-                .stroke(Stroke::new(1.0, border_col))
+            Frame::new()
+                .fill(bg)
+                .stroke(Stroke::new(1.0, border))
                 .corner_radius(CornerRadius::same(CHROME_RADIUS))
-                .inner_margin(Margin::same(10))
+                .inner_margin(Margin::same(6))
                 .show(ui, |ui| {
-                    ui.set_width(pop_width - 20.0);
-                    match kind {
-                        UtilityPopover::Downloads => {
-                            ui.label(
-                                RichText::new("DOWNLOADS")
-                                    .size(11.5)
-                                    .strong()
-                                    .color(p.text_primary),
-                            );
-                            ui.add_space(SPACING_ITEM);
-                            ui.label(
-                                RichText::new("No recent downloads")
-                                    .size(12.0)
-                                    .color(p.text_secondary),
-                            );
-                        }
-                        UtilityPopover::History => {
-                            ui.label(
-                                RichText::new("HISTORY")
-                                    .size(11.5)
-                                    .strong()
-                                    .color(p.text_primary),
-                            );
-                            ui.add_space(SPACING_ITEM);
-                            let mut recent: Vec<_> = state
-                                .tabs()
-                                .filter(|t| !t.url.is_empty())
-                                .collect();
-                            recent.sort_by(|a, b| b.last_accessed_seq.cmp(&a.last_accessed_seq));
+                    ui.set_width(216.0);
 
-                            for tab in recent.into_iter().take(6) {
-                                let btn = Button::new(
-                                    RichText::new(&tab.title)
-                                        .size(12.0)
-                                        .color(p.text_primary),
-                                )
-                                .fill(Color32::TRANSPARENT)
-                                .corner_radius(CornerRadius::same(CHROME_RADIUS))
-                                .min_size(Vec2::new(ui.available_width(), 24.0));
-                                if ui.add(btn).on_hover_text(&tab.url).clicked() {
-                                    actions.push(UiAction::ActivateTab(tab.id));
-                                    *active_popover = None;
-                                }
+                    if menu_row(ui, p, "New Tab", "Ctrl+T").clicked() {
+                        actions.push(UiAction::NewTab);
+                        *menu_open = false;
+                    }
+                    if menu_row(ui, p, "Reopen Closed Tab", "Ctrl+Shift+T").clicked() {
+                        actions.push(UiAction::ReopenClosedTab);
+                        *menu_open = false;
+                    }
+
+                    menu_separator(ui, p);
+
+                    if menu_row(ui, p, "Bookmarks", "Ctrl+Shift+O").clicked() {
+                        actions.push(UiAction::OpenInternal {
+                            url: "browser://bookmarks",
+                            title: "Bookmarks",
+                        });
+                        *menu_open = false;
+                    }
+                    if menu_row(ui, p, "History", "Ctrl+H").clicked() {
+                        actions.push(UiAction::OpenInternal {
+                            url: "browser://history",
+                            title: "History",
+                        });
+                        *menu_open = false;
+                    }
+                    if menu_row(ui, p, "Downloads", "Ctrl+J").clicked() {
+                        actions.push(UiAction::OpenInternal {
+                            url: "browser://downloads",
+                            title: "Downloads",
+                        });
+                        *menu_open = false;
+                    }
+                    if menu_row(ui, p, "Tab Discards", "browser://discards").clicked() {
+                        actions.push(UiAction::OpenInternal {
+                            url: "browser://discards",
+                            title: "Tab Discards",
+                        });
+                        *menu_open = false;
+                    }
+
+                    menu_separator(ui, p);
+
+                    if menu_row(ui, p, "Find in Page", "Ctrl+F").clicked() {
+                        actions.push(UiAction::OpenFind);
+                        *menu_open = false;
+                    }
+
+                    // Inline Zoom row: - / 100% / +
+                    ui.horizontal(|ui| {
+                        ui.set_height(26.0);
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("Zoom").size(12.0).color(p.text_primary));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if zoom_mini_btn(ui, p, "+").clicked() {
+                                actions.push(UiAction::ZoomIn);
                             }
-                        }
-                        UtilityPopover::Settings => {
-                            ui.label(
-                                RichText::new("SETTINGS")
-                                    .size(11.5)
-                                    .strong()
-                                    .color(p.text_primary),
-                            );
-                            ui.add_space(SPACING_SECTION);
-                            ui.label(
-                                RichText::new("THEME")
-                                    .size(10.5)
-                                    .color(p.text_secondary),
-                            );
-                            ui.add_space(SPACING_ITEM);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = SPACING_ITEM;
-                                for (mode, label) in [
-                                    (ThemeMode::PureBlack, "Pure Black"),
-                                    (ThemeMode::Dark, "Dark"),
-                                    (ThemeMode::Light, "Light"),
-                                ] {
-                                    let selected = config.theme == mode;
-                                    let btn = Button::new(
-                                        RichText::new(label).size(11.0).color(if selected {
-                                            p.text_primary
-                                        } else {
-                                            p.text_secondary
-                                        }),
-                                    )
-                                    .fill(if selected {
-                                        p.surface_active
-                                    } else {
-                                        p.surface_elevated
-                                    })
-                                    .stroke(Stroke::new(
-                                        1.0,
-                                        if selected { p.border_contrast } else { p.border },
-                                    ))
-                                    .corner_radius(CornerRadius::same(CHROME_RADIUS))
-                                    .min_size(Vec2::new(0.0, 24.0));
-                                    if ui.add(btn).clicked() && !selected {
-                                        actions.push(UiAction::SetTheme(mode));
-                                    }
-                                }
-                            });
-
-                            ui.add_space(SPACING_SECTION);
-                            ui.label(
-                                RichText::new("ACCENT")
-                                    .size(10.5)
-                                    .color(p.text_secondary),
-                            );
-                            ui.add_space(SPACING_ITEM);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = SPACING_ITEM;
-                                for (preset, label) in [
-                                    (AccentPreset::Default, "Default"),
-                                    (AccentPreset::EvaAmber, "EVA Amber"),
-                                ] {
-                                    let selected = config.accent == preset;
-                                    let btn = Button::new(
-                                        RichText::new(label).size(11.0).color(if selected {
-                                            p.accent
-                                        } else {
-                                            p.text_secondary
-                                        }),
-                                    )
-                                    .fill(if selected {
-                                        p.surface_active
-                                    } else {
-                                        p.surface_elevated
-                                    })
-                                    .stroke(Stroke::new(
-                                        1.0,
-                                        if selected { p.accent } else { p.border },
-                                    ))
-                                    .corner_radius(CornerRadius::same(CHROME_RADIUS))
-                                    .min_size(Vec2::new(0.0, 24.0));
-                                    if ui.add(btn).clicked() && !selected {
-                                        actions.push(UiAction::SetAccent(preset));
-                                    }
-                                }
-                            });
-
-                            ui.add_space(SPACING_SECTION);
-                            let blocking_on = adblock.is_enabled();
-                            let block_btn = Button::new(
-                                RichText::new(if blocking_on {
-                                    "BLOCKING ON"
-                                } else {
-                                    "ALLOWLISTED"
-                                })
-                                .size(11.5)
-                                .color(if blocking_on {
-                                    p.accent
-                                } else {
-                                    p.text_secondary
-                                }),
-                            )
-                            .fill(p.surface_elevated)
-                            .stroke(Stroke::new(1.0, p.border))
-                            .corner_radius(CornerRadius::same(CHROME_RADIUS))
-                            .min_size(Vec2::new(ui.available_width(), 26.0));
-                            if ui.add(block_btn).clicked() {
-                                anim.shield_pulse_at = Some(Instant::now());
-                                actions.push(UiAction::ToggleAdblockDefault);
+                            if zoom_mini_btn(ui, p, &format!("{zoom_percent}%")).clicked() {
+                                actions.push(UiAction::ZoomReset);
                             }
-
-                            ui.add_space(SPACING_ITEM);
-                            let discard_btn = Button::new(
-                                RichText::new("Discard idle tabs")
-                                    .size(12.0)
-                                    .color(p.text_primary),
-                            )
-                            .fill(p.surface_elevated)
-                            .stroke(Stroke::new(1.0, p.border))
-                            .corner_radius(CornerRadius::same(CHROME_RADIUS))
-                            .min_size(Vec2::new(ui.available_width(), 26.0));
-                            if ui.add(discard_btn).clicked() {
-                                anim.trim_pulse_at = Some(Instant::now());
-                                actions.push(UiAction::DiscardIdleNow);
-                                *active_popover = None;
+                            if zoom_mini_btn(ui, p, "-").clicked() {
+                                actions.push(UiAction::ZoomOut);
                             }
-                        }
+                        });
+                    });
+
+                    if menu_row(ui, p, "Fullscreen", "F11").clicked() {
+                        actions.push(UiAction::ToggleFullscreen);
+                        *menu_open = false;
+                    }
+
+                    menu_separator(ui, p);
+
+                    if menu_row(ui, p, "Settings", "Ctrl+,").clicked() {
+                        actions.push(UiAction::OpenInternal {
+                            url: "browser://settings",
+                            title: "Settings",
+                        });
+                        *menu_open = false;
+                    }
+                    if menu_row(ui, p, "Quit", "").clicked() {
+                        actions.push(UiAction::Quit);
+                        *menu_open = false;
                     }
                 });
-            paint_corner_ticks(ui.painter(), frame_resp.response.rect, 5.0, p.accent);
         });
 
     let clicked_outside = ctx.input(|i| {
         i.pointer.primary_clicked()
             && i.pointer.interact_pos().is_some_and(|pt| {
                 !area_resp.response.rect.contains(pt)
-                    && pt.y < sidebar_rect.bottom() - UTILITY_ROW_HEIGHT - 8.0
+                    && pt.y > sidebar_rect.top() + SIDEBAR_PADDING + NAV_ROW_HEIGHT
             })
     });
     if clicked_outside {
-        *active_popover = None;
+        *menu_open = false;
     }
+}
+
+fn menu_row(ui: &mut Ui, p: &Palette, label: &str, shortcut: &str) -> egui::Response {
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
+    let hover_t = ui.ctx().animate_bool_with_time(
+        Id::unique(("bmenu_hover", label)),
+        resp.hovered(),
+        0.09,
+    );
+    if hover_t > 0.01 {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(CHROME_RADIUS),
+            lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t),
+        );
+    }
+    ui.painter().text(
+        pos2((rect.left() + 8.0).round(), rect.center().y.round()),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.0),
+        p.text_primary,
+    );
+    if !shortcut.is_empty() {
+        ui.painter().text(
+            pos2((rect.right() - 8.0).round(), rect.center().y.round()),
+            Align2::RIGHT_CENTER,
+            shortcut,
+            FontId::monospace(10.5),
+            p.text_secondary,
+        );
+    }
+    resp
+}
+
+fn zoom_mini_btn(ui: &mut Ui, p: &Palette, label: &str) -> egui::Response {
+    ui.add(
+        Button::new(RichText::new(label).size(11.0).monospace().color(p.text_primary))
+            .fill(p.surface_elevated)
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(CornerRadius::same(CHROME_RADIUS))
+            .min_size(Vec2::new(24.0, 22.0)),
+    )
+}
+
+fn menu_separator(ui: &mut Ui, p: &Palette) {
+    ui.add_space(4.0);
+    draw_hairline(ui, p);
+    ui.add_space(4.0);
 }
 
 fn draw_hairline(ui: &mut Ui, p: &Palette) {
@@ -1214,7 +1041,7 @@ fn nav_icon_button_colored(
     let hover_t = ui.ctx().animate_bool_with_time(
         Id::unique(("nav_hover", id_tag)),
         resp.hovered(),
-        0.09,
+        0.10,
     );
     let bg = lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t);
     let base_col = if highlighted {
@@ -1242,12 +1069,12 @@ fn compact_tile_button(
     let hover_t = ui.ctx().animate_bool_with_time(
         Id::unique(("compact_hover", &id_salt)),
         resp.hovered() && !is_active,
-        0.09,
+        0.10,
     );
     let active_t = ui.ctx().animate_bool_with_time(
         Id::unique(("compact_active", &id_salt)),
         is_active,
-        0.14,
+        0.12,
     );
     let bg = lerp_color(
         lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t),

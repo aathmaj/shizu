@@ -6,7 +6,7 @@ use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Key, Rect, RichTex
 
 use crate::retro_audio::{RetroAudio, SfxKind};
 use crate::storage::{load_high_score, save_high_score};
-use crate::theme::{paint_corner_ticks, Palette, CHROME_RADIUS};
+use crate::theme::{Palette, CHROME_RADIUS};
 
 const COLS: usize = 9;
 const ROWS: usize = 4;
@@ -169,7 +169,6 @@ impl InvadersGame {
                 Stroke::new(1.0, p.border_contrast),
                 egui::StrokeKind::Inside,
             );
-            paint_corner_ticks(ui.painter(), rect, 8.0, p.accent);
 
             // Aliens
             for alien in &self.aliens {

@@ -43,9 +43,7 @@ use ui::internal_pages::{parse_internal_url, InternalPageState};
 use ui::invaders::InvadersGame;
 use ui::sidebar::show_sidebar;
 use ui::viewport::show_viewport;
-use ui::{
-    ClosingTabAnim, ContextMenuPopup, FindBarState, SidebarAnimState, UiAction, UtilityPopover,
-};
+use ui::{ClosingTabAnim, ContextMenuPopup, FindBarState, SidebarAnimState, UiAction};
 
 #[cfg(feature = "cef")]
 struct NativeOsrTexture {
@@ -70,7 +68,8 @@ struct BrowserApp {
     config: UiConfig,
     url_draft: String,
     focus_url: bool,
-    active_popover: Option<UtilityPopover>,
+    menu_open: bool,
+    zoom_percent: i32,
     anim: SidebarAnimState,
     next_repaint_at: Option<Instant>,
 
@@ -139,7 +138,8 @@ impl BrowserApp {
             config,
             url_draft,
             focus_url: false,
-            active_popover: None,
+            menu_open: false,
+            zoom_percent: 100,
             anim: SidebarAnimState::default(),
             next_repaint_at: None,
             bookmarks,
@@ -385,6 +385,16 @@ impl BrowserApp {
             }
         } else if let Some(frame) = frame_to_upload {
             self.upload_osr_frame(frame);
+        }
+
+        if let Some(cef) = &self.cef_host {
+            for dl in cef.take_downloads() {
+                if let Some(existing) = self.downloads.iter_mut().find(|d| d.id == dl.id) {
+                    *existing = dl;
+                } else {
+                    self.downloads.insert(0, dl);
+                }
+            }
         }
     }
 
@@ -716,6 +726,74 @@ impl BrowserApp {
                         }
                     }
                 }
+                UiAction::ReopenClosedTab => {
+                    if let Some((ws_id, title, url)) = self.recently_closed.pop() {
+                        let target_ws = if self.state.workspace(ws_id).is_some() {
+                            ws_id
+                        } else {
+                            self.state.active_workspace_id()
+                        };
+                        self.state.switch_workspace(target_ws);
+                        self.state.open_tab(target_ws, title, url, true);
+                        self.sync_url_draft();
+                        self.activate_cef_for_current_tab();
+                        changed = true;
+                    }
+                }
+                UiAction::OpenInternal { url, title } => {
+                    self.open_or_focus_internal(url, title);
+                    changed = true;
+                }
+                UiAction::OpenFind => {
+                    self.find_bar.open = true;
+                    self.find_bar.focus_requested = true;
+                    self.webview_focused = false;
+                }
+                UiAction::ZoomIn => {
+                    self.zoom_percent = (self.zoom_percent + 10).min(300);
+                    #[cfg(feature = "cef")]
+                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                        cef.zoom_delta(tab_id, 0.5);
+                    }
+                }
+                UiAction::ZoomOut => {
+                    self.zoom_percent = (self.zoom_percent - 10).max(25);
+                    #[cfg(feature = "cef")]
+                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                        cef.zoom_delta(tab_id, -0.5);
+                    }
+                }
+                UiAction::ZoomReset => {
+                    self.zoom_percent = 100;
+                    #[cfg(feature = "cef")]
+                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                        cef.zoom_reset(tab_id);
+                    }
+                }
+                UiAction::ToggleFullscreen => {
+                    if let Some(window) = &self.window {
+                        let next = if window.fullscreen().is_some() {
+                            None
+                        } else {
+                            Some(Fullscreen::Borderless(None))
+                        };
+                        window.set_fullscreen(next);
+                    }
+                }
+                UiAction::Quit => {
+                    self.persist_session();
+                    std::process::exit(0);
+                }
+                UiAction::RemoveDownload(id) => {
+                    self.downloads.retain(|d| d.id != id);
+                }
+                UiAction::OpenDownloadFolder(path) => {
+                    let dir = path.parent().unwrap_or(&path);
+                    #[cfg(target_os = "linux")]
+                    let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+                    #[cfg(target_os = "windows")]
+                    let _ = std::process::Command::new("explorer").arg(dir).spawn();
+                }
             }
         }
 
@@ -847,7 +925,6 @@ impl BrowserApp {
                             self.anim.closing_tabs.push(ClosingTabAnim {
                                 title: tab.title.clone(),
                                 started_at: Instant::now(),
-                                burst_origin: egui::pos2(220.0, 220.0),
                             });
                         }
                         self.apply_actions(vec![UiAction::CloseTab(tab_id)]);
@@ -938,24 +1015,15 @@ impl BrowserApp {
                     return true;
                 }
                 Key::Character(c) if c == "=" || c == "+" => {
-                    #[cfg(feature = "cef")]
-                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
-                        cef.zoom_delta(tab_id, 0.5);
-                    }
+                    self.apply_actions(vec![UiAction::ZoomIn]);
                     return true;
                 }
                 Key::Character(c) if c == "-" => {
-                    #[cfg(feature = "cef")]
-                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
-                        cef.zoom_delta(tab_id, -0.5);
-                    }
+                    self.apply_actions(vec![UiAction::ZoomOut]);
                     return true;
                 }
                 Key::Character(c) if c == "0" => {
-                    #[cfg(feature = "cef")]
-                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
-                        cef.zoom_reset(tab_id);
-                    }
+                    self.apply_actions(vec![UiAction::ZoomReset]);
                     return true;
                 }
                 _ => {}
@@ -1007,8 +1075,8 @@ impl BrowserApp {
                     self.apply_actions(vec![UiAction::FindClose]);
                     return true;
                 }
-                if self.active_popover.is_some() {
-                    self.active_popover = None;
+                if self.menu_open {
+                    self.menu_open = false;
                     return true;
                 }
                 let url_focused = self
@@ -1268,7 +1336,8 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                         &self.adblock,
                         &mut self.url_draft,
                         &mut self.focus_url,
-                        &mut self.active_popover,
+                        &mut self.menu_open,
+                        self.zoom_percent,
                         &mut self.anim,
                         &mut actions,
                     );
