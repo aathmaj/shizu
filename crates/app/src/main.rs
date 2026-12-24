@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use adblock_engine::{extract_host, AdblockEngine};
 use core::{BrowserState, DiscardPolicy, TabLifecycle};
-use egui::{ColorImage, Context, CursorIcon, Rect, TextureHandle, TextureOptions, ViewportId};
+use egui::{Context, CursorIcon, Rect, TextureId, ViewportId};
 use egui_wgpu::winit::Painter;
-use egui_wgpu::{RendererOptions, WgpuConfiguration};
+use egui_wgpu::{wgpu, RendererOptions, WgpuConfiguration};
 use egui_winit::winit::application::ApplicationHandler;
 use egui_winit::winit::dpi::LogicalSize;
 use egui_winit::winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
@@ -33,6 +33,15 @@ use theme::{apply_theme, load_fonts, Palette};
 use ui::sidebar::show_sidebar;
 use ui::viewport::show_viewport;
 use ui::{SidebarAnimState, UiAction, UtilityPopover};
+
+#[cfg(feature = "cef")]
+struct NativeOsrTexture {
+    _texture: wgpu::Texture,
+    _view: wgpu::TextureView,
+    id: TextureId,
+    width: u32,
+    height: u32,
+}
 
 struct BrowserApp {
     egui_ctx: Context,
@@ -59,7 +68,8 @@ struct BrowserApp {
     last_click: Option<(Instant, f32, f32)>,
     webview_focused: bool,
     webview_cursor: CursorIcon,
-    cef_texture: Option<TextureHandle>,
+    #[cfg(feature = "cef")]
+    cef_texture: Option<NativeOsrTexture>,
     #[cfg(feature = "cef")]
     cef_host: Option<CefHost>,
 }
@@ -104,6 +114,7 @@ impl BrowserApp {
             last_click: None,
             webview_focused: false,
             webview_cursor: CursorIcon::Default,
+            #[cfg(feature = "cef")]
             cef_texture: None,
             #[cfg(feature = "cef")]
             cef_host: None,
@@ -111,23 +122,123 @@ impl BrowserApp {
     }
 
     #[cfg(feature = "cef")]
-    fn upload_osr_frame(&mut self, frame: cef_host::OsrFrame) {
-        let mut rgba = frame.bgra;
-        for px in rgba.chunks_exact_mut(4) {
-            px.swap(0, 2);
+    fn clear_cef_texture(&mut self) {
+        if let Some(prev) = self.cef_texture.take() {
+            if let Some(render_state) = self.painter.render_state() {
+                render_state.renderer.write().free_texture(&prev.id);
+            }
         }
-        let image = ColorImage::from_rgba_unmultiplied(
-            [frame.width as usize, frame.height as usize],
-            &rgba,
-        );
-        match &mut self.cef_texture {
-            Some(handle) => handle.set(image, TextureOptions::LINEAR),
-            None => {
-                self.cef_texture = Some(self.egui_ctx.load_texture(
-                    "cef_osr",
-                    image,
-                    TextureOptions::LINEAR,
-                ));
+    }
+
+    #[cfg(feature = "cef")]
+    fn upload_osr_frame(&mut self, frame: cef_host::OsrFrame) {
+        let Some(render_state) = self.painter.render_state() else {
+            return;
+        };
+        if frame.width == 0 || frame.height == 0 {
+            return;
+        }
+
+        let needs_recreate = self
+            .cef_texture
+            .as_ref()
+            .is_none_or(|t| t.width != frame.width || t.height != frame.height);
+
+        if needs_recreate {
+            let texture = render_state.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("cef_osr_bgra"),
+                size: wgpu::Extent3d {
+                    width: frame.width,
+                    height: frame.height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Bgra8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let mut renderer = render_state.renderer.write();
+            let id = match &self.cef_texture {
+                Some(prev) => {
+                    renderer.update_egui_texture_from_wgpu_texture(
+                        &render_state.device,
+                        &view,
+                        wgpu::FilterMode::Linear,
+                        prev.id,
+                    );
+                    prev.id
+                }
+                None => renderer.register_native_texture(
+                    &render_state.device,
+                    &view,
+                    wgpu::FilterMode::Linear,
+                ),
+            };
+            self.cef_texture = Some(NativeOsrTexture {
+                _texture: texture,
+                _view: view,
+                id,
+                width: frame.width,
+                height: frame.height,
+            });
+        }
+
+        let Some(tex) = &self.cef_texture else {
+            return;
+        };
+
+        if needs_recreate || frame.dirty_rects.is_empty() {
+            render_state.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex._texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &frame.bgra,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(frame.width * 4),
+                    rows_per_image: Some(frame.height),
+                },
+                wgpu::Extent3d {
+                    width: frame.width,
+                    height: frame.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        } else {
+            for r in &frame.dirty_rects {
+                let start = ((r.y as usize) * (frame.width as usize) + (r.x as usize)) * 4;
+                if start >= frame.bgra.len() {
+                    continue;
+                }
+                render_state.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &tex._texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: r.x,
+                            y: r.y,
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &frame.bgra[start..],
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(frame.width * 4),
+                        rows_per_image: Some(frame.height),
+                    },
+                    wgpu::Extent3d {
+                        width: r.width,
+                        height: r.height,
+                        depth_or_array_layers: 1,
+                    },
+                );
             }
         }
     }
@@ -191,8 +302,7 @@ impl BrowserApp {
 
     #[cfg(not(feature = "cef"))]
     fn poll_cef_updates(&mut self) {
-        let _ = ColorImage::default();
-        let _ = TextureOptions::LINEAR;
+        let _ = std::mem::size_of::<wgpu::TextureFormat>();
     }
 
     fn apply_actions(&mut self, actions: Vec<UiAction>) -> bool {
@@ -368,10 +478,12 @@ impl BrowserApp {
         });
 
         let Some((tab_id, url)) = active else {
-            self.cef_texture = None;
             #[cfg(feature = "cef")]
-            if let Some(cef) = &self.cef_host {
-                cef.set_active_tab(None);
+            {
+                self.clear_cef_texture();
+                if let Some(cef) = &self.cef_host {
+                    cef.set_active_tab(None);
+                }
             }
             return;
         };
@@ -389,7 +501,7 @@ impl BrowserApp {
                 self.webview_cursor = cursor;
                 self.upload_osr_frame(frame);
             } else {
-                self.cef_texture = None;
+                self.clear_cef_texture();
             }
         }
         #[cfg(not(feature = "cef"))]
@@ -679,7 +791,10 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                 };
                 let raw_input = egui_state.take_egui_input(&window);
                 let mut actions = Vec::new();
-                let tex_id = self.cef_texture.as_ref().map(TextureHandle::id);
+                #[cfg(feature = "cef")]
+                let tex_id = self.cef_texture.as_ref().map(|t| t.id);
+                #[cfg(not(feature = "cef"))]
+                let tex_id: Option<TextureId> = None;
 
                 let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
                     show_sidebar(

@@ -1,4 +1,9 @@
 //! Per-tab CEF Off-Screen Rendering (OSR) host, persistent profile, input, and adblock integration.
+//!
+//! Uses direct `Bgra8Unorm` `wgpu::Queue::write_texture` with `dirty_rects` partial updates
+//! (zero CPU BGRA->RGBA swizzle). A future `on_accelerated_paint` DMA-BUF hook via
+//! `cef::osr_texture_import::SharedTextureHandle` can plug into `OsrRenderHandler` once
+//! Wayland+Vulkan external-memory interop is enabled.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -18,12 +23,22 @@ pub enum AppEvent {
     CefDirty,
 }
 
-/// Raw BGRA frame delivered by CEF `OnPaint`.
+/// Pixel-clamped dirty rectangle from CEF `on_paint`.
+#[derive(Copy, Clone, Debug)]
+pub struct DirtyRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Raw BGRA frame delivered by CEF `OnPaint` along with dirty sub-rectangles.
 #[derive(Clone)]
 pub struct OsrFrame {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
+    pub dirty_rects: Vec<DirtyRect>,
 }
 
 /// Per-tab updates drained from CEF on `RedrawRequested`.
@@ -141,7 +156,7 @@ wrap_render_handler! {
             &self,
             _browser: Option<&mut Browser>,
             type_: PaintElementType,
-            _dirty_rects: Option<&[Rect]>,
+            dirty_rects: Option<&[Rect]>,
             buffer: *const u8,
             width: i32,
             height: i32,
@@ -154,13 +169,59 @@ wrap_render_handler! {
             let byte_len = (w as usize) * (h as usize) * 4;
             let slice = unsafe { std::slice::from_raw_parts(buffer, byte_len) };
 
+            let mut clamped_rects: Vec<DirtyRect> = dirty_rects
+                .unwrap_or(&[])
+                .iter()
+                .filter_map(|r| {
+                    let x0 = r.x.max(0) as u32;
+                    let y0 = r.y.max(0) as u32;
+                    let x1 = (r.x + r.width).max(0) as u32;
+                    let y1 = (r.y + r.height).max(0) as u32;
+                    let cx0 = x0.min(w);
+                    let cy0 = y0.min(h);
+                    let cx1 = x1.min(w);
+                    let cy1 = y1.min(h);
+                    if cx1 > cx0 && cy1 > cy0 {
+                        Some(DirtyRect {
+                            x: cx0,
+                            y: cy0,
+                            width: cx1 - cx0,
+                            height: cy1 - cy0,
+                        })
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+
             let is_active = {
                 let mut guard = self.shared.inner.lock().unwrap();
                 if let Some(tb) = guard.tabs.get_mut(&self.tab_id) {
+                    // If a previous frame wasn't drained yet on the same dimensions, merge dirty rects
+                    // so earlier regions are not skipped; if dimensions changed, force full upload.
+                    let merged_rects = if tb.frame_dirty {
+                        match &tb.cached_frame {
+                            Some(prev)
+                                if prev.width == w
+                                    && prev.height == h
+                                    && !prev.dirty_rects.is_empty()
+                                    && !clamped_rects.is_empty() =>
+                            {
+                                let mut combined = prev.dirty_rects.clone();
+                                combined.append(&mut clamped_rects);
+                                combined
+                            }
+                            _ => Vec::new(),
+                        }
+                    } else {
+                        clamped_rects
+                    };
+
                     tb.cached_frame = Some(OsrFrame {
                         width: w,
                         height: h,
                         bgra: slice.to_vec(),
+                        dirty_rects: merged_rects,
                     });
                     tb.frame_dirty = true;
                 }
@@ -577,7 +638,11 @@ impl CefHost {
             let cached = next_tab.and_then(|id| {
                 guard.tabs.get_mut(&id).and_then(|tb| {
                     tb.frame_dirty = false;
-                    tb.cached_frame.clone().map(|f| (f, tb.cursor))
+                    tb.cached_frame.clone().map(|mut f| {
+                        // Force full-frame upload when switching back to a live tab.
+                        f.dirty_rects.clear();
+                        (f, tb.cursor)
+                    })
                 })
             });
             (prev_b, next_b, cached)
