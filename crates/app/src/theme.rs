@@ -214,27 +214,36 @@ pub fn load_fonts(ctx: &egui::Context) {
     let fallback_sans = read_first_existing(&[
         "crates/app/assets/fonts/Inter-Regular.ttf",
         "assets/fonts/Inter-Regular.ttf",
-        "/usr/share/fonts/inter/InterVariable.ttf",
-        "/usr/share/fonts/cantarell/Cantarell-VF.otf",
         "/usr/share/fonts/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf",
         "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf",
+        "/usr/share/fonts/inter/InterVariable.ttf",
         "C:\\Windows\\Fonts\\segoeui.ttf",
         "C:\\Windows\\Fonts\\arial.ttf",
-    ]);
+    ])
+    .or_else(|| read_fc_match_font("sans-serif"));
 
     let fallback_mono = read_first_existing(&[
         "crates/app/assets/fonts/JetBrainsMono-Regular.ttf",
         "assets/fonts/JetBrainsMono-Regular.ttf",
-        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/liberation-mono-fonts/LiberationMono-Regular.ttf",
         "/usr/share/fonts/liberation/LiberationMono-Regular.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+        "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
+        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/google-noto-vf/NotoSansMono[wght].ttf",
+        "/usr/share/fonts/ibm-plex-mono-fonts/IBMPlexMono-Regular.otf",
+        "/usr/share/fonts/adobe-source-code-pro-fonts/SourceCodePro-Regular.otf",
         "C:\\Windows\\Fonts\\consola.ttf",
-    ]);
+    ])
+    .or_else(|| read_fc_match_font("monospace"));
 
     let primary_sans = fallback_sans.or_else(|| departure_bytes.clone());
     let primary_mono = departure_bytes.or(fallback_mono);
@@ -266,6 +275,12 @@ pub fn load_font_bytes(
             .entry(FontFamily::Monospace)
             .or_default()
             .push("ui_mono".to_owned());
+        if !defs.font_data.contains_key("ui_sans") {
+            defs.families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .push("ui_mono".to_owned());
+        }
     } else if defs.font_data.contains_key("ui_sans") {
         defs.families
             .entry(FontFamily::Monospace)
@@ -333,4 +348,26 @@ fn find_font_recursive(dir: &Path, depth: u8, prefer_nerd: bool) -> Option<PathB
 
 fn read_first_existing(paths: &[&str]) -> Option<Vec<u8>> {
     paths.iter().find_map(|p| std::fs::read(p).ok())
+}
+
+#[cfg(unix)]
+fn read_fc_match_font(pattern: &str) -> Option<Vec<u8>> {
+    let output = std::process::Command::new("fc-match")
+        .args(["-f", "%{file}", pattern])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = String::from_utf8(output.stdout).ok()?;
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    std::fs::read(trimmed).ok()
+}
+
+#[cfg(not(unix))]
+fn read_fc_match_font(_pattern: &str) -> Option<Vec<u8>> {
+    None
 }
