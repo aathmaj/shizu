@@ -75,6 +75,7 @@ pub struct UiConfig {
     pub accent: AccentPreset,
     pub search_engine: SearchEngine,
     pub lru_max_live_tabs: usize,
+    pub restore_session: bool,
     pub sidebar_collapsed: bool,
     pub adblock_enabled: bool,
 }
@@ -86,6 +87,7 @@ impl Default for UiConfig {
             accent: AccentPreset::Default,
             search_engine: SearchEngine::DuckDuckGo,
             lru_max_live_tabs: 6,
+            restore_session: true,
             sidebar_collapsed: false,
             adblock_enabled: true,
         }

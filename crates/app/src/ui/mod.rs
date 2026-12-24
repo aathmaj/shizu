@@ -69,6 +69,26 @@ impl SidebarAnimState {
     }
 }
 
+/// State for the `Ctrl+F` find-in-page bar.
+#[derive(Clone, Debug, Default)]
+pub struct FindBarState {
+    pub open: bool,
+    pub query: String,
+    pub focus_requested: bool,
+    pub active_match: i32,
+    pub total_matches: i32,
+}
+
+/// Native right-click context menu popup state.
+#[derive(Clone, Debug)]
+pub struct ContextMenuPopup {
+    pub screen_pos: Pos2,
+    pub link_url: String,
+    pub selection_text: String,
+    pub is_editable: bool,
+    pub page_url: String,
+}
+
 /// Actions emitted by the sidebar and viewport to mutate `BrowserState` / `UiConfig` / `AdblockEngine`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiAction {
@@ -88,6 +108,7 @@ pub enum UiAction {
     SetAccent(AccentPreset),
     SetSearchEngine(SearchEngine),
     SetLruLimit(usize),
+    ToggleRestoreSession,
     DiscardIdleNow,
     DiscardTab(TabId),
     ToggleTabProtect(TabId),
@@ -96,4 +117,15 @@ pub enum UiAction {
     ClearHistory,
     ClearDownloads,
     ClearBrowsingData,
+    FindQueryChanged,
+    FindNext,
+    FindPrev,
+    FindClose,
+    ContextOpenLink(String),
+    ContextCopyText(String),
+    ContextCut,
+    ContextCopySelection,
+    ContextPaste,
+    ContextSelectAll,
+    ContextBookmarkPage,
 }

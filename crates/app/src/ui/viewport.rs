@@ -4,17 +4,17 @@
 use adblock_engine::AdblockEngine;
 use core::{BrowserState, TabLifecycle};
 use egui::{
-    pos2, Button, CentralPanel, Color32, CornerRadius, CursorIcon, Frame, Margin, Rect, RichText,
-    Sense, Stroke, TextureId, Ui, Vec2,
+    pos2, Align2, Area, Button, CentralPanel, Color32, CornerRadius, CursorIcon, Frame, Id, Key,
+    Margin, Order, Rect, RichText, Sense, Stroke, TextEdit, TextureId, Ui, Vec2,
 };
 
 use crate::config::UiConfig;
 use crate::retro_audio::RetroAudio;
 use crate::storage::{Bookmark, DownloadEntry, HistoryEntry};
-use crate::theme::{Palette, CHROME_RADIUS, VIEWPORT_RADIUS};
+use crate::theme::{paint_corner_ticks, Palette, CHROME_RADIUS, SPACING_ITEM, VIEWPORT_RADIUS};
 use crate::ui::internal_pages::{parse_internal_url, show_internal_page, InternalPageState};
 use crate::ui::invaders::InvadersGame;
-use crate::ui::UiAction;
+use crate::ui::{ContextMenuPopup, FindBarState, UiAction};
 
 /// Renders the main viewport area (native internal page, opaque CEF webview, or New Tab standby)
 /// and returns its `Rect` in logical points.
@@ -32,6 +32,8 @@ pub fn show_viewport(
     page_state: &mut InternalPageState,
     invaders: &mut InvadersGame,
     audio: &mut RetroAudio,
+    find_bar: &mut FindBarState,
+    context_menu: &mut Option<ContextMenuPopup>,
     actions: &mut Vec<UiAction>,
 ) -> Rect {
     let p = Palette::for_mode(config.theme, config.accent);
@@ -178,5 +180,204 @@ pub fn show_viewport(
         });
     });
 
-    resp.response.rect
+    let viewport_rect = resp.response.rect;
+
+    if find_bar.open {
+        show_find_bar(ui.ctx(), viewport_rect, &p, find_bar, actions);
+    }
+
+    if let Some(menu) = context_menu.clone() {
+        show_context_menu(ui.ctx(), &p, &menu, context_menu, actions);
+    }
+
+    viewport_rect
+}
+
+fn show_find_bar(
+    ctx: &egui::Context,
+    viewport_rect: Rect,
+    p: &Palette,
+    find_bar: &mut FindBarState,
+    actions: &mut Vec<UiAction>,
+) {
+    let find_id = Id::unique("find_in_page_input");
+    if find_bar.focus_requested {
+        ctx.memory_mut(|m| m.request_focus(find_id));
+        find_bar.focus_requested = false;
+    }
+
+    let pos = pos2(
+        (viewport_rect.right() - 12.0).round(),
+        (viewport_rect.top() + 12.0).round(),
+    );
+
+    Area::new(Id::unique("find_bar_area"))
+        .order(Order::Foreground)
+        .fixed_pos(pos)
+        .pivot(Align2::RIGHT_TOP)
+        .show(ctx, |ui| {
+            let frame_resp = Frame::new()
+                .fill(p.popover_bg)
+                .stroke(Stroke::new(1.0, p.border_contrast))
+                .corner_radius(CornerRadius::same(CHROME_RADIUS))
+                .inner_margin(Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = SPACING_ITEM;
+                        let resp = ui.add(
+                            TextEdit::singleline(&mut find_bar.query)
+                                .id(find_id)
+                                .frame(Frame::NONE)
+                                .hint_text("Find in page...")
+                                .text_color(p.text_primary)
+                                .desired_width(160.0),
+                        );
+                        if resp.changed() {
+                            actions.push(UiAction::FindQueryChanged);
+                        }
+                        if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                            if ui.input(|i| i.modifiers.shift) {
+                                actions.push(UiAction::FindPrev);
+                            } else {
+                                actions.push(UiAction::FindNext);
+                            }
+                        }
+
+                        let count_label = if find_bar.query.is_empty() {
+                            "0 / 0".to_owned()
+                        } else {
+                            format!("{} / {}", find_bar.active_match, find_bar.total_matches)
+                        };
+                        ui.label(
+                            RichText::new(count_label)
+                                .size(11.0)
+                                .monospace()
+                                .color(p.text_secondary),
+                        );
+
+                        if small_bar_btn(ui, p, "<").clicked() {
+                            actions.push(UiAction::FindPrev);
+                        }
+                        if small_bar_btn(ui, p, ">").clicked() {
+                            actions.push(UiAction::FindNext);
+                        }
+                        if small_bar_btn(ui, p, "x").clicked() {
+                            actions.push(UiAction::FindClose);
+                        }
+                    });
+                });
+            paint_corner_ticks(ui.painter(), frame_resp.response.rect, 4.0, p.accent);
+        });
+}
+
+fn show_context_menu(
+    ctx: &egui::Context,
+    p: &Palette,
+    menu: &ContextMenuPopup,
+    slot: &mut Option<ContextMenuPopup>,
+    actions: &mut Vec<UiAction>,
+) {
+    if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        *slot = None;
+        return;
+    }
+
+    let area_resp = Area::new(Id::unique("webview_context_menu"))
+        .order(Order::Foreground)
+        .fixed_pos(menu.screen_pos)
+        .show(ctx, |ui| {
+            let frame_resp = Frame::new()
+                .fill(p.popover_bg)
+                .stroke(Stroke::new(1.0, p.border_contrast))
+                .corner_radius(CornerRadius::same(CHROME_RADIUS))
+                .inner_margin(Margin::same(6))
+                .show(ui, |ui| {
+                    ui.set_width(184.0);
+
+                    if !menu.link_url.is_empty() {
+                        if ctx_item(ui, p, "Open link in new tab").clicked() {
+                            actions.push(UiAction::ContextOpenLink(menu.link_url.clone()));
+                            *slot = None;
+                        }
+                        if ctx_item(ui, p, "Copy link address").clicked() {
+                            actions.push(UiAction::ContextCopyText(menu.link_url.clone()));
+                            *slot = None;
+                        }
+                        ui.separator();
+                    }
+
+                    if menu.is_editable {
+                        if ctx_item(ui, p, "Cut").clicked() {
+                            actions.push(UiAction::ContextCut);
+                            *slot = None;
+                        }
+                        if ctx_item(ui, p, "Copy").clicked() {
+                            actions.push(UiAction::ContextCopySelection);
+                            *slot = None;
+                        }
+                        if ctx_item(ui, p, "Paste").clicked() {
+                            actions.push(UiAction::ContextPaste);
+                            *slot = None;
+                        }
+                        if ctx_item(ui, p, "Select all").clicked() {
+                            actions.push(UiAction::ContextSelectAll);
+                            *slot = None;
+                        }
+                        ui.separator();
+                    } else if !menu.selection_text.is_empty() {
+                        if ctx_item(ui, p, "Copy").clicked() {
+                            actions.push(UiAction::ContextCopyText(menu.selection_text.clone()));
+                            *slot = None;
+                        }
+                        ui.separator();
+                    }
+
+                    if ctx_item(ui, p, "Back").clicked() {
+                        actions.push(UiAction::Back);
+                        *slot = None;
+                    }
+                    if ctx_item(ui, p, "Forward").clicked() {
+                        actions.push(UiAction::Forward);
+                        *slot = None;
+                    }
+                    if ctx_item(ui, p, "Reload").clicked() {
+                        actions.push(UiAction::Reload);
+                        *slot = None;
+                    }
+                    if !menu.page_url.is_empty() && ctx_item(ui, p, "Bookmark page").clicked() {
+                        actions.push(UiAction::ContextBookmarkPage);
+                        *slot = None;
+                    }
+                });
+            paint_corner_ticks(ui.painter(), frame_resp.response.rect, 4.0, p.accent);
+        });
+
+    let clicked_outside = ctx.input(|i| {
+        i.pointer.primary_clicked()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|pt| !area_resp.response.rect.contains(pt))
+    });
+    if clicked_outside {
+        *slot = None;
+    }
+}
+
+fn small_bar_btn(ui: &mut Ui, p: &Palette, label: &str) -> egui::Response {
+    ui.add(
+        Button::new(RichText::new(label).size(11.5).monospace().color(p.text_primary))
+            .fill(p.surface_elevated)
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(CornerRadius::same(CHROME_RADIUS))
+            .min_size(Vec2::splat(22.0)),
+    )
+}
+
+fn ctx_item(ui: &mut Ui, p: &Palette, label: &str) -> egui::Response {
+    ui.add(
+        Button::new(RichText::new(label).size(12.0).color(p.text_primary))
+            .fill(Color32::TRANSPARENT)
+            .corner_radius(CornerRadius::same(CHROME_RADIUS))
+            .min_size(Vec2::new(ui.available_width(), 24.0)),
+    )
 }

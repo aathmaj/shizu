@@ -227,6 +227,21 @@ fn show_settings(
                 actions.push(UiAction::DiscardIdleNow);
             }
         });
+        ui.add_space(SPACING_ITEM);
+        if pill_btn(
+            ui,
+            p,
+            if config.restore_session {
+                "Restore previous session on startup: ON"
+            } else {
+                "Restore previous session on startup: OFF"
+            },
+            config.restore_session,
+        )
+        .clicked()
+        {
+            actions.push(UiAction::ToggleRestoreSession);
+        }
     });
 
     section_card(ui, p, |ui| {

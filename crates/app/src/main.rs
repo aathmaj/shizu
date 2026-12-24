@@ -35,14 +35,17 @@ enum AppEvent {}
 use config::{SearchEngine, UiConfig};
 use retro_audio::RetroAudio;
 use storage::{
-    load_bookmarks, save_bookmarks, Bookmark, DownloadEntry, HistoryEntry,
+    load_bookmarks, load_session, save_bookmarks, save_session, Bookmark, DownloadEntry,
+    HistoryEntry, SessionEssential, SessionSnapshot, SessionTab, SessionWorkspace,
 };
 use theme::{apply_theme, load_fonts, Palette};
 use ui::internal_pages::{parse_internal_url, InternalPageState};
 use ui::invaders::InvadersGame;
 use ui::sidebar::show_sidebar;
 use ui::viewport::show_viewport;
-use ui::{ClosingTabAnim, SidebarAnimState, UiAction, UtilityPopover};
+use ui::{
+    ClosingTabAnim, ContextMenuPopup, FindBarState, SidebarAnimState, UiAction, UtilityPopover,
+};
 
 #[cfg(feature = "cef")]
 struct NativeOsrTexture {
@@ -78,6 +81,8 @@ struct BrowserApp {
     page_state: InternalPageState,
     invaders: InvadersGame,
     audio: RetroAudio,
+    find_bar: FindBarState,
+    context_menu: Option<ContextMenuPopup>,
 
     viewport_rect: Rect,
     pointer_pos: (f32, f32),
@@ -97,7 +102,18 @@ impl BrowserApp {
         let egui_ctx = Context::default();
         load_fonts(&egui_ctx);
 
-        let config = UiConfig::default();
+        let mut config = UiConfig::default();
+        let state = match load_session() {
+            Some(snap) => {
+                config.restore_session = snap.restore_on_startup;
+                if snap.restore_on_startup && !snap.workspaces.is_empty() {
+                    restore_state_from_snapshot(snap)
+                } else {
+                    seed_mock_state()
+                }
+            }
+            None => seed_mock_state(),
+        };
         apply_theme(&egui_ctx, config.theme, config.accent);
 
         let painter = pollster::block_on(Painter::new(
@@ -107,7 +123,6 @@ impl BrowserApp {
             RendererOptions::default(),
         ));
 
-        let state = seed_mock_state();
         let adblock = AdblockEngine::with_cached_lists();
         let url_draft = active_tab_url(&state);
         let bookmarks = load_bookmarks();
@@ -134,6 +149,8 @@ impl BrowserApp {
             page_state: InternalPageState::default(),
             invaders: InvadersGame::default(),
             audio: RetroAudio::default(),
+            find_bar: FindBarState::default(),
+            context_menu: None,
             viewport_rect: Rect::NOTHING,
             pointer_pos: (0.0, 0.0),
             left_button_down: false,
@@ -293,6 +310,26 @@ impl BrowserApp {
             }
             if let Some(err) = upd.offline_error {
                 offline_trigger = Some((upd.tab_id, err));
+            }
+            if let Some(find_res) = upd.find_result {
+                if active_id == Some(upd.tab_id) {
+                    self.find_bar.active_match = find_res.active_match;
+                    self.find_bar.total_matches = find_res.total_matches;
+                }
+            }
+            if let Some(cm) = upd.context_menu {
+                if active_id == Some(upd.tab_id) {
+                    self.context_menu = Some(ContextMenuPopup {
+                        screen_pos: egui::pos2(
+                            (self.viewport_rect.left() + cm.x as f32).round(),
+                            (self.viewport_rect.top() + cm.y as f32).round(),
+                        ),
+                        link_url: cm.link_url,
+                        selection_text: cm.selection_text,
+                        is_editable: cm.is_editable,
+                        page_url: cm.page_url,
+                    });
+                }
             }
 
             let has_url = self
@@ -540,6 +577,9 @@ impl BrowserApp {
                 UiAction::SetLruLimit(limit) => {
                     self.config.lru_max_live_tabs = limit;
                 }
+                UiAction::ToggleRestoreSession => {
+                    self.config.restore_session = !self.config.restore_session;
+                }
                 UiAction::DiscardIdleNow => {
                     let evicted = self.state.run_discard_pass(DiscardPolicy {
                         max_live_tabs: self.config.lru_max_live_tabs.min(3),
@@ -590,10 +630,103 @@ impl BrowserApp {
                     self.downloads.clear();
                     self.recently_closed.clear();
                 }
+                UiAction::FindQueryChanged => {
+                    if self.find_bar.query.is_empty() {
+                        self.find_bar.active_match = 0;
+                        self.find_bar.total_matches = 0;
+                        #[cfg(feature = "cef")]
+                        if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                            cef.stop_finding(tab_id);
+                        }
+                    } else {
+                        #[cfg(feature = "cef")]
+                        if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                            cef.find(tab_id, &self.find_bar.query, true, false);
+                        }
+                    }
+                }
+                UiAction::FindNext => {
+                    if !self.find_bar.query.is_empty() {
+                        #[cfg(feature = "cef")]
+                        if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                            cef.find(tab_id, &self.find_bar.query, true, true);
+                        }
+                    }
+                }
+                UiAction::FindPrev => {
+                    if !self.find_bar.query.is_empty() {
+                        #[cfg(feature = "cef")]
+                        if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                            cef.find(tab_id, &self.find_bar.query, false, true);
+                        }
+                    }
+                }
+                UiAction::FindClose => {
+                    self.find_bar.open = false;
+                    self.find_bar.active_match = 0;
+                    self.find_bar.total_matches = 0;
+                    #[cfg(feature = "cef")]
+                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                        cef.stop_finding(tab_id);
+                    }
+                    self.focus_webview();
+                }
+                UiAction::ContextOpenLink(url) => {
+                    let ws = self.state.active_workspace_id();
+                    let title = display_title_from_url(&url);
+                    self.state.open_tab(ws, title, url, true);
+                    self.sync_url_draft();
+                    self.activate_cef_for_current_tab();
+                }
+                UiAction::ContextCopyText(text) => {
+                    self.egui_ctx.copy_text(text);
+                }
+                UiAction::ContextCut => {
+                    #[cfg(feature = "cef")]
+                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                        cef.edit_cut(tab_id);
+                    }
+                }
+                UiAction::ContextCopySelection => {
+                    #[cfg(feature = "cef")]
+                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                        cef.edit_copy(tab_id);
+                    }
+                }
+                UiAction::ContextPaste => {
+                    #[cfg(feature = "cef")]
+                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                        cef.edit_paste(tab_id);
+                    }
+                }
+                UiAction::ContextSelectAll => {
+                    #[cfg(feature = "cef")]
+                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                        cef.edit_select_all(tab_id);
+                    }
+                }
+                UiAction::ContextBookmarkPage => {
+                    if let Some(tab) = self.state.active_tab_id().and_then(|id| self.state.tab(id)) {
+                        if !tab.url.is_empty() && !self.bookmarks.iter().any(|b| b.url == tab.url) {
+                            self.bookmarks.push(Bookmark {
+                                title: tab.title.clone(),
+                                url: tab.url.clone(),
+                            });
+                            save_bookmarks(&self.bookmarks);
+                        }
+                    }
+                }
             }
         }
 
+        if changed {
+            self.persist_session();
+        }
         changed
+    }
+
+    fn persist_session(&self) {
+        save_session(&snapshot_from_state(&self.state, self.config.restore_session));
     }
 
     fn focus_url_bar(&mut self) {
@@ -743,6 +876,20 @@ impl BrowserApp {
                     self.focus_url_bar();
                     return true;
                 }
+                Key::Character(c) if c.eq_ignore_ascii_case("f") => {
+                    if self.find_bar.open {
+                        self.find_bar.focus_requested = true;
+                    } else {
+                        self.find_bar.open = true;
+                        self.find_bar.focus_requested = true;
+                    }
+                    self.webview_focused = false;
+                    #[cfg(feature = "cef")]
+                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                        cef.set_focus(tab_id, false);
+                    }
+                    return true;
+                }
                 Key::Character(c) if c.eq_ignore_ascii_case("r") => {
                     if shift {
                         #[cfg(feature = "cef")]
@@ -852,6 +999,14 @@ impl BrowserApp {
                 return true;
             }
             Key::Named(NamedKey::Escape) => {
+                if self.context_menu.is_some() {
+                    self.context_menu = None;
+                    return true;
+                }
+                if self.find_bar.open {
+                    self.apply_actions(vec![UiAction::FindClose]);
+                    return true;
+                }
                 if self.active_popover.is_some() {
                     self.active_popover = None;
                     return true;
@@ -1076,6 +1231,7 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
 
         match event {
             WindowEvent::CloseRequested => {
+                self.persist_session();
                 #[cfg(feature = "cef")]
                 if let Some(cef) = self.cef_host.take() {
                     cef.shutdown();
@@ -1129,6 +1285,8 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                         &mut self.page_state,
                         &mut self.invaders,
                         &mut self.audio,
+                        &mut self.find_bar,
+                        &mut self.context_menu,
                         &mut actions,
                     );
                 });
@@ -1266,6 +1424,93 @@ fn active_tab_url(state: &BrowserState) -> String {
         .and_then(|id| state.tab(id))
         .map(|t| t.url.clone())
         .unwrap_or_default()
+}
+
+fn snapshot_from_state(state: &BrowserState, restore_on_startup: bool) -> SessionSnapshot {
+    let active_ws_id = state.active_workspace_id();
+    let mut active_workspace_index = 0;
+    let mut workspaces = Vec::new();
+
+    for (idx, ws) in state.workspaces().enumerate() {
+        if ws.id == active_ws_id {
+            active_workspace_index = idx;
+        }
+        let mut tabs = Vec::new();
+        let mut active_tab_index = None;
+        for (t_idx, &tid) in ws.tab_ids.iter().enumerate() {
+            if ws.active_tab == Some(tid) {
+                active_tab_index = Some(t_idx);
+            }
+            if let Some(tab) = state.tab(tid) {
+                tabs.push(SessionTab {
+                    title: tab.title.clone(),
+                    url: tab.url.clone(),
+                    protected: tab.protection.has_dirty_forms,
+                });
+            }
+        }
+        workspaces.push(SessionWorkspace {
+            name: ws.name.clone(),
+            tabs,
+            active_tab_index,
+        });
+    }
+
+    let essentials = state
+        .essentials()
+        .iter()
+        .map(|s| SessionEssential {
+            index: s.index,
+            title: s.title.clone(),
+            url: s.url.clone(),
+        })
+        .collect();
+
+    SessionSnapshot {
+        workspaces,
+        active_workspace_index,
+        essentials,
+        restore_on_startup,
+    }
+}
+
+fn restore_state_from_snapshot(snap: SessionSnapshot) -> BrowserState {
+    let first_name = snap
+        .workspaces
+        .first()
+        .map_or("Personal", |w| w.name.as_str());
+    let mut state = BrowserState::new(first_name);
+    let mut ws_ids = vec![state.active_workspace_id()];
+
+    for ws_snap in snap.workspaces.iter().skip(1) {
+        ws_ids.push(state.create_workspace(&ws_snap.name));
+    }
+
+    for (ws_idx, ws_snap) in snap.workspaces.iter().enumerate() {
+        let ws_id = ws_ids[ws_idx];
+        for (t_idx, t_snap) in ws_snap.tabs.iter().enumerate() {
+            let is_ws_active_tab = ws_snap.active_tab_index == Some(t_idx);
+            if let Some(tid) = state.open_tab(ws_id, &t_snap.title, &t_snap.url, is_ws_active_tab) {
+                if let Some(tab) = state.tab_mut(tid) {
+                    tab.protection.has_dirty_forms = t_snap.protected;
+                    // Keep non-active restored tabs lazily Discarded so startup stays instant.
+                    if !(ws_idx == snap.active_workspace_index && is_ws_active_tab) {
+                        tab.lifecycle = TabLifecycle::Discarded;
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(&target_ws) = ws_ids.get(snap.active_workspace_index) {
+        state.switch_workspace(target_ws);
+    }
+
+    for ess in snap.essentials {
+        state.set_essential(ess.index, ess.title, ess.url, None);
+    }
+
+    state
 }
 
 fn seed_mock_state() -> BrowserState {

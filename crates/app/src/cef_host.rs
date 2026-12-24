@@ -41,6 +41,24 @@ pub struct OsrFrame {
     pub dirty_rects: Vec<DirtyRect>,
 }
 
+/// Match counts reported by CEF `FindHandler::on_find_result`.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct FindResult {
+    pub active_match: i32,
+    pub total_matches: i32,
+}
+
+/// Context menu target info captured from CEF `ContextMenuHandler`.
+#[derive(Clone, Debug, Default)]
+pub struct ContextMenuInfo {
+    pub x: i32,
+    pub y: i32,
+    pub link_url: String,
+    pub selection_text: String,
+    pub is_editable: bool,
+    pub page_url: String,
+}
+
 /// Per-tab updates drained from CEF on `RedrawRequested`.
 pub struct CefTabUpdate {
     pub tab_id: TabId,
@@ -51,6 +69,8 @@ pub struct CefTabUpdate {
     pub cursor: Option<CursorIcon>,
     pub blocked_count: Option<u32>,
     pub offline_error: Option<String>,
+    pub find_result: Option<FindResult>,
+    pub context_menu: Option<ContextMenuInfo>,
 }
 
 #[derive(Default)]
@@ -66,6 +86,9 @@ struct TabBrowser {
     blocked_count: u32,
     blocked_dirty: bool,
     offline_error: Option<String>,
+    pending_find: Option<FindResult>,
+    staged_context_menu: Option<ContextMenuInfo>,
+    pending_context_menu: Option<ContextMenuInfo>,
 }
 
 #[derive(Default)]
@@ -504,6 +527,92 @@ wrap_request_handler! {
     }
 }
 
+wrap_find_handler! {
+    struct OsrFindHandler {
+        tab_id: TabId,
+        shared: SharedState,
+    }
+
+    impl FindHandler {
+        fn on_find_result(
+            &self,
+            _browser: Option<&mut Browser>,
+            _identifier: i32,
+            count: i32,
+            _selection_rect: Option<&Rect>,
+            active_match_ordinal: i32,
+            _final_update: i32,
+        ) {
+            {
+                let mut guard = self.shared.inner.lock().unwrap();
+                if let Some(tb) = guard.tabs.get_mut(&self.tab_id) {
+                    tb.pending_find = Some(FindResult {
+                        active_match: active_match_ordinal.max(0),
+                        total_matches: count.max(0),
+                    });
+                }
+            }
+            self.shared.notify_if_active(self.tab_id);
+        }
+    }
+}
+
+wrap_context_menu_handler! {
+    struct OsrContextMenuHandler {
+        tab_id: TabId,
+        shared: SharedState,
+    }
+
+    impl ContextMenuHandler {
+        fn on_before_context_menu(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            params: Option<&mut ContextMenuParams>,
+            model: Option<&mut MenuModel>,
+        ) {
+            if let Some(model) = model {
+                model.clear();
+            }
+            if let Some(p) = params {
+                let info = ContextMenuInfo {
+                    x: p.xcoord(),
+                    y: p.ycoord(),
+                    link_url: CefString::from(&p.link_url()).to_string(),
+                    selection_text: CefString::from(&p.selection_text()).to_string(),
+                    is_editable: p.is_editable() != 0,
+                    page_url: CefString::from(&p.page_url()).to_string(),
+                };
+                let mut guard = self.shared.inner.lock().unwrap();
+                if let Some(tb) = guard.tabs.get_mut(&self.tab_id) {
+                    tb.staged_context_menu = Some(info);
+                }
+            }
+        }
+
+        fn run_context_menu(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _params: Option<&mut ContextMenuParams>,
+            _model: Option<&mut MenuModel>,
+            callback: Option<&mut RunContextMenuCallback>,
+        ) -> i32 {
+            if let Some(cb) = callback {
+                cb.cancel();
+            }
+            {
+                let mut guard = self.shared.inner.lock().unwrap();
+                if let Some(tb) = guard.tabs.get_mut(&self.tab_id) {
+                    tb.pending_context_menu = tb.staged_context_menu.take();
+                }
+            }
+            self.shared.notify_if_active(self.tab_id);
+            1
+        }
+    }
+}
+
 wrap_client! {
     struct OsrClient {
         render: RenderHandler,
@@ -511,6 +620,8 @@ wrap_client! {
         load: LoadHandler,
         life_span: LifeSpanHandler,
         request: RequestHandler,
+        find: FindHandler,
+        context_menu: ContextMenuHandler,
     }
 
     impl Client {
@@ -532,6 +643,14 @@ wrap_client! {
 
         fn request_handler(&self) -> Option<RequestHandler> {
             Some(self.request.clone())
+        }
+
+        fn find_handler(&self) -> Option<FindHandler> {
+            Some(self.find.clone())
+        }
+
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
+            Some(self.context_menu.clone())
         }
     }
 }
@@ -630,6 +749,8 @@ impl CefHost {
             OsrLoadHandler::new(tab_id, self.shared.clone(), Arc::clone(&self.adblock)),
             OsrLifeSpanHandler::new(tab_id, self.shared.clone()),
             OsrRequestHandler::new(tab_id, self.shared.clone(), Arc::clone(&self.adblock)),
+            OsrFindHandler::new(tab_id, self.shared.clone()),
+            OsrContextMenuHandler::new(tab_id, self.shared.clone()),
         );
 
         let window_info = WindowInfo {
@@ -817,6 +938,47 @@ impl CefHost {
         }
     }
 
+    pub fn find(&self, tab_id: TabId, text: &str, forward: bool, find_next: bool) {
+        if let Some(browser) = self.browser_for(tab_id) {
+            if let Some(host) = browser.host() {
+                let s = CefString::from(text);
+                host.find(Some(&s), i32::from(forward), 0, i32::from(find_next));
+            }
+        }
+    }
+
+    pub fn stop_finding(&self, tab_id: TabId) {
+        if let Some(browser) = self.browser_for(tab_id) {
+            if let Some(host) = browser.host() {
+                host.stop_finding(1);
+            }
+        }
+    }
+
+    pub fn edit_cut(&self, tab_id: TabId) {
+        if let Some(frame) = self.browser_for(tab_id).and_then(|b| b.focused_frame().or_else(|| b.main_frame())) {
+            frame.cut();
+        }
+    }
+
+    pub fn edit_copy(&self, tab_id: TabId) {
+        if let Some(frame) = self.browser_for(tab_id).and_then(|b| b.focused_frame().or_else(|| b.main_frame())) {
+            frame.copy();
+        }
+    }
+
+    pub fn edit_paste(&self, tab_id: TabId) {
+        if let Some(frame) = self.browser_for(tab_id).and_then(|b| b.focused_frame().or_else(|| b.main_frame())) {
+            frame.paste();
+        }
+    }
+
+    pub fn edit_select_all(&self, tab_id: TabId) {
+        if let Some(frame) = self.browser_for(tab_id).and_then(|b| b.focused_frame().or_else(|| b.main_frame())) {
+            frame.select_all();
+        }
+    }
+
     pub fn send_mouse_move(&self, tab_id: TabId, x: i32, y: i32, modifiers: u32) {
         if let Some(browser) = self.browser_for(tab_id) {
             if let Some(host) = browser.host() {
@@ -918,6 +1080,8 @@ impl CefHost {
             let url = tb.pending_url.take();
             let is_loading = tb.is_loading.take();
             let offline_error = tb.offline_error.take();
+            let find_result = tb.pending_find.take();
+            let context_menu = tb.pending_context_menu.take();
             let blocked_count = if tb.blocked_dirty {
                 tb.blocked_dirty = false;
                 Some(tb.blocked_count)
@@ -932,6 +1096,8 @@ impl CefHost {
                 || is_loading.is_some()
                 || blocked_count.is_some()
                 || offline_error.is_some()
+                || find_result.is_some()
+                || context_menu.is_some()
             {
                 out.push(CefTabUpdate {
                     tab_id,
@@ -942,6 +1108,8 @@ impl CefHost {
                     cursor,
                     blocked_count,
                     offline_error,
+                    find_result,
+                    context_menu,
                 });
             }
         }

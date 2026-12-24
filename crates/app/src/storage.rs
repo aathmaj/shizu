@@ -69,6 +69,56 @@ pub fn load_high_score() -> u32 {
         .unwrap_or(0)
 }
 
+/// A saved tab in `session.json`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SessionTab {
+    pub title: String,
+    pub url: String,
+    pub protected: bool,
+}
+
+/// A saved workspace in `session.json`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SessionWorkspace {
+    pub name: String,
+    pub tabs: Vec<SessionTab>,
+    pub active_tab_index: Option<usize>,
+}
+
+/// A saved Essential slot in `session.json`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SessionEssential {
+    pub index: usize,
+    pub title: String,
+    pub url: String,
+}
+
+/// Persistent browser session snapshot (`session.json`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SessionSnapshot {
+    pub workspaces: Vec<SessionWorkspace>,
+    pub active_workspace_index: usize,
+    pub essentials: Vec<SessionEssential>,
+    pub restore_on_startup: bool,
+}
+
+#[must_use]
+pub fn load_session() -> Option<SessionSnapshot> {
+    let path = profile_data_dir().join("session.json");
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn save_session(snapshot: &SessionSnapshot) {
+    let dir = profile_data_dir();
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    if let Ok(json) = serde_json::to_string_pretty(snapshot) {
+        let _ = std::fs::write(dir.join("session.json"), json);
+    }
+}
+
 pub fn save_high_score(score: u32) {
     let dir = profile_data_dir();
     if std::fs::create_dir_all(&dir).is_err() {
