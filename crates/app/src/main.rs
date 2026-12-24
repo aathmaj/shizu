@@ -80,7 +80,7 @@ impl BrowserApp {
         ));
 
         let state = seed_mock_state();
-        let adblock = Arc::new(AdblockEngine::with_default_rules());
+        let adblock = AdblockEngine::with_cached_lists();
         let url_draft = active_tab_url(&state);
 
         Self {
@@ -176,6 +176,11 @@ impl BrowserApp {
                         tab.protection.is_loading = is_loading;
                     }
                 }
+                if let Some(blocked) = upd.blocked_count {
+                    if let Some(tab) = self.state.tab_mut(upd.tab_id) {
+                        tab.blocked_count = blocked;
+                    }
+                }
             }
         }
 
@@ -229,6 +234,7 @@ impl BrowserApp {
                                 tab.url = normalized.clone();
                                 tab.title = display_title_from_url(&normalized);
                                 tab.lifecycle = TabLifecycle::Live;
+                                tab.blocked_count = 0;
                             }
                             Some(tab_id)
                         } else {

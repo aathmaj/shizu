@@ -6,12 +6,17 @@
 //! UI and CEF `OnBeforeResourceLoad` threads.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, SystemTime};
 
 use adblock::request::Request;
 use adblock::Engine;
+
+pub const EASYLIST_URL: &str = "https://easylist.to/easylist/easylist.txt";
+pub const EASYPRIVACY_URL: &str = "https://easylist.to/easylist/easyprivacy.txt";
+const CACHE_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Built-in minimal rule set used for Day-3 verification and default initialization.
 pub const DEFAULT_SAMPLE_RULES: &str = "\
@@ -73,6 +78,29 @@ impl AdblockEngine {
     #[must_use]
     pub fn with_default_rules() -> Self {
         Self::from_filter_list(DEFAULT_SAMPLE_RULES)
+    }
+
+    /// Loads the cached FlatBuffers engine from disk (falling back instantly to
+    /// `DEFAULT_SAMPLE_RULES` if missing/corrupt) and refreshes EasyList + EasyPrivacy
+    /// in a background thread if the cache is missing or older than 7 days.
+    #[must_use]
+    pub fn with_cached_lists() -> Arc<Self> {
+        let cache_path = default_cache_path();
+        let engine = match Self::load_cache_from_path(&cache_path) {
+            Ok(Ok(loaded)) => Arc::new(loaded),
+            _ => Arc::new(Self::with_default_rules()),
+        };
+
+        if cache_needs_refresh(&cache_path) {
+            let target = Arc::clone(&engine);
+            let _ = std::thread::Builder::new()
+                .name("adblock-updater".to_owned())
+                .spawn(move || {
+                    refresh_lists_into(&target, &cache_path);
+                });
+        }
+
+        engine
     }
 
     /// Serializes the compiled engine into FlatBuffers bytes for fast cold starts.
@@ -246,4 +274,69 @@ pub fn extract_host(url: &str) -> Option<String> {
 
 fn normalize_host(host: &str) -> String {
     host.trim().to_ascii_lowercase()
+}
+
+/// Returns the persistent XDG/local data path for the compiled FlatBuffers cache.
+#[must_use]
+pub fn default_cache_path() -> PathBuf {
+    let base = if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        PathBuf::from(xdg)
+    } else if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        PathBuf::from(home).join(".local/share")
+    } else if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        PathBuf::from(local)
+    } else {
+        std::env::temp_dir()
+    };
+    base.join("browser-adblock").join("easylist-easyprivacy.fb")
+}
+
+fn cache_needs_refresh(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return true;
+    };
+    let Ok(modified) = meta.modified() else {
+        return true;
+    };
+    match SystemTime::now().duration_since(modified) {
+        Ok(age) => age >= CACHE_MAX_AGE,
+        Err(_) => true,
+    }
+}
+
+fn fetch_filter_list(url: &str) -> Option<String> {
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(20)))
+        .build()
+        .new_agent();
+    let mut resp = agent.get(url).call().ok()?;
+    resp.body_mut().read_to_string().ok()
+}
+
+fn refresh_lists_into(target: &AdblockEngine, cache_path: &Path) {
+    let mut combined = String::new();
+    if let Some(easylist) = fetch_filter_list(EASYLIST_URL) {
+        combined.push_str(&easylist);
+        combined.push('\n');
+    }
+    if let Some(easyprivacy) = fetch_filter_list(EASYPRIVACY_URL) {
+        combined.push_str(&easyprivacy);
+        combined.push('\n');
+    }
+    if combined.is_empty() {
+        return;
+    }
+
+    let compiled = Engine::new_with_list_text(combined);
+    let bytes = compiled.serialize();
+    if let Some(parent) = cache_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    let _ = std::fs::write(cache_path, &bytes);
+
+    if let Ok(mut guard) = target.engine.write() {
+        *guard = compiled;
+    }
 }

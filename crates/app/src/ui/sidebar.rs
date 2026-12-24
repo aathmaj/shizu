@@ -410,10 +410,14 @@ fn show_url_pill(
         IconKind::ShieldOff
     };
     icons::paint(ui, shield_rect.center(), shield_kind, shield_col);
+    let blocked_count = state
+        .active_tab_id()
+        .and_then(|id| state.tab(id))
+        .map_or(0, |t| t.blocked_count);
     let shield_tip = if site_blocking {
-        "BLOCKING ON — click to allowlist site"
+        format!("BLOCKING ON · {blocked_count} blocked")
     } else {
-        "ALLOWLISTED — click to enable blocking"
+        "ALLOWLISTED".to_owned()
     };
     if shield_resp.on_hover_text(shield_tip).clicked() {
         anim.shield_pulse_at = Some(Instant::now());

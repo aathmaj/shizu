@@ -6,3 +6,4 @@ version.workspace = true
 
 [dependencies]
 adblock = { workspace = true }
+ureq = "3"

@@ -61,6 +61,8 @@ pub struct TabState {
     pub url: String,
     pub lifecycle: TabLifecycle,
     pub protection: TabProtectionFlags,
+    /// Number of blocked requests on the current navigation.
+    pub blocked_count: u32,
     /// Monotonic access sequence number; higher means more recently used.
     pub last_accessed_seq: u64,
 }
@@ -82,6 +84,7 @@ impl TabState {
             url: url.into(),
             lifecycle: TabLifecycle::Live,
             protection: TabProtectionFlags::default(),
+            blocked_count: 0,
             last_accessed_seq,
         }
     }

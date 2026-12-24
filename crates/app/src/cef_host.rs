@@ -34,6 +34,7 @@ pub struct CefTabUpdate {
     pub url: Option<String>,
     pub is_loading: Option<bool>,
     pub cursor: Option<CursorIcon>,
+    pub blocked_count: Option<u32>,
 }
 
 #[derive(Default)]
@@ -46,6 +47,8 @@ struct TabBrowser {
     is_loading: Option<bool>,
     cursor: CursorIcon,
     cursor_dirty: bool,
+    blocked_count: u32,
+    blocked_dirty: bool,
 }
 
 #[derive(Default)]
@@ -237,6 +240,7 @@ wrap_load_handler! {
     struct OsrLoadHandler {
         tab_id: TabId,
         shared: SharedState,
+        adblock: Arc<AdblockEngine>,
     }
 
     impl LoadHandler {
@@ -254,6 +258,42 @@ wrap_load_handler! {
                 }
             }
             self.shared.notify_if_active(self.tab_id);
+        }
+
+        fn on_load_end(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _http_status_code: i32,
+        ) {
+            let Some(frame) = frame else {
+                return;
+            };
+            if frame.is_main() == 0 {
+                return;
+            }
+            let url = CefString::from(&frame.url()).to_string();
+            if url.is_empty() {
+                return;
+            }
+            let selectors = self.adblock.hidden_css_selectors(&url);
+            if selectors.is_empty() {
+                return;
+            }
+
+            let joined: String = selectors
+                .into_iter()
+                .take(1500)
+                .collect::<Vec<_>>()
+                .join(",");
+            let css = format!("{joined}{{display:none!important;}}");
+            let escaped = escape_js_single_quoted(&css);
+            let script = format!(
+                "(function(){{var s=document.getElementById('__adblock_cosmetic');if(!s){{s=document.createElement('style');s.id='__adblock_cosmetic';(document.head||document.documentElement).appendChild(s);}}s.textContent='{escaped}';}})();"
+            );
+            let code = CefString::from(script.as_str());
+            let script_url = CefString::from("adblock://cosmetic");
+            frame.execute_java_script(Some(&code), Some(&script_url), 1);
         }
     }
 }
@@ -287,6 +327,8 @@ wrap_life_span_handler! {
 
 wrap_resource_request_handler! {
     struct OsrResourceRequestHandler {
+        tab_id: TabId,
+        shared: SharedState,
         adblock: Arc<AdblockEngine>,
     }
 
@@ -301,11 +343,31 @@ wrap_resource_request_handler! {
             let Some(req) = request else {
                 return ReturnValue::CONTINUE;
             };
+            let rt = req.resource_type();
+            if rt == ResourceType::MAIN_FRAME {
+                {
+                    let mut guard = self.shared.inner.lock().unwrap();
+                    if let Some(tb) = guard.tabs.get_mut(&self.tab_id) {
+                        tb.blocked_count = 0;
+                        tb.blocked_dirty = true;
+                    }
+                }
+                self.shared.notify_if_active(self.tab_id);
+            }
+
             let url = CefString::from(&req.url()).to_string();
             let source_url = CefString::from(&req.first_party_for_cookies()).to_string();
-            let rtype = resource_type_str(req.resource_type());
+            let rtype = resource_type_str(rt);
 
             if self.adblock.should_block(&url, &source_url, rtype).blocked {
+                {
+                    let mut guard = self.shared.inner.lock().unwrap();
+                    if let Some(tb) = guard.tabs.get_mut(&self.tab_id) {
+                        tb.blocked_count = tb.blocked_count.saturating_add(1);
+                        tb.blocked_dirty = true;
+                    }
+                }
+                self.shared.notify_if_active(self.tab_id);
                 ReturnValue::CANCEL
             } else {
                 ReturnValue::CONTINUE
@@ -316,6 +378,8 @@ wrap_resource_request_handler! {
 
 wrap_request_handler! {
     struct OsrRequestHandler {
+        tab_id: TabId,
+        shared: SharedState,
         adblock: Arc<AdblockEngine>,
     }
 
@@ -330,7 +394,11 @@ wrap_request_handler! {
             _request_initiator: Option<&CefString>,
             _disable_default_handling: Option<&mut i32>,
         ) -> Option<ResourceRequestHandler> {
-            Some(OsrResourceRequestHandler::new(Arc::clone(&self.adblock)))
+            Some(OsrResourceRequestHandler::new(
+                self.tab_id,
+                self.shared.clone(),
+                Arc::clone(&self.adblock),
+            ))
         }
     }
 }
@@ -458,9 +526,9 @@ impl CefHost {
         let mut client = OsrClient::new(
             OsrRenderHandler::new(tab_id, self.shared.clone()),
             OsrDisplayHandler::new(tab_id, self.shared.clone()),
-            OsrLoadHandler::new(tab_id, self.shared.clone()),
+            OsrLoadHandler::new(tab_id, self.shared.clone(), Arc::clone(&self.adblock)),
             OsrLifeSpanHandler::new(tab_id, self.shared.clone()),
-            OsrRequestHandler::new(Arc::clone(&self.adblock)),
+            OsrRequestHandler::new(tab_id, self.shared.clone(), Arc::clone(&self.adblock)),
         );
 
         let window_info = WindowInfo {
@@ -721,12 +789,19 @@ impl CefHost {
             let title = tb.pending_title.take();
             let url = tb.pending_url.take();
             let is_loading = tb.is_loading.take();
+            let blocked_count = if tb.blocked_dirty {
+                tb.blocked_dirty = false;
+                Some(tb.blocked_count)
+            } else {
+                None
+            };
 
             if frame.is_some()
                 || cursor.is_some()
                 || title.is_some()
                 || url.is_some()
                 || is_loading.is_some()
+                || blocked_count.is_some()
             {
                 out.push(CefTabUpdate {
                     tab_id,
@@ -735,6 +810,7 @@ impl CefHost {
                     url,
                     is_loading,
                     cursor,
+                    blocked_count,
                 });
             }
         }
@@ -880,6 +956,20 @@ fn map_cef_cursor(kind: CursorType) -> CursorIcon {
     } else {
         CursorIcon::Default
     }
+}
+
+fn escape_js_single_quoted(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 fn resource_type_str(rt: ResourceType) -> &'static str {
