@@ -111,60 +111,76 @@ impl BrowserApp {
     }
 
     #[cfg(feature = "cef")]
+    fn upload_osr_frame(&mut self, frame: cef_host::OsrFrame) {
+        let mut rgba = frame.bgra;
+        for px in rgba.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+        let image = ColorImage::from_rgba_unmultiplied(
+            [frame.width as usize, frame.height as usize],
+            &rgba,
+        );
+        match &mut self.cef_texture {
+            Some(handle) => handle.set(image, TextureOptions::LINEAR),
+            None => {
+                self.cef_texture = Some(self.egui_ctx.load_texture(
+                    "cef_osr",
+                    image,
+                    TextureOptions::LINEAR,
+                ));
+            }
+        }
+    }
+
+    #[cfg(feature = "cef")]
     fn poll_cef_updates(&mut self) {
         let Some(cef) = &self.cef_host else {
             return;
         };
         let updates = cef.take_updates();
+        let active_id = self.state.active_tab_id();
 
-        if let Some(frame) = updates.frame {
-            let mut rgba = frame.bgra;
-            for px in rgba.chunks_exact_mut(4) {
-                px.swap(0, 2);
-            }
-            let image = ColorImage::from_rgba_unmultiplied(
-                [frame.width as usize, frame.height as usize],
-                &rgba,
-            );
-            match &mut self.cef_texture {
-                Some(handle) => handle.set(image, TextureOptions::LINEAR),
-                None => {
-                    self.cef_texture = Some(self.egui_ctx.load_texture(
-                        "cef_osr",
-                        image,
-                        TextureOptions::LINEAR,
-                    ));
+        let mut frame_to_upload = None;
+        for upd in updates {
+            if let Some(frame) = upd.frame {
+                if active_id == Some(upd.tab_id) {
+                    frame_to_upload = Some(frame);
                 }
             }
-        }
+            if let Some(cursor) = upd.cursor {
+                if active_id == Some(upd.tab_id) {
+                    self.webview_cursor = cursor;
+                }
+            }
 
-        if let Some(cursor) = updates.cursor {
-            self.webview_cursor = cursor;
-        }
-
-        if let Some(tab_id) = self.state.active_tab_id() {
             let has_url = self
                 .state
-                .tab(tab_id)
+                .tab(upd.tab_id)
                 .is_some_and(|t| !t.url.is_empty());
             if has_url {
-                if let Some(new_title) = updates.title {
-                    if let Some(tab) = self.state.tab_mut(tab_id) {
+                if let Some(new_title) = upd.title {
+                    if let Some(tab) = self.state.tab_mut(upd.tab_id) {
                         tab.title = new_title;
                     }
                 }
-                if let Some(new_url) = updates.url {
-                    if let Some(tab) = self.state.tab_mut(tab_id) {
+                if let Some(new_url) = upd.url {
+                    if let Some(tab) = self.state.tab_mut(upd.tab_id) {
                         tab.url = new_url;
                     }
-                    self.sync_url_draft();
+                    if active_id == Some(upd.tab_id) {
+                        self.sync_url_draft();
+                    }
                 }
-                if let Some(is_loading) = updates.is_loading {
-                    if let Some(tab) = self.state.tab_mut(tab_id) {
+                if let Some(is_loading) = upd.is_loading {
+                    if let Some(tab) = self.state.tab_mut(upd.tab_id) {
                         tab.protection.is_loading = is_loading;
                     }
                 }
             }
+        }
+
+        if let Some(frame) = frame_to_upload {
+            self.upload_osr_frame(frame);
         }
     }
 
@@ -182,23 +198,23 @@ impl BrowserApp {
             match action {
                 UiAction::Back => {
                     #[cfg(feature = "cef")]
-                    if let Some(cef) = &self.cef_host {
-                        cef.go_back();
+                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                        cef.go_back(tab_id);
                     }
                 }
                 UiAction::Forward => {
                     #[cfg(feature = "cef")]
-                    if let Some(cef) = &self.cef_host {
-                        cef.go_forward();
+                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                        cef.go_forward(tab_id);
                     }
                 }
                 UiAction::Reload => {
                     if let Some(tab_id) = self.state.active_tab_id() {
                         self.state.activate_tab(tab_id);
-                    }
-                    #[cfg(feature = "cef")]
-                    if let Some(cef) = &self.cef_host {
-                        cef.reload();
+                        #[cfg(feature = "cef")]
+                        if let Some(cef) = &self.cef_host {
+                            cef.reload(tab_id);
+                        }
                     }
                 }
                 UiAction::ToggleSidebar => {
@@ -208,50 +224,59 @@ impl BrowserApp {
                     let trimmed = raw_input.trim();
                     if !trimmed.is_empty() {
                         let normalized = normalize_or_search_url(trimmed);
-                        if let Some(tab_id) = self.state.active_tab_id() {
+                        let target_id = if let Some(tab_id) = self.state.active_tab_id() {
                             if let Some(tab) = self.state.tab_mut(tab_id) {
                                 tab.url = normalized.clone();
                                 tab.title = display_title_from_url(&normalized);
                                 tab.lifecycle = TabLifecycle::Live;
                             }
+                            Some(tab_id)
                         } else {
                             let ws = self.state.active_workspace_id();
                             let title = display_title_from_url(&normalized);
-                            self.state.open_tab(ws, title, normalized.clone(), true);
-                        }
+                            self.state.open_tab(ws, title, normalized.clone(), true)
+                        };
                         self.sync_url_draft();
                         self.focus_webview();
                         #[cfg(feature = "cef")]
-                        if let Some(cef) = &self.cef_host {
-                            cef.navigate(&normalized);
+                        if let (Some(cef), Some(tab_id)) = (&self.cef_host, target_id) {
+                            cef.set_active_tab(Some(tab_id));
+                            cef.navigate(tab_id, &normalized);
                         }
+                        #[cfg(not(feature = "cef"))]
+                        let _ = target_id;
                     }
                 }
                 UiAction::ActivateEssential(slot_idx) => {
                     self.state.activate_essential(slot_idx);
                     self.sync_url_draft();
-                    self.navigate_cef_to_active();
+                    self.activate_cef_for_current_tab();
                 }
                 UiAction::SwitchWorkspace(ws_id) => {
                     self.state.switch_workspace(ws_id);
                     self.sync_url_draft();
-                    self.navigate_cef_to_active();
+                    self.activate_cef_for_current_tab();
                 }
                 UiAction::NewTab => {
                     let ws = self.state.active_workspace_id();
                     self.state.open_tab(ws, "New Tab", "", true);
                     self.sync_url_draft();
+                    self.activate_cef_for_current_tab();
                     self.focus_url_bar();
                 }
                 UiAction::ActivateTab(tab_id) => {
                     self.state.activate_tab(tab_id);
                     self.sync_url_draft();
-                    self.navigate_cef_to_active();
+                    self.activate_cef_for_current_tab();
                 }
                 UiAction::CloseTab(tab_id) => {
+                    #[cfg(feature = "cef")]
+                    if let Some(cef) = &self.cef_host {
+                        cef.discard_tab(tab_id);
+                    }
                     self.state.close_tab(tab_id);
                     self.sync_url_draft();
-                    self.navigate_cef_to_active();
+                    self.activate_cef_for_current_tab();
                 }
                 UiAction::ToggleSiteBlocking => {
                     let host = self
@@ -286,11 +311,19 @@ impl BrowserApp {
                     apply_theme(&self.egui_ctx, self.config.theme, self.config.accent);
                 }
                 UiAction::DiscardIdleNow => {
-                    self.state.run_discard_pass(DiscardPolicy {
+                    let evicted = self.state.run_discard_pass(DiscardPolicy {
                         max_live_tabs: 3,
                         max_discards_per_pass: None,
                         protect_muted_audio: false,
                     });
+                    #[cfg(feature = "cef")]
+                    if let Some(cef) = &self.cef_host {
+                        for tab_id in evicted {
+                            cef.discard_tab(tab_id);
+                        }
+                    }
+                    #[cfg(not(feature = "cef"))]
+                    let _ = evicted;
                 }
             }
         }
@@ -302,8 +335,8 @@ impl BrowserApp {
         self.focus_url = true;
         self.webview_focused = false;
         #[cfg(feature = "cef")]
-        if let Some(cef) = &self.cef_host {
-            cef.set_focus(false);
+        if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+            cef.set_focus(tab_id, false);
         }
     }
 
@@ -315,19 +348,46 @@ impl BrowserApp {
             }
         });
         #[cfg(feature = "cef")]
-        if let Some(cef) = &self.cef_host {
-            cef.set_focus(true);
+        if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+            cef.set_focus(tab_id, true);
         }
     }
 
-    fn navigate_cef_to_active(&self) {
+    fn activate_cef_for_current_tab(&mut self) {
+        let active = self.state.active_tab_id().and_then(|id| {
+            self.state
+                .tab(id)
+                .filter(|t| !t.url.is_empty())
+                .map(|t| (id, t.url.clone()))
+        });
+
+        let Some((tab_id, url)) = active else {
+            self.cef_texture = None;
+            #[cfg(feature = "cef")]
+            if let Some(cef) = &self.cef_host {
+                cef.set_active_tab(None);
+            }
+            return;
+        };
+
         #[cfg(feature = "cef")]
-        if let Some(cef) = &self.cef_host {
-            let url = active_tab_url(&self.state);
-            if !url.is_empty() {
-                cef.navigate(&url);
+        {
+            let cached = if let Some(cef) = &self.cef_host {
+                let c = cef.set_active_tab(Some(tab_id));
+                cef.ensure_tab(tab_id, &url);
+                c
+            } else {
+                None
+            };
+            if let Some((frame, cursor)) = cached {
+                self.webview_cursor = cursor;
+                self.upload_osr_frame(frame);
+            } else {
+                self.cef_texture = None;
             }
         }
+        #[cfg(not(feature = "cef"))]
+        let _ = (tab_id, url);
     }
 
     fn sync_url_draft(&mut self) {
@@ -411,8 +471,8 @@ impl BrowserApp {
             } else if self.webview_focused {
                 self.webview_focused = false;
                 #[cfg(feature = "cef")]
-                if let Some(cef) = &self.cef_host {
-                    cef.set_focus(false);
+                if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                    cef.set_focus(tab_id, false);
                 }
             }
         } else if let WindowEvent::MouseInput {
@@ -426,14 +486,14 @@ impl BrowserApp {
 
         #[cfg(feature = "cef")]
         {
-            let Some(cef) = &self.cef_host else {
+            let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) else {
                 return;
             };
             let mods = cef_modifiers(self.modifiers, self.left_button_down);
 
             match event {
                 WindowEvent::CursorMoved { .. } if in_viewport => {
-                    cef.send_mouse_move(vx, vy, mods);
+                    cef.send_mouse_move(tab_id, vx, vy, mods);
                 }
                 WindowEvent::MouseInput { state, button, .. } if in_viewport => {
                     let btn = match button {
@@ -455,7 +515,7 @@ impl BrowserApp {
                     } else {
                         1
                     };
-                    cef.send_mouse_click(vx, vy, btn, up, click_count, mods);
+                    cef.send_mouse_click(tab_id, vx, vy, btn, up, click_count, mods);
                 }
                 WindowEvent::MouseWheel { delta, .. } if in_viewport => {
                     let (dx, dy) = match delta {
@@ -464,7 +524,7 @@ impl BrowserApp {
                         }
                         MouseScrollDelta::PixelDelta(p) => (p.x.round() as i32, p.y.round() as i32),
                     };
-                    cef.send_mouse_wheel(vx, vy, dx, dy, mods);
+                    cef.send_mouse_wheel(tab_id, vx, vy, dx, dy, mods);
                 }
                 WindowEvent::KeyboardInput { event: key_ev, .. }
                     if self.webview_focused && !self.egui_ctx.egui_wants_keyboard_input() =>
@@ -476,7 +536,7 @@ impl BrowserApp {
                         .as_ref()
                         .and_then(|s| s.chars().next())
                         .filter(|c| !c.is_control() || *c == '\r' || *c == '\n');
-                    cef.send_key_event(pressed, vk, ch, mods);
+                    cef.send_key_event(tab_id, pressed, vk, ch, mods);
                 }
                 _ => {}
             }
@@ -525,21 +585,17 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
         {
             let size = window.inner_size();
             let scale = window.scale_factor() as f32;
-            let initial_url = active_tab_url(&self.state);
-            let url = if initial_url.is_empty() {
-                "https://en.wikipedia.org/wiki/Rust"
-            } else {
-                &initial_url
-            };
             match CefHost::new(
                 Arc::clone(&self.adblock),
                 self.proxy.clone(),
-                url,
                 size.width.saturating_sub(248),
                 size.height,
                 scale,
             ) {
-                Ok(host) => self.cef_host = Some(host),
+                Ok(host) => {
+                    self.cef_host = Some(host);
+                    self.activate_cef_for_current_tab();
+                }
                 Err(err) => eprintln!("CEF initialization error: {err}"),
             }
         }

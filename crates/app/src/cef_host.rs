@@ -1,11 +1,13 @@
-//! CEF Off-Screen Rendering (OSR) host, persistent profile, input, and adblock integration.
+//! Per-tab CEF Off-Screen Rendering (OSR) host, persistent profile, input, and adblock integration.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use adblock_engine::AdblockEngine;
 use cef::args::Args;
 use cef::*;
+use core::TabId;
 use egui::CursorIcon;
 use egui_winit::winit::event_loop::EventLoopProxy;
 use egui_winit::winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -17,14 +19,16 @@ pub enum AppEvent {
 }
 
 /// Raw BGRA frame delivered by CEF `OnPaint`.
+#[derive(Clone)]
 pub struct OsrFrame {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
 }
 
-/// Updates drained from CEF on `RedrawRequested`.
-pub struct CefUpdates {
+/// Per-tab updates drained from CEF on `RedrawRequested`.
+pub struct CefTabUpdate {
+    pub tab_id: TabId,
     pub frame: Option<OsrFrame>,
     pub title: Option<String>,
     pub url: Option<String>,
@@ -33,27 +37,43 @@ pub struct CefUpdates {
 }
 
 #[derive(Default)]
-struct CefShared {
-    latest_frame: Option<OsrFrame>,
+struct TabBrowser {
+    browser: Option<Browser>,
+    cached_frame: Option<OsrFrame>,
+    frame_dirty: bool,
     pending_title: Option<String>,
     pending_url: Option<String>,
     is_loading: Option<bool>,
-    pending_cursor: Option<CursorIcon>,
+    cursor: CursorIcon,
+    cursor_dirty: bool,
+}
+
+#[derive(Default)]
+struct CefShared {
+    active_tab: Option<TabId>,
+    tabs: HashMap<TabId, TabBrowser>,
     view_width: u32,
     view_height: u32,
     scale_factor: f32,
+}
+
+impl CefShared {
+    fn is_active(&self, tab_id: TabId) -> bool {
+        self.active_tab == Some(tab_id)
+    }
 }
 
 #[derive(Clone)]
 struct SharedState {
     inner: Arc<Mutex<CefShared>>,
     proxy: EventLoopProxy<AppEvent>,
-    browser: Arc<Mutex<Option<Browser>>>,
 }
 
 impl SharedState {
-    fn notify(&self) {
-        let _ = self.proxy.send_event(AppEvent::CefDirty);
+    fn notify_if_active(&self, tab_id: TabId) {
+        if self.inner.lock().unwrap().is_active(tab_id) {
+            let _ = self.proxy.send_event(AppEvent::CefDirty);
+        }
     }
 }
 
@@ -85,6 +105,7 @@ wrap_app! {
 
 wrap_render_handler! {
     struct OsrRenderHandler {
+        tab_id: TabId,
         shared: SharedState,
     }
 
@@ -130,21 +151,29 @@ wrap_render_handler! {
             let byte_len = (w as usize) * (h as usize) * 4;
             let slice = unsafe { std::slice::from_raw_parts(buffer, byte_len) };
 
-            {
+            let is_active = {
                 let mut guard = self.shared.inner.lock().unwrap();
-                guard.latest_frame = Some(OsrFrame {
-                    width: w,
-                    height: h,
-                    bgra: slice.to_vec(),
-                });
+                if let Some(tb) = guard.tabs.get_mut(&self.tab_id) {
+                    tb.cached_frame = Some(OsrFrame {
+                        width: w,
+                        height: h,
+                        bgra: slice.to_vec(),
+                    });
+                    tb.frame_dirty = true;
+                }
+                guard.is_active(self.tab_id)
+            };
+
+            if is_active {
+                let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
             }
-            self.shared.notify();
         }
     }
 }
 
 wrap_display_handler! {
     struct OsrDisplayHandler {
+        tab_id: TabId,
         shared: SharedState,
     }
 
@@ -153,8 +182,13 @@ wrap_display_handler! {
             if let Some(title) = title {
                 let text = title.to_string();
                 if !text.is_empty() {
-                    self.shared.inner.lock().unwrap().pending_title = Some(text);
-                    self.shared.notify();
+                    {
+                        let mut guard = self.shared.inner.lock().unwrap();
+                        if let Some(tb) = guard.tabs.get_mut(&self.tab_id) {
+                            tb.pending_title = Some(text);
+                        }
+                    }
+                    self.shared.notify_if_active(self.tab_id);
                 }
             }
         }
@@ -167,8 +201,13 @@ wrap_display_handler! {
         ) {
             if frame.as_ref().is_some_and(|f| f.is_main() != 0) {
                 if let Some(url) = url {
-                    self.shared.inner.lock().unwrap().pending_url = Some(url.to_string());
-                    self.shared.notify();
+                    {
+                        let mut guard = self.shared.inner.lock().unwrap();
+                        if let Some(tb) = guard.tabs.get_mut(&self.tab_id) {
+                            tb.pending_url = Some(url.to_string());
+                        }
+                    }
+                    self.shared.notify_if_active(self.tab_id);
                 }
             }
         }
@@ -181,8 +220,14 @@ wrap_display_handler! {
             _custom_cursor_info: Option<&CursorInfo>,
         ) -> i32 {
             let icon = map_cef_cursor(type_);
-            self.shared.inner.lock().unwrap().pending_cursor = Some(icon);
-            self.shared.notify();
+            {
+                let mut guard = self.shared.inner.lock().unwrap();
+                if let Some(tb) = guard.tabs.get_mut(&self.tab_id) {
+                    tb.cursor = icon;
+                    tb.cursor_dirty = true;
+                }
+            }
+            self.shared.notify_if_active(self.tab_id);
             1
         }
     }
@@ -190,6 +235,7 @@ wrap_display_handler! {
 
 wrap_load_handler! {
     struct OsrLoadHandler {
+        tab_id: TabId,
         shared: SharedState,
     }
 
@@ -201,21 +247,39 @@ wrap_load_handler! {
             _can_go_back: i32,
             _can_go_forward: i32,
         ) {
-            self.shared.inner.lock().unwrap().is_loading = Some(is_loading != 0);
-            self.shared.notify();
+            {
+                let mut guard = self.shared.inner.lock().unwrap();
+                if let Some(tb) = guard.tabs.get_mut(&self.tab_id) {
+                    tb.is_loading = Some(is_loading != 0);
+                }
+            }
+            self.shared.notify_if_active(self.tab_id);
         }
     }
 }
 
 wrap_life_span_handler! {
     struct OsrLifeSpanHandler {
+        tab_id: TabId,
         shared: SharedState,
     }
 
     impl LifeSpanHandler {
         fn on_after_created(&self, browser: Option<&mut Browser>) {
             if let Some(browser) = browser {
-                *self.shared.browser.lock().unwrap() = Some(browser.clone());
+                let is_active = {
+                    let mut guard = self.shared.inner.lock().unwrap();
+                    let active = guard.is_active(self.tab_id);
+                    if let Some(tb) = guard.tabs.get_mut(&self.tab_id) {
+                        tb.browser = Some(browser.clone());
+                    }
+                    active
+                };
+                if !is_active {
+                    if let Some(host) = browser.host() {
+                        host.was_hidden(1);
+                    }
+                }
             }
         }
     }
@@ -318,9 +382,10 @@ pub fn try_execute_subprocess() -> Option<i32> {
     }
 }
 
-/// Manages the CEF runtime and active OSR browser instance.
+/// Manages the CEF runtime and per-tab OSR browser instances.
 pub struct CefHost {
     shared: SharedState,
+    adblock: Arc<AdblockEngine>,
 }
 
 impl CefHost {
@@ -329,14 +394,16 @@ impl CefHost {
     pub fn new(
         adblock: Arc<AdblockEngine>,
         proxy: EventLoopProxy<AppEvent>,
-        initial_url: &str,
         width: u32,
         height: u32,
         scale_factor: f32,
     ) -> Result<Self, String> {
         let profile_dir = persistent_profile_dir();
         if let Err(err) = std::fs::create_dir_all(&profile_dir) {
-            return Err(format!("failed to create CEF profile dir {}: {err}", profile_dir.display()));
+            return Err(format!(
+                "failed to create CEF profile dir {}: {err}",
+                profile_dir.display()
+            ));
         }
         let profile_str = profile_dir.to_string_lossy().into_owned();
 
@@ -370,15 +437,30 @@ impl CefHost {
                 ..Default::default()
             })),
             proxy,
-            browser: Arc::new(Mutex::new(None)),
         };
 
+        Ok(Self { shared, adblock })
+    }
+
+    /// Ensures a live CEF browser exists for `tab_id` when `url` is non-empty.
+    pub fn ensure_tab(&self, tab_id: TabId, url: &str) {
+        if url.is_empty() {
+            return;
+        }
+        {
+            let mut guard = self.shared.inner.lock().unwrap();
+            if guard.tabs.contains_key(&tab_id) {
+                return;
+            }
+            guard.tabs.insert(tab_id, TabBrowser::default());
+        }
+
         let mut client = OsrClient::new(
-            OsrRenderHandler::new(shared.clone()),
-            OsrDisplayHandler::new(shared.clone()),
-            OsrLoadHandler::new(shared.clone()),
-            OsrLifeSpanHandler::new(shared.clone()),
-            OsrRequestHandler::new(adblock),
+            OsrRenderHandler::new(tab_id, self.shared.clone()),
+            OsrDisplayHandler::new(tab_id, self.shared.clone()),
+            OsrLoadHandler::new(tab_id, self.shared.clone()),
+            OsrLifeSpanHandler::new(tab_id, self.shared.clone()),
+            OsrRequestHandler::new(Arc::clone(&self.adblock)),
         );
 
         let window_info = WindowInfo {
@@ -391,7 +473,7 @@ impl CefHost {
             ..Default::default()
         };
 
-        let url_str = CefString::from(initial_url);
+        let url_str = CefString::from(url);
         let created = browser_host_create_browser(
             Some(&window_info),
             Some(&mut client),
@@ -401,24 +483,101 @@ impl CefHost {
             None,
         );
         if created == 0 {
-            return Err("cef::browser_host_create_browser failed".to_owned());
+            self.shared.inner.lock().unwrap().tabs.remove(&tab_id);
         }
+    }
 
-        Ok(Self { shared })
+    /// Switches the active foreground tab, hiding the previous tab and returning any cached frame.
+    pub fn set_active_tab(&self, next_tab: Option<TabId>) -> Option<(OsrFrame, CursorIcon)> {
+        let (prev_browser, next_browser, cached) = {
+            let mut guard = self.shared.inner.lock().unwrap();
+            let prev = guard.active_tab;
+            if prev == next_tab {
+                let cached = next_tab.and_then(|id| {
+                    guard
+                        .tabs
+                        .get(&id)
+                        .and_then(|tb| tb.cached_frame.clone().map(|f| (f, tb.cursor)))
+                });
+                return cached;
+            }
+            guard.active_tab = next_tab;
+
+            let prev_b = prev.and_then(|id| guard.tabs.get(&id).and_then(|tb| tb.browser.clone()));
+            let next_b =
+                next_tab.and_then(|id| guard.tabs.get(&id).and_then(|tb| tb.browser.clone()));
+            let cached = next_tab.and_then(|id| {
+                guard.tabs.get_mut(&id).and_then(|tb| {
+                    tb.frame_dirty = false;
+                    tb.cached_frame.clone().map(|f| (f, tb.cursor))
+                })
+            });
+            (prev_b, next_b, cached)
+        };
+
+        if let Some(prev) = prev_browser {
+            if let Some(host) = prev.host() {
+                host.was_hidden(1);
+            }
+        }
+        if let Some(next) = next_browser {
+            if let Some(host) = next.host() {
+                host.was_hidden(0);
+                host.was_resized();
+            }
+        }
+        cached
+    }
+
+    /// Navigates `tab_id` to `url` (creating its CEF browser lazily if needed).
+    pub fn navigate(&self, tab_id: TabId, url: &str) {
+        if url.is_empty() {
+            self.discard_tab(tab_id);
+            return;
+        }
+        let browser = {
+            let guard = self.shared.inner.lock().unwrap();
+            guard.tabs.get(&tab_id).and_then(|tb| tb.browser.clone())
+        };
+        if let Some(browser) = browser {
+            if let Some(frame) = browser.main_frame() {
+                let cef_url = CefString::from(url);
+                frame.load_url(Some(&cef_url));
+            }
+        } else {
+            self.ensure_tab(tab_id, url);
+        }
+    }
+
+    /// Closes `tab_id`'s CEF browser and drops its cached frame buffer to free RAM.
+    pub fn discard_tab(&self, tab_id: TabId) {
+        let removed = self.shared.inner.lock().unwrap().tabs.remove(&tab_id);
+        if let Some(tb) = removed {
+            if let Some(browser) = tb.browser {
+                if let Some(host) = browser.host() {
+                    host.close_browser(1);
+                }
+            }
+        }
     }
 
     pub fn resize(&self, width: u32, height: u32, scale_factor: f32) {
-        let mut guard = self.shared.inner.lock().unwrap();
-        let changed = guard.view_width != width.max(1)
-            || guard.view_height != height.max(1)
-            || (guard.scale_factor - scale_factor.max(1.0)).abs() > 0.01;
-        guard.view_width = width.max(1);
-        guard.view_height = height.max(1);
-        guard.scale_factor = scale_factor.max(1.0);
-        drop(guard);
+        let (changed, active_browser) = {
+            let mut guard = self.shared.inner.lock().unwrap();
+            let changed = guard.view_width != width.max(1)
+                || guard.view_height != height.max(1)
+                || (guard.scale_factor - scale_factor.max(1.0)).abs() > 0.01;
+            guard.view_width = width.max(1);
+            guard.view_height = height.max(1);
+            guard.scale_factor = scale_factor.max(1.0);
+            let active = guard
+                .active_tab
+                .and_then(|id| guard.tabs.get(&id).and_then(|tb| tb.browser.clone()));
+            (changed, active)
+        };
 
         if changed {
-            if let Some(browser) = self.shared.browser.lock().unwrap().as_ref() {
+            if let Some(browser) = active_browser {
                 if let Some(host) = browser.host() {
                     host.was_resized();
                 }
@@ -426,43 +585,44 @@ impl CefHost {
         }
     }
 
-    pub fn set_focus(&self, focused: bool) {
-        if let Some(browser) = self.shared.browser.lock().unwrap().as_ref() {
+    fn browser_for(&self, tab_id: TabId) -> Option<Browser> {
+        self.shared
+            .inner
+            .lock()
+            .unwrap()
+            .tabs
+            .get(&tab_id)
+            .and_then(|tb| tb.browser.clone())
+    }
+
+    pub fn set_focus(&self, tab_id: TabId, focused: bool) {
+        if let Some(browser) = self.browser_for(tab_id) {
             if let Some(host) = browser.host() {
                 host.set_focus(i32::from(focused));
             }
         }
     }
 
-    pub fn navigate(&self, url: &str) {
-        if let Some(browser) = self.shared.browser.lock().unwrap().as_ref() {
-            if let Some(frame) = browser.main_frame() {
-                let cef_url = CefString::from(url);
-                frame.load_url(Some(&cef_url));
-            }
-        }
-    }
-
-    pub fn go_back(&self) {
-        if let Some(browser) = self.shared.browser.lock().unwrap().as_ref() {
+    pub fn go_back(&self, tab_id: TabId) {
+        if let Some(browser) = self.browser_for(tab_id) {
             browser.go_back();
         }
     }
 
-    pub fn go_forward(&self) {
-        if let Some(browser) = self.shared.browser.lock().unwrap().as_ref() {
+    pub fn go_forward(&self, tab_id: TabId) {
+        if let Some(browser) = self.browser_for(tab_id) {
             browser.go_forward();
         }
     }
 
-    pub fn reload(&self) {
-        if let Some(browser) = self.shared.browser.lock().unwrap().as_ref() {
+    pub fn reload(&self, tab_id: TabId) {
+        if let Some(browser) = self.browser_for(tab_id) {
             browser.reload();
         }
     }
 
-    pub fn send_mouse_move(&self, x: i32, y: i32, modifiers: u32) {
-        if let Some(browser) = self.shared.browser.lock().unwrap().as_ref() {
+    pub fn send_mouse_move(&self, tab_id: TabId, x: i32, y: i32, modifiers: u32) {
+        if let Some(browser) = self.browser_for(tab_id) {
             if let Some(host) = browser.host() {
                 let ev = MouseEvent { x, y, modifiers };
                 host.send_mouse_move_event(Some(&ev), 0);
@@ -472,6 +632,7 @@ impl CefHost {
 
     pub fn send_mouse_click(
         &self,
+        tab_id: TabId,
         x: i32,
         y: i32,
         button: MouseButtonType,
@@ -479,7 +640,7 @@ impl CefHost {
         click_count: i32,
         modifiers: u32,
     ) {
-        if let Some(browser) = self.shared.browser.lock().unwrap().as_ref() {
+        if let Some(browser) = self.browser_for(tab_id) {
             if let Some(host) = browser.host() {
                 let ev = MouseEvent { x, y, modifiers };
                 host.send_mouse_click_event(Some(&ev), button, i32::from(up), click_count);
@@ -487,8 +648,8 @@ impl CefHost {
         }
     }
 
-    pub fn send_mouse_wheel(&self, x: i32, y: i32, dx: i32, dy: i32, modifiers: u32) {
-        if let Some(browser) = self.shared.browser.lock().unwrap().as_ref() {
+    pub fn send_mouse_wheel(&self, tab_id: TabId, x: i32, y: i32, dx: i32, dy: i32, modifiers: u32) {
+        if let Some(browser) = self.browser_for(tab_id) {
             if let Some(host) = browser.host() {
                 let ev = MouseEvent { x, y, modifiers };
                 host.send_mouse_wheel_event(Some(&ev), dx, dy);
@@ -498,12 +659,13 @@ impl CefHost {
 
     pub fn send_key_event(
         &self,
+        tab_id: TabId,
         pressed: bool,
         windows_vk: i32,
         text_char: Option<char>,
         modifiers: u32,
     ) {
-        if let Some(browser) = self.shared.browser.lock().unwrap().as_ref() {
+        if let Some(browser) = self.browser_for(tab_id) {
             if let Some(host) = browser.host() {
                 let ev = KeyEvent {
                     size: std::mem::size_of::<KeyEvent>(),
@@ -537,21 +699,64 @@ impl CefHost {
         }
     }
 
-    pub fn take_updates(&self) -> CefUpdates {
+    pub fn take_updates(&self) -> Vec<CefTabUpdate> {
         let mut guard = self.shared.inner.lock().unwrap();
-        CefUpdates {
-            frame: guard.latest_frame.take(),
-            title: guard.pending_title.take(),
-            url: guard.pending_url.take(),
-            is_loading: guard.is_loading.take(),
-            cursor: guard.pending_cursor.take(),
+        let active_tab = guard.active_tab;
+        let mut out = Vec::new();
+
+        for (&tab_id, tb) in &mut guard.tabs {
+            let is_active = active_tab == Some(tab_id);
+            let frame = if is_active && tb.frame_dirty {
+                tb.frame_dirty = false;
+                tb.cached_frame.clone()
+            } else {
+                None
+            };
+            let cursor = if is_active && tb.cursor_dirty {
+                tb.cursor_dirty = false;
+                Some(tb.cursor)
+            } else {
+                None
+            };
+            let title = tb.pending_title.take();
+            let url = tb.pending_url.take();
+            let is_loading = tb.is_loading.take();
+
+            if frame.is_some()
+                || cursor.is_some()
+                || title.is_some()
+                || url.is_some()
+                || is_loading.is_some()
+            {
+                out.push(CefTabUpdate {
+                    tab_id,
+                    frame,
+                    title,
+                    url,
+                    is_loading,
+                    cursor,
+                });
+            }
         }
+
+        out
     }
 
     pub fn shutdown(self) {
-        if let Some(browser) = self.shared.browser.lock().unwrap().take() {
-            if let Some(host) = browser.host() {
-                host.close_browser(1);
+        let tabs: Vec<TabBrowser> = self
+            .shared
+            .inner
+            .lock()
+            .unwrap()
+            .tabs
+            .drain()
+            .map(|(_, tb)| tb)
+            .collect();
+        for tb in tabs {
+            if let Some(browser) = tb.browser {
+                if let Some(host) = browser.host() {
+                    host.close_browser(1);
+                }
             }
         }
         shutdown();
@@ -654,9 +859,15 @@ fn map_cef_cursor(kind: CursorType) -> CursorIcon {
         CursorIcon::Wait
     } else if kind == CursorType::HELP {
         CursorIcon::Help
-    } else if kind == CursorType::EASTRESIZE || kind == CursorType::WESTRESIZE || kind == CursorType::EASTWESTRESIZE {
+    } else if kind == CursorType::EASTRESIZE
+        || kind == CursorType::WESTRESIZE
+        || kind == CursorType::EASTWESTRESIZE
+    {
         CursorIcon::ResizeHorizontal
-    } else if kind == CursorType::NORTHRESIZE || kind == CursorType::SOUTHRESIZE || kind == CursorType::NORTHSOUTHRESIZE {
+    } else if kind == CursorType::NORTHRESIZE
+        || kind == CursorType::SOUTHRESIZE
+        || kind == CursorType::NORTHSOUTHRESIZE
+    {
         CursorIcon::ResizeVertical
     } else if kind == CursorType::NOTALLOWED {
         CursorIcon::NotAllowed
