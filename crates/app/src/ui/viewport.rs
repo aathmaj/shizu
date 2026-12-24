@@ -11,7 +11,7 @@ use egui::{
 use crate::config::UiConfig;
 use crate::retro_audio::RetroAudio;
 use crate::storage::{Bookmark, DownloadEntry, HistoryEntry};
-use crate::theme::{Palette, CHROME_RADIUS, SPACING_ITEM};
+use crate::theme::{Palette, CHROME_RADIUS, SPACING_ITEM, VIEWPORT_CARD_RADIUS};
 use crate::ui::internal_pages::{parse_internal_url, show_internal_page, InternalPageState};
 use crate::ui::invaders::InvadersGame;
 use crate::ui::{ContextMenuPopup, FindBarState, UiAction};
@@ -26,6 +26,7 @@ pub fn show_viewport(
     adblock: &AdblockEngine,
     cef_texture: Option<TextureId>,
     webview_cursor: CursorIcon,
+    is_fullscreen: bool,
     bookmarks: &[Bookmark],
     history: &[HistoryEntry],
     downloads: &[DownloadEntry],
@@ -44,12 +45,23 @@ pub fn show_viewport(
         && cef_texture.is_some()
         && active_tab.is_some_and(|t| !t.url.is_empty() && !t.is_discarded());
 
+    let card_inset = if is_fullscreen { 0 } else { 6 };
+    let card_radius = if is_fullscreen {
+        CornerRadius::ZERO
+    } else {
+        CornerRadius::same(VIEWPORT_CARD_RADIUS)
+    };
+
     let frame = if has_opaque_page {
-        Frame::NONE
+        Frame::new()
+            .fill(Color32::TRANSPARENT)
+            .inner_margin(Margin::same(card_inset))
+            .outer_margin(Margin::ZERO)
+            .stroke(Stroke::NONE)
     } else {
         Frame::new()
             .fill(p.viewport_bg)
-            .inner_margin(Margin::ZERO)
+            .inner_margin(Margin::same(card_inset))
             .outer_margin(Margin::ZERO)
             .stroke(Stroke::NONE)
             .corner_radius(CornerRadius::ZERO)
@@ -81,12 +93,18 @@ pub fn show_viewport(
             if !tab.url.is_empty() && !tab.is_discarded() {
                 let (rect, resp) =
                     ui.allocate_exact_size(avail_rect.size(), Sense::click_and_drag());
-                ui.painter().image(
-                    tex_id,
+                ui.put(
                     rect,
-                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                    Color32::WHITE,
+                    egui::Image::new((tex_id, rect.size())).corner_radius(card_radius),
                 );
+                if !is_fullscreen {
+                    ui.painter().rect_stroke(
+                        rect,
+                        card_radius,
+                        Stroke::new(1.0, p.border),
+                        egui::StrokeKind::Inside,
+                    );
+                }
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(webview_cursor);
                 }
@@ -108,13 +126,6 @@ pub fn show_viewport(
                 };
 
                 if tab.url.is_empty() {
-                    ui.label(
-                        RichText::new("STANDBY")
-                            .size(10.5)
-                            .monospace()
-                            .color(p.accent),
-                    );
-                    ui.add_space(6.0);
                     ui.label(
                         RichText::new("New Tab")
                             .size(22.0)

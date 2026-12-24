@@ -8,11 +8,16 @@ use egui::{
     Order, Rect, RichText, Sense, Stroke, TextEdit, Ui, Vec2,
 };
 
-use crate::autocomplete::{show_omnibox_dropdown, OmniboxState, SuggestionKind};
+use crate::autocomplete::{
+    inline_autofill_for, show_omnibox_dropdown, OmniboxState, SuggestionKind,
+};
 use crate::config::UiConfig;
 use crate::favicons::FaviconCache;
-use crate::storage::Bookmark;
-use crate::theme::{lerp_color, Palette, CHROME_RADIUS, SPACING_ITEM, URL_PILL_HEIGHT};
+use crate::storage::{Bookmark, HistoryEntry};
+use crate::theme::{
+    lerp_color, Palette, BOOKMARKS_BAR_HEIGHT, CHROME_RADIUS, MODAL_RADIUS, SPACING_ITEM,
+    URL_PILL_HEIGHT,
+};
 use crate::ui::icons::{self, IconKind};
 use crate::ui::internal_pages::parse_internal_url;
 use crate::ui::{SidebarAnimState, UiAction};
@@ -42,6 +47,7 @@ pub fn show_url_bar(
     config: &UiConfig,
     adblock: &AdblockEngine,
     bookmarks: &[Bookmark],
+    history: &[HistoryEntry],
     p: &Palette,
     url_draft: &mut String,
     focus_url: &mut bool,
@@ -90,7 +96,7 @@ pub fn show_url_bar(
 
     ui.painter().rect(
         pill_rect,
-        CornerRadius::same(CHROME_RADIUS),
+        CornerRadius::same(MODAL_RADIUS),
         p.surface_elevated,
         Stroke::new(1.0, border_color),
         egui::StrokeKind::Inside,
@@ -199,22 +205,33 @@ pub fn show_url_bar(
     );
 
     if has_focus {
-        omnibox.open = true;
-        omnibox.update(
-            ui.ctx(),
-            url_draft,
-            config.search_suggestions,
-            config.search_engine,
-            &config.custom_search_url,
-        );
-        let suggestions = omnibox.combined_suggestions(
-            url_draft,
-            state,
-            bookmarks,
-            &[],
-            config.search_engine,
-            &config.custom_search_url,
-        );
+        omnibox.open = config.autocomplete_enabled;
+        let prev_query = omnibox.last_query.clone();
+        if config.autocomplete_enabled {
+            omnibox.update(
+                ui.ctx(),
+                url_draft,
+                config.search_suggestions,
+                config.search_engine,
+                &config.custom_search_url,
+            );
+        }
+        let suggestions = if config.autocomplete_enabled {
+            omnibox.combined_suggestions(
+                url_draft,
+                state,
+                bookmarks,
+                history,
+                config.search_engine,
+                &config.custom_search_url,
+                config.autocomplete_history,
+                config.autocomplete_bookmarks,
+                config.autocomplete_open_tabs,
+                config.search_suggestions,
+            )
+        } else {
+            Vec::new()
+        };
 
         let down = ui.input(|i| i.key_pressed(Key::ArrowDown));
         let up = ui.input(|i| i.key_pressed(Key::ArrowUp));
@@ -251,6 +268,23 @@ pub fn show_url_bar(
             .desired_width(text_rect.width())
             .show(&mut child);
 
+        let backspace_or_del =
+            ui.input(|i| i.key_pressed(Key::Backspace) || i.key_pressed(Key::Delete));
+        if output.response.changed() && !backspace_or_del && url_draft.len() > prev_query.len() {
+            if let Some(autofilled) = inline_autofill_for(url_draft, &suggestions) {
+                let typed_chars = url_draft.chars().count();
+                *url_draft = autofilled;
+                let full_chars = url_draft.chars().count();
+                let mut te_state = output.state.clone();
+                te_state.cursor.set_char_range(Some(CCursorRange::two(
+                    CCursor::new(typed_chars),
+                    CCursor::new(full_chars),
+                )));
+                te_state.store(ui.ctx(), url_id);
+                omnibox.last_query = url_draft.clone();
+            }
+        }
+
         if (!was_focused && output.response.has_focus()) || select_all_on_focus {
             let mut state = output.state;
             let len = url_draft.chars().count();
@@ -276,10 +310,12 @@ pub fn show_url_bar(
             }
             omnibox.reset();
         } else if !suggestions.is_empty() && omnibox.open {
+            let query_snap = url_draft.clone();
             show_omnibox_dropdown(
                 ui.ctx(),
                 pill_rect,
                 p,
+                &query_snap,
                 &suggestions,
                 omnibox.selected_idx,
                 url_draft,
@@ -291,6 +327,8 @@ pub fn show_url_bar(
         omnibox.open = false;
         let (display, text_color) = if url_draft.is_empty() {
             ("Search or enter URL...".to_owned(), p.text_discarded)
+        } else if config.always_show_full_urls {
+            (url_draft.clone(), p.text_secondary)
         } else {
             (format_display_url(url_draft), p.text_secondary)
         };
@@ -427,7 +465,7 @@ pub fn show_bookmarks_bar(
 ) {
     let pinned: Vec<&Bookmark> = bookmarks.iter().filter(|b| b.pinned_to_bar).collect();
     ui.allocate_ui_with_layout(
-        Vec2::new(ui.available_width(), 24.0),
+        Vec2::new(ui.available_width(), BOOKMARKS_BAR_HEIGHT),
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = SPACING_ITEM;

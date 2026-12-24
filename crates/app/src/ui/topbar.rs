@@ -13,10 +13,10 @@ use egui::{
 use crate::autocomplete::OmniboxState;
 use crate::config::UiConfig;
 use crate::favicons::FaviconCache;
-use crate::storage::{Bookmark, DownloadEntry, DownloadState};
+use crate::storage::{Bookmark, DownloadEntry, DownloadState, HistoryEntry};
 use crate::theme::{
-    ease_out_cubic, lerp_color, Palette, CHROME_RADIUS, NAV_ROW_HEIGHT, SIDEBAR_PADDING,
-    SPACING_ITEM, TAB_ROW_HEIGHT,
+    ease_out_cubic, lerp_color, Palette, CHROME_RADIUS, NAV_TOOLBAR_HEIGHT, SIDEBAR_PADDING,
+    SPACING_ITEM, TAB_ROW_HEIGHT, TAB_STRIP_HEIGHT, URL_PILL_HEIGHT,
 };
 use crate::ui::icons::{self, IconKind};
 use crate::ui::internal_pages::parse_internal_url;
@@ -36,6 +36,7 @@ pub fn show_topbar(
     favicons: &mut FaviconCache,
     favicon_urls: &HashMap<TabId, String>,
     bookmarks: &[Bookmark],
+    history: &[HistoryEntry],
     downloads: &[DownloadEntry],
     url_draft: &mut String,
     focus_url: &mut bool,
@@ -67,7 +68,7 @@ pub fn show_topbar(
 
             // 2. Navigation Toolbar
             ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), NAV_ROW_HEIGHT.max(32.0)),
+                Vec2::new(ui.available_width(), NAV_TOOLBAR_HEIGHT),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.spacing_mut().item_spacing.x = SPACING_ITEM;
@@ -86,19 +87,35 @@ pub fn show_topbar(
                     {
                         actions.push(UiAction::Reload);
                     }
+                    if config.show_home_button
+                        && nav_icon_button(ui, &p, "top_home", "Home", IconKind::Globe).clicked()
+                    {
+                        let target = if config.startup_url.trim().is_empty() {
+                            String::new()
+                        } else {
+                            config.startup_url.clone()
+                        };
+                        actions.push(UiAction::NavigateUrl(target));
+                    }
 
                     // Right-side controls: active download indicator + 3-dots menu
                     let active_dl = downloads.iter().any(|d| d.state == DownloadState::InProgress);
                     let right_reserve = if active_dl { 64.0 } else { 32.0 };
-                    let url_w = (ui.available_width() - right_reserve - SPACING_ITEM).max(160.0);
+                    let raw_url_w = (ui.available_width() - right_reserve - SPACING_ITEM).max(160.0);
+                    let url_w = if config.wide_address_bar {
+                        raw_url_w
+                    } else {
+                        raw_url_w.min(680.0)
+                    };
 
-                    ui.allocate_ui(Vec2::new(url_w, 32.0), |ui| {
+                    ui.allocate_ui(Vec2::new(url_w, URL_PILL_HEIGHT), |ui| {
                         show_url_bar(
                             ui,
                             state,
                             config,
                             adblock,
                             bookmarks,
+                            history,
                             &p,
                             url_draft,
                             focus_url,
@@ -148,8 +165,12 @@ pub fn show_topbar(
             );
 
             // 3. Optional Bookmarks Bar
-            if config.show_bookmarks_bar {
-                ui.add_space(6.0);
+            let is_new_tab = state
+                .active_tab_id()
+                .and_then(|id| state.tab(id))
+                .is_some_and(|t| t.url.is_empty());
+            if config.is_bookmarks_bar_visible(is_new_tab) {
+                ui.add_space(4.0);
                 show_bookmarks_bar(ui, bookmarks, favicons, &p, actions);
             }
 
@@ -203,7 +224,7 @@ fn show_horizontal_tab_strip(
     let tab_w = ((avail_w - SPACING_ITEM * tab_count) / tab_count).clamp(96.0, 200.0);
 
     ui.allocate_ui_with_layout(
-        Vec2::new(ui.available_width(), TAB_ROW_HEIGHT),
+        Vec2::new(ui.available_width(), TAB_STRIP_HEIGHT),
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = SPACING_ITEM;

@@ -13,9 +13,13 @@ pub const BASE_GRID: f32 = 4.0;
 pub const SPACING_ITEM: f32 = 4.0;
 /// 8px uniform vertical gap between major sidebar sections.
 pub const SPACING_SECTION: f32 = 8.0;
-/// 4px corner rounding on every chrome element.
-pub const CHROME_RADIUS: u8 = 4;
-/// 0px sharp corners on the inner webview viewport.
+/// 6px corner rounding on tabs, toolbar buttons, and inputs.
+pub const CHROME_RADIUS: u8 = 6;
+/// 8px corner rounding on modals, popovers, settings cards, and URL bar.
+pub const MODAL_RADIUS: u8 = 8;
+/// 10px corner rounding on the floating live viewport card (0px in fullscreen).
+pub const VIEWPORT_CARD_RADIUS: u8 = 10;
+/// 0px sharp corners for fullscreen edge-to-edge mode.
 #[allow(dead_code)]
 pub const VIEWPORT_RADIUS: u8 = 0;
 
@@ -24,7 +28,12 @@ pub const SIDEBAR_COLLAPSED_WIDTH: f32 = 54.0;
 pub const SIDEBAR_PADDING: f32 = 8.0;
 
 pub const NAV_ROW_HEIGHT: f32 = 28.0;
-pub const URL_PILL_HEIGHT: f32 = 32.0;
+pub const TAB_STRIP_HEIGHT: f32 = 34.0;
+pub const NAV_TOOLBAR_HEIGHT: f32 = 40.0;
+pub const URL_PILL_HEIGHT: f32 = 28.0;
+pub const BOOKMARKS_BAR_HEIGHT: f32 = 28.0;
+#[allow(dead_code)]
+pub const ICON_BUTTON_SIZE: f32 = 28.0;
 pub const ESSENTIAL_HEIGHT: f32 = 36.0;
 pub const TAB_ROW_HEIGHT: f32 = 30.0;
 
@@ -172,7 +181,7 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, accent: AccentPreset) {
     ctx.set_theme(egui_theme);
     ctx.style_mut_of(egui_theme, |style| {
         style.visuals = visuals;
-        style.animation_time = 0.10;
+        style.animation_time = 0.13;
         style.spacing.item_spacing = egui::vec2(BASE_GRID, BASE_GRID);
     });
 }
@@ -227,7 +236,7 @@ pub fn load_fonts(ctx: &egui::Context) {
         "C:\\Windows\\Fonts\\consola.ttf",
     ]);
 
-    let primary_sans = departure_bytes.clone().or(fallback_sans);
+    let primary_sans = fallback_sans.or_else(|| departure_bytes.clone());
     let primary_mono = departure_bytes.or(fallback_mono);
 
     load_font_bytes(ctx, primary_sans, primary_mono);

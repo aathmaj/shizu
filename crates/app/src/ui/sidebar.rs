@@ -13,7 +13,7 @@ use egui::{
 use crate::autocomplete::OmniboxState;
 use crate::config::{TabLayout, UiConfig};
 use crate::favicons::FaviconCache;
-use crate::storage::{Bookmark, DownloadEntry, DownloadState};
+use crate::storage::{Bookmark, DownloadEntry, DownloadState, HistoryEntry};
 use crate::theme::{
     ease_out_cubic, lerp_color, Palette, CHROME_RADIUS, ESSENTIAL_HEIGHT, NAV_ROW_HEIGHT,
     SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_EXPANDED_WIDTH, SIDEBAR_PADDING, SPACING_ITEM,
@@ -34,6 +34,7 @@ pub fn show_sidebar(
     favicons: &mut FaviconCache,
     favicon_urls: &HashMap<TabId, String>,
     bookmarks: &[Bookmark],
+    history: &[HistoryEntry],
     downloads: &[DownloadEntry],
     url_draft: &mut String,
     focus_url: &mut bool,
@@ -88,6 +89,7 @@ pub fn show_sidebar(
                     favicons,
                     favicon_urls,
                     bookmarks,
+                    history,
                     downloads,
                     &p,
                     url_draft,
@@ -131,6 +133,7 @@ fn show_expanded_sidebar(
     favicons: &mut FaviconCache,
     favicon_urls: &HashMap<TabId, String>,
     bookmarks: &[Bookmark],
+    history: &[HistoryEntry],
     downloads: &[DownloadEntry],
     p: &Palette,
     url_draft: &mut String,
@@ -212,6 +215,7 @@ fn show_expanded_sidebar(
         config,
         adblock,
         bookmarks,
+        history,
         p,
         url_draft,
         focus_url,
@@ -220,7 +224,11 @@ fn show_expanded_sidebar(
         actions,
     );
 
-    if config.show_bookmarks_bar {
+    let is_new_tab = state
+        .active_tab_id()
+        .and_then(|id| state.tab(id))
+        .is_some_and(|t| t.url.is_empty());
+    if config.is_bookmarks_bar_visible(is_new_tab) {
         ui.add_space(SPACING_ITEM);
         show_bookmarks_bar(ui, bookmarks, favicons, p, actions);
     }

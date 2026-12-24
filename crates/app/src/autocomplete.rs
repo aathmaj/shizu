@@ -1,11 +1,16 @@
-//! Asynchronous omnibox autocomplete combining local matches and live search suggestions.
+//! Asynchronous omnibox autocomplete with frecency ranking, inline URL autofill,
+//! debounced live suggestions, and bolded match highlighting.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use core::{BrowserState, TabId};
-use egui::{pos2, Area, Color32, Context, CornerRadius, FontId, Frame, Id, Margin, Order, Rect, Stroke, Vec2};
+use egui::text::{LayoutJob, TextFormat, TextWrapping};
+use egui::{
+    pos2, Area, Color32, Context, CornerRadius, FontId, Frame, Id, Margin, Order, Rect, Stroke,
+    Vec2,
+};
 
 use crate::config::SearchEngine;
 use crate::storage::{Bookmark, HistoryEntry};
@@ -25,6 +30,7 @@ const INTERNAL_PAGES: &[(&str, &str)] = &[
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum SuggestionKind {
+    PrimaryAction,
     OpenTab(TabId),
     Bookmark,
     History,
@@ -54,12 +60,46 @@ pub fn parse_opensearch_suggestions(raw: &str) -> Vec<String> {
     };
     items
         .iter()
-        .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
+        .filter_map(|v| {
+            v.as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
         .take(5)
         .collect()
 }
 
-/// Builds instant local suggestions from open tabs, bookmarks, history, and `browser://` pages.
+fn stripped_host_path(url: &str) -> String {
+    let s = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    s.strip_prefix("www.").unwrap_or(s).to_owned()
+}
+
+fn match_score(query_lower: &str, title: &str, url: &str, base_bonus: i32) -> Option<i32> {
+    let title_l = title.to_ascii_lowercase();
+    let url_l = url.to_ascii_lowercase();
+    let host_l = stripped_host_path(&url_l);
+
+    let text_score = if host_l.starts_with(query_lower) || url_l.starts_with(query_lower) {
+        100
+    } else if title_l.starts_with(query_lower) {
+        70
+    } else if host_l.contains(query_lower) || url_l.contains(query_lower) {
+        40
+    } else if title_l.contains(query_lower) {
+        25
+    } else {
+        return None;
+    };
+
+    Some(text_score + base_bonus)
+}
+
+/// Builds frecency-ranked local suggestions from open tabs, bookmarks, history, and `browser://` pages.
+#[allow(dead_code)]
 #[must_use]
 pub fn build_local_suggestions(
     query: &str,
@@ -67,79 +107,144 @@ pub fn build_local_suggestions(
     bookmarks: &[Bookmark],
     history: &[HistoryEntry],
 ) -> Vec<OmniboxSuggestion> {
+    build_local_suggestions_filtered(query, state, bookmarks, history, true, true, true)
+}
+
+/// Builds frecency-ranked local suggestions respecting Settings > Appearance toggles.
+#[must_use]
+pub fn build_local_suggestions_filtered(
+    query: &str,
+    state: &BrowserState,
+    bookmarks: &[Bookmark],
+    history: &[HistoryEntry],
+    include_history: bool,
+    include_bookmarks: bool,
+    include_open_tabs: bool,
+) -> Vec<OmniboxSuggestion> {
     let q = query.trim().to_ascii_lowercase();
     if q.is_empty() {
         return Vec::new();
     }
 
-    let mut out = Vec::new();
+    let mut scored: Vec<(i32, OmniboxSuggestion)> = Vec::new();
     let mut seen_urls = HashSet::new();
 
     for &(title, url) in INTERNAL_PAGES {
-        if title.to_ascii_lowercase().contains(&q) || url.to_ascii_lowercase().contains(&q) {
+        if let Some(score) = match_score(&q, title, url, 15) {
             if seen_urls.insert(url.to_owned()) {
-                out.push(OmniboxSuggestion {
-                    kind: SuggestionKind::Internal,
-                    title: title.to_owned(),
-                    url: url.to_owned(),
-                    display_url: url.to_owned(),
-                });
+                scored.push((
+                    score,
+                    OmniboxSuggestion {
+                        kind: SuggestionKind::Internal,
+                        title: title.to_owned(),
+                        url: url.to_owned(),
+                        display_url: url.to_owned(),
+                    },
+                ));
             }
         }
     }
 
-    for bm in bookmarks {
-        if bm.title.to_ascii_lowercase().contains(&q) || bm.url.to_ascii_lowercase().contains(&q) {
-            if seen_urls.insert(bm.url.clone()) {
-                out.push(OmniboxSuggestion {
-                    kind: SuggestionKind::Bookmark,
-                    title: bm.title.clone(),
-                    url: bm.url.clone(),
-                    display_url: bm.url.clone(),
-                });
+    if include_bookmarks {
+        for bm in bookmarks {
+            if let Some(score) = match_score(&q, &bm.title, &bm.url, 30) {
+                if seen_urls.insert(bm.url.clone()) {
+                    scored.push((
+                        score,
+                        OmniboxSuggestion {
+                            kind: SuggestionKind::Bookmark,
+                            title: bm.title.clone(),
+                            url: bm.url.clone(),
+                            display_url: bm.url.clone(),
+                        },
+                    ));
+                }
             }
-        }
-        if out.len() >= 5 {
-            return out;
         }
     }
 
-    for tab in state.tabs() {
-        if tab.url.is_empty() {
+    if include_open_tabs {
+        for tab in state.tabs() {
+            if tab.url.is_empty() {
+                continue;
+            }
+            if let Some(score) = match_score(&q, &tab.title, &tab.url, 20) {
+                if seen_urls.insert(tab.url.clone()) {
+                    scored.push((
+                        score,
+                        OmniboxSuggestion {
+                            kind: SuggestionKind::OpenTab(tab.id),
+                            title: tab.title.clone(),
+                            url: tab.url.clone(),
+                            display_url: format!("Switch to tab · {}", tab.url),
+                        },
+                    ));
+                }
+            }
+        }
+    }
+
+    if include_history && !history.is_empty() {
+        let mut counts: HashMap<&str, i32> = HashMap::new();
+        for h in history {
+            *counts.entry(h.url.as_str()).or_insert(0) += 1;
+        }
+        let total = history.len().max(1) as f32;
+        for (idx, h) in history.iter().enumerate().rev() {
+            if seen_urls.contains(&h.url) {
+                continue;
+            }
+            let visit_bonus = (counts.get(h.url.as_str()).copied().unwrap_or(1) * 4).min(40);
+            let recency_bonus = (((idx + 1) as f32 / total) * 20.0).round() as i32;
+            if let Some(score) = match_score(&q, &h.title, &h.url, 10 + visit_bonus + recency_bonus) {
+                seen_urls.insert(h.url.clone());
+                scored.push((
+                    score,
+                    OmniboxSuggestion {
+                        kind: SuggestionKind::History,
+                        title: h.title.clone(),
+                        url: h.url.clone(),
+                        display_url: h.url.clone(),
+                    },
+                ));
+            }
+        }
+    }
+
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.into_iter().take(6).map(|(_, s)| s).collect()
+}
+
+/// Returns an inline domain/URL completion (e.g. `you` -> `youtube.com/`) if a local match
+/// starts with the user's typed prefix.
+#[must_use]
+pub fn inline_autofill_for(typed: &str, suggestions: &[OmniboxSuggestion]) -> Option<String> {
+    let q = typed.trim();
+    if q.len() < 2 || q.contains(' ') || q.contains("://") {
+        return None;
+    }
+    let q_lower = q.to_ascii_lowercase();
+
+    for s in suggestions {
+        if matches!(
+            s.kind,
+            SuggestionKind::PrimaryAction | SuggestionKind::Search | SuggestionKind::Internal
+        ) {
             continue;
         }
-        if tab.title.to_ascii_lowercase().contains(&q) || tab.url.to_ascii_lowercase().contains(&q) {
-            if seen_urls.insert(tab.url.clone()) {
-                out.push(OmniboxSuggestion {
-                    kind: SuggestionKind::OpenTab(tab.id),
-                    title: tab.title.clone(),
-                    url: tab.url.clone(),
-                    display_url: format!("Switch to tab · {}", tab.url),
-                });
+        let candidate = stripped_host_path(&s.url);
+        let cand_lower = candidate.to_ascii_lowercase();
+        if cand_lower.starts_with(&q_lower) && candidate.len() > q.len() {
+            // Preserve the user's exact typed prefix case + append the matched suffix
+            if let Some(host_only) = candidate.split('/').next() {
+                if host_only.len() > q.len() && host_only.to_ascii_lowercase().starts_with(&q_lower) {
+                    return Some(format!("{q}{}/", &host_only[q.len()..]));
+                }
             }
-        }
-        if out.len() >= 5 {
-            return out;
+            return Some(format!("{q}{}", &candidate[q.len()..]));
         }
     }
-
-    for h in history {
-        if h.title.to_ascii_lowercase().contains(&q) || h.url.to_ascii_lowercase().contains(&q) {
-            if seen_urls.insert(h.url.clone()) {
-                out.push(OmniboxSuggestion {
-                    kind: SuggestionKind::History,
-                    title: h.title.clone(),
-                    url: h.url.clone(),
-                    display_url: h.url.clone(),
-                });
-            }
-        }
-        if out.len() >= 6 {
-            break;
-        }
-    }
-
-    out
+    None
 }
 
 /// Percent-encodes a query string for HTTP GET requests.
@@ -158,6 +263,15 @@ pub fn encode_query(input: &str) -> String {
     out
 }
 
+fn looks_like_url(raw: &str) -> bool {
+    let t = raw.trim();
+    !t.is_empty()
+        && !t.contains(' ')
+        && (t.contains("://")
+            || t.starts_with("localhost")
+            || (t.contains('.') && !t.ends_with('.')))
+}
+
 /// Mutable omnibox state owned by `BrowserApp`.
 #[derive(Default)]
 pub struct OmniboxState {
@@ -165,17 +279,20 @@ pub struct OmniboxState {
     pub selected_idx: Option<usize>,
     pub last_query: String,
     pub remote_suggestions: Vec<String>,
-    pending_remote: Arc<Mutex<Option<(String, Vec<String>)>>>,
-    in_flight_query: Option<String>,
+    pending_remote: Arc<Mutex<Option<(u64, String, Vec<String>)>>>,
+    generation: u64,
+    pending_debounce: Option<(String, Instant)>,
+    in_flight_gen: Option<u64>,
 }
 
 impl OmniboxState {
     pub fn reset(&mut self) {
         self.open = false;
         self.selected_idx = None;
+        self.pending_debounce = None;
     }
 
-    /// Drains completed background suggestions and triggers a new fetch if `query` changed.
+    /// Drains completed background suggestions and triggers a debounced (~120ms) fetch.
     pub fn update(
         &mut self,
         ctx: &Context,
@@ -188,11 +305,11 @@ impl OmniboxState {
             let mut guard = self.pending_remote.lock().unwrap_or_else(|e| e.into_inner());
             guard.take()
         };
-        if let Some((q, items)) = ready {
-            if self.in_flight_query.as_deref() == Some(q.as_str()) {
-                self.in_flight_query = None;
+        if let Some((res_gen, _q, items)) = ready {
+            if self.in_flight_gen == Some(res_gen) {
+                self.in_flight_gen = None;
             }
-            if q == query.trim() {
+            if res_gen == self.generation {
                 self.remote_suggestions = items;
             }
         }
@@ -201,54 +318,66 @@ impl OmniboxState {
         if trimmed != self.last_query {
             self.last_query = trimmed.to_owned();
             self.selected_idx = None;
+            self.generation = self.generation.wrapping_add(1);
             if trimmed.is_empty() {
                 self.remote_suggestions.clear();
+                self.pending_debounce = None;
                 return;
             }
+            self.pending_debounce = Some((trimmed.to_owned(), Instant::now()));
         }
 
-        if !enabled
-            || trimmed.len() < 2
-            || trimmed.contains("://")
-            || self.in_flight_query.as_deref() == Some(trimmed)
-        {
+        if !enabled || trimmed.len() < 2 || trimmed.contains("://") {
             return;
         }
 
-        let encoded = encode_query(trimmed);
-        let suggest_url = match engine {
-            SearchEngine::BraveSearch => {
-                format!("https://search.brave.com/api/suggest?q={encoded}")
-            }
-            _ => format!("https://duckduckgo.com/ac/?q={encoded}&type=list"),
-        };
-        let _ = custom_template;
+        if let Some((debounced_q, since)) = &self.pending_debounce {
+            if debounced_q == trimmed && since.elapsed() >= Duration::from_millis(120) {
+                let req_gen = self.generation;
+                if self.in_flight_gen == Some(req_gen) {
+                    return;
+                }
+                self.pending_debounce = None;
+                self.in_flight_gen = Some(req_gen);
 
-        self.in_flight_query = Some(trimmed.to_owned());
-        let q_owned = trimmed.to_owned();
-        let pending = Arc::clone(&self.pending_remote);
-        let ctx_clone = ctx.clone();
+                let encoded = encode_query(trimmed);
+                let suggest_url = match engine {
+                    SearchEngine::BraveSearch => {
+                        format!("https://search.brave.com/api/suggest?q={encoded}")
+                    }
+                    _ => format!("https://duckduckgo.com/ac/?q={encoded}&type=list"),
+                };
+                let _ = custom_template;
 
-        std::thread::spawn(move || {
-            let agent = ureq::Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(2)))
-                .build()
-                .new_agent();
-            let items = agent
-                .get(&suggest_url)
-                .call()
-                .ok()
-                .and_then(|r| r.into_body().read_to_string().ok())
-                .map(|body| parse_opensearch_suggestions(&body))
-                .unwrap_or_default();
-            if let Ok(mut guard) = pending.lock() {
-                *guard = Some((q_owned, items));
+                let q_owned = trimmed.to_owned();
+                let pending = Arc::clone(&self.pending_remote);
+                let ctx_clone = ctx.clone();
+
+                std::thread::spawn(move || {
+                    let agent = ureq::Agent::config_builder()
+                        .timeout_global(Some(Duration::from_secs(2)))
+                        .build()
+                        .new_agent();
+                    let items = agent
+                        .get(&suggest_url)
+                        .call()
+                        .ok()
+                        .and_then(|r| r.into_body().read_to_string().ok())
+                        .map(|body| parse_opensearch_suggestions(&body))
+                        .unwrap_or_default();
+                    if let Ok(mut guard) = pending.lock() {
+                        *guard = Some((req_gen, q_owned, items));
+                    }
+                    ctx_clone.request_repaint();
+                });
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(60));
             }
-            ctx_clone.request_repaint();
-        });
+        }
     }
 
-    /// Combines local matches with live search suggestions.
+    /// Combines the instant Enter action row, local frecency matches, and live search suggestions.
+    #[allow(clippy::too_many_arguments)]
     #[must_use]
     pub fn combined_suggestions(
         &self,
@@ -258,13 +387,53 @@ impl OmniboxState {
         history: &[HistoryEntry],
         engine: SearchEngine,
         custom_template: &str,
+        include_history: bool,
+        include_bookmarks: bool,
+        include_open_tabs: bool,
+        include_search: bool,
     ) -> Vec<OmniboxSuggestion> {
-        let mut list = build_local_suggestions(query, state, bookmarks, history);
         let q = query.trim();
-        if !q.is_empty() && !q.contains("://") {
+        if q.is_empty() {
+            return Vec::new();
+        }
+
+        let mut list = Vec::new();
+        let primary = if looks_like_url(q) {
+            OmniboxSuggestion {
+                kind: SuggestionKind::PrimaryAction,
+                title: q.to_owned(),
+                url: q.to_owned(),
+                display_url: "Navigate".to_owned(),
+            }
+        } else {
+            let encoded = encode_query(q);
+            OmniboxSuggestion {
+                kind: SuggestionKind::PrimaryAction,
+                title: q.to_owned(),
+                url: engine.search_url_with_template(&encoded, custom_template),
+                display_url: format!("Search {} for \"{}\"", engine.label(), q),
+            }
+        };
+        list.push(primary);
+
+        let local = build_local_suggestions_filtered(
+            q,
+            state,
+            bookmarks,
+            history,
+            include_history,
+            include_bookmarks,
+            include_open_tabs,
+        );
+        list.extend(local);
+
+        if include_search && !q.contains("://") {
             for s in &self.remote_suggestions {
                 if list.len() >= 8 {
                     break;
+                }
+                if s.eq_ignore_ascii_case(q) {
+                    continue;
                 }
                 let encoded = encode_query(s);
                 let url = engine.search_url_with_template(&encoded, custom_template);
@@ -282,11 +451,87 @@ impl OmniboxState {
     }
 }
 
+fn build_highlighted_job(
+    text: &str,
+    query: &str,
+    base_color: Color32,
+    highlight_color: Color32,
+    max_width: f32,
+) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    job.wrap = TextWrapping::truncate_at_width(max_width);
+    let q = query.trim();
+    if q.is_empty() {
+        job.append(
+            text,
+            0.0,
+            TextFormat {
+                font_id: FontId::proportional(12.5),
+                color: base_color,
+                ..Default::default()
+            },
+        );
+        return job;
+    }
+
+    let text_l = text.to_ascii_lowercase();
+    let q_l = q.to_ascii_lowercase();
+    if let Some(byte_idx) = text_l.find(&q_l) {
+        let end_idx = (byte_idx + q_l.len()).min(text.len());
+        if text.is_char_boundary(byte_idx) && text.is_char_boundary(end_idx) {
+            if byte_idx > 0 {
+                job.append(
+                    &text[..byte_idx],
+                    0.0,
+                    TextFormat {
+                        font_id: FontId::proportional(12.5),
+                        color: base_color,
+                        ..Default::default()
+                    },
+                );
+            }
+            job.append(
+                &text[byte_idx..end_idx],
+                0.0,
+                TextFormat {
+                    font_id: FontId::proportional(12.5),
+                    color: highlight_color,
+                    ..Default::default()
+                },
+            );
+            if end_idx < text.len() {
+                job.append(
+                    &text[end_idx..],
+                    0.0,
+                    TextFormat {
+                        font_id: FontId::proportional(12.5),
+                        color: base_color,
+                        ..Default::default()
+                    },
+                );
+            }
+            return job;
+        }
+    }
+
+    job.append(
+        text,
+        0.0,
+        TextFormat {
+            font_id: FontId::proportional(12.5),
+            color: base_color,
+            ..Default::default()
+        },
+    );
+    job
+}
+
 /// Renders the omnibox suggestion dropdown directly beneath `anchor_rect`.
 pub fn show_omnibox_dropdown(
     ctx: &Context,
     anchor_rect: Rect,
     p: &Palette,
+    query: &str,
     suggestions: &[OmniboxSuggestion],
     selected_idx: Option<usize>,
     url_draft: &mut String,
@@ -297,7 +542,7 @@ pub fn show_omnibox_dropdown(
         return;
     }
 
-    let width = anchor_rect.width().max(300.0).min(540.0);
+    let width = anchor_rect.width().max(340.0).min(600.0);
     let pos = pos2(anchor_rect.left(), anchor_rect.bottom() + 4.0);
 
     Area::new(Id::unique("omnibox_dropdown"))
@@ -305,9 +550,9 @@ pub fn show_omnibox_dropdown(
         .fixed_pos(pos)
         .show(ctx, |ui| {
             Frame::new()
-                .fill(p.surface_elevated)
+                .fill(p.popover_bg)
                 .stroke(Stroke::new(1.0, p.border_contrast))
-                .corner_radius(CornerRadius::same(CHROME_RADIUS))
+                .corner_radius(CornerRadius::same(6))
                 .inner_margin(Margin::same(4))
                 .show(ui, |ui| {
                     ui.set_width(width);
@@ -316,13 +561,13 @@ pub fn show_omnibox_dropdown(
                     for (idx, item) in suggestions.iter().enumerate() {
                         let is_selected = selected_idx == Some(idx);
                         let (row_rect, resp) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), 28.0),
+                            Vec2::new(ui.available_width(), 30.0),
                             egui::Sense::click(),
                         );
                         let hover_t = ui.ctx().animate_bool_with_time(
                             Id::unique(("omni_row", idx)),
                             resp.hovered() || is_selected,
-                            0.08,
+                            0.12,
                         );
                         if hover_t > 0.01 {
                             let bg = if is_selected {
@@ -338,13 +583,25 @@ pub fn show_omnibox_dropdown(
                         }
 
                         let icon = match item.kind {
-                            SuggestionKind::OpenTab(_) => IconKind::Globe,
+                            SuggestionKind::PrimaryAction => {
+                                if looks_like_url(&item.title) {
+                                    IconKind::Globe
+                                } else {
+                                    IconKind::Search
+                                }
+                            }
+                            SuggestionKind::OpenTab(_) => IconKind::ExternalLink,
                             SuggestionKind::Bookmark => IconKind::StarFilled,
                             SuggestionKind::History => IconKind::Clock,
                             SuggestionKind::Internal => IconKind::Sliders,
                             SuggestionKind::Search => IconKind::Search,
                         };
-                        let icon_tint = if is_selected { p.accent } else { p.text_secondary };
+                        let icon_tint = if is_selected || item.kind == SuggestionKind::PrimaryAction
+                        {
+                            p.accent
+                        } else {
+                            p.text_secondary
+                        };
                         icons::paint(
                             ui,
                             pos2((row_rect.left() + 14.0).round(), row_rect.center().y.round()),
@@ -352,23 +609,28 @@ pub fn show_omnibox_dropdown(
                             icon_tint,
                         );
 
-                        let title_left = row_rect.left() + 28.0;
+                        let title_left = row_rect.left() + 30.0;
+                        let max_w = (row_rect.width() - 38.0).max(40.0);
                         let title_clip = Rect::from_min_size(
                             pos2(title_left, row_rect.top()),
-                            Vec2::new((row_rect.width() - 36.0).max(40.0), row_rect.height()),
+                            Vec2::new(max_w, row_rect.height()),
                         );
-                        let title_galley = ui.painter().layout_no_wrap(
-                            format!("{}  ·  {}", item.title, item.display_url),
-                            FontId::proportional(12.0),
+                        let full_text = format!("{}  —  {}", item.title, item.display_url);
+                        let job = build_highlighted_job(
+                            &full_text,
+                            query,
                             if is_selected { p.text_primary } else { p.text_secondary },
+                            p.text_primary,
+                            max_w,
                         );
+                        let galley = ui.painter().layout_job(job);
                         let title_pos = pos2(
                             title_left.round(),
-                            (row_rect.center().y - title_galley.size().y * 0.5).round(),
+                            (row_rect.center().y - galley.size().y * 0.5).round(),
                         );
                         ui.painter()
                             .with_clip_rect(title_clip)
-                            .galley(title_pos, title_galley, p.text_primary);
+                            .galley(title_pos, galley, p.text_primary);
 
                         if resp.clicked() {
                             match item.kind {

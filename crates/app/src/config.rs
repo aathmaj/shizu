@@ -70,6 +70,46 @@ impl TabLayout {
     }
 }
 
+/// Bookmarks bar visibility mode.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BookmarksBarMode {
+    Always,
+    NewTabOnly,
+    #[default]
+    Never,
+}
+
+impl BookmarksBarMode {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Always => "Always show",
+            Self::NewTabOnly => "Only on New Tab",
+            Self::Never => "Never",
+        }
+    }
+}
+
+/// Linux Ozone platform override for Chromium/CEF.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OzonePlatform {
+    #[default]
+    Auto,
+    X11,
+    Wayland,
+}
+
+impl OzonePlatform {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::X11 => "X11 (recommended for Vulkan WebGPU)",
+            Self::Wayland => "Wayland",
+        }
+    }
+}
+
 /// Startup behavior when launching the browser.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StartupBehavior {
@@ -148,11 +188,20 @@ pub struct UiConfig {
     pub startup_behavior: StartupBehavior,
     pub startup_url: String,
     pub show_bookmarks_bar: bool,
+    pub bookmarks_bar_mode: BookmarksBarMode,
+    pub show_home_button: bool,
+    pub autocomplete_enabled: bool,
+    pub autocomplete_history: bool,
+    pub autocomplete_bookmarks: bool,
+    pub autocomplete_open_tabs: bool,
+    pub always_show_full_urls: bool,
+    pub wide_address_bar: bool,
     pub default_zoom_percent: i32,
     pub compact_mode: bool,
     pub search_engine: SearchEngine,
     pub custom_search_url: String,
     pub search_suggestions: bool,
+    pub preferred_language: String,
     pub lru_max_live_tabs: usize,
     pub memory_saver_enabled: bool,
     pub auto_discard_minutes: u32,
@@ -165,6 +214,9 @@ pub struct UiConfig {
     pub custom_download_dir: String,
     pub hardware_accel: bool,
     pub experimental_webgpu: bool,
+    pub ozone_platform: OzonePlatform,
+    pub background_throttling: bool,
+    pub unpacked_extensions: Vec<String>,
     pub site_zoom: HashMap<String, i32>,
 }
 
@@ -177,11 +229,20 @@ impl Default for UiConfig {
             startup_behavior: StartupBehavior::RestoreSession,
             startup_url: String::new(),
             show_bookmarks_bar: false,
+            bookmarks_bar_mode: BookmarksBarMode::Never,
+            show_home_button: false,
+            autocomplete_enabled: true,
+            autocomplete_history: true,
+            autocomplete_bookmarks: true,
+            autocomplete_open_tabs: true,
+            always_show_full_urls: false,
+            wide_address_bar: false,
             default_zoom_percent: 100,
             compact_mode: false,
             search_engine: SearchEngine::DuckDuckGo,
             custom_search_url: String::from("https://duckduckgo.com/?q={q}"),
             search_suggestions: true,
+            preferred_language: String::from("en-US,en;q=0.9"),
             lru_max_live_tabs: 6,
             memory_saver_enabled: true,
             auto_discard_minutes: 30,
@@ -194,12 +255,24 @@ impl Default for UiConfig {
             custom_download_dir: String::new(),
             hardware_accel: true,
             experimental_webgpu: true,
+            ozone_platform: OzonePlatform::Auto,
+            background_throttling: true,
+            unpacked_extensions: Vec::new(),
             site_zoom: HashMap::new(),
         }
     }
 }
 
 impl UiConfig {
+    /// Returns whether the bookmarks bar should be rendered for the current tab state.
+    #[must_use]
+    pub fn is_bookmarks_bar_visible(&self, is_new_tab: bool) -> bool {
+        match self.bookmarks_bar_mode {
+            BookmarksBarMode::Always => true,
+            BookmarksBarMode::NewTabOnly => is_new_tab,
+            BookmarksBarMode::Never => self.show_bookmarks_bar,
+        }
+    }
     /// Returns the effective zoom percentage for `host`, falling back to `default_zoom_percent`.
     #[must_use]
     pub fn zoom_for_host(&self, host: &str) -> i32 {

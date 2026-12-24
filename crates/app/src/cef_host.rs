@@ -73,6 +73,7 @@ pub struct CefTabUpdate {
     pub find_result: Option<FindResult>,
     pub context_menu: Option<ContextMenuInfo>,
     pub favicon_url: Option<String>,
+    pub pointer_lock: Option<bool>,
 }
 
 #[derive(Default)]
@@ -92,6 +93,7 @@ struct TabBrowser {
     pending_find: Option<FindResult>,
     staged_context_menu: Option<ContextMenuInfo>,
     pending_context_menu: Option<ContextMenuInfo>,
+    pending_pointer_lock: Option<bool>,
 }
 
 #[derive(Default)]
@@ -140,6 +142,38 @@ wrap_app! {
                     Some(&CefString::from("renderer-process-limit")),
                     Some(&CefString::from("4")),
                 );
+                for sw in [
+                    "disable-background-networking",
+                    "disable-breakpad",
+                    "disable-domain-reliability",
+                    "disable-sync",
+                    "metrics-recording-only",
+                    "no-pings",
+                ] {
+                    cmd.append_switch(Some(&CefString::from(sw)));
+                }
+                if !cfg.unpacked_extensions.is_empty() {
+                    let joined = cfg.unpacked_extensions.join(",");
+                    cmd.append_switch_with_value(
+                        Some(&CefString::from("load-extension")),
+                        Some(&CefString::from(joined.as_str())),
+                    );
+                }
+                match cfg.ozone_platform {
+                    crate::config::OzonePlatform::Auto => {}
+                    crate::config::OzonePlatform::X11 => {
+                        cmd.append_switch_with_value(
+                            Some(&CefString::from("ozone-platform")),
+                            Some(&CefString::from("x11")),
+                        );
+                    }
+                    crate::config::OzonePlatform::Wayland => {
+                        cmd.append_switch_with_value(
+                            Some(&CefString::from("ozone-platform")),
+                            Some(&CefString::from("wayland")),
+                        );
+                    }
+                }
                 let mut features = String::from(
                     "AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL",
                 );
@@ -147,7 +181,9 @@ wrap_app! {
                     cmd.append_switch(Some(&CefString::from("enable-unsafe-webgpu")));
                     features.push_str(",Vulkan");
                 }
-                if !cfg.hardware_accel {
+                if cfg.hardware_accel {
+                    cmd.append_switch(Some(&CefString::from("enable-gpu-rasterization")));
+                } else {
                     cmd.append_switch(Some(&CefString::from("disable-gpu")));
                 }
                 cmd.append_switch_with_value(
@@ -255,12 +291,20 @@ wrap_render_handler! {
                         clamped_rects
                     };
 
-                    tb.cached_frame = Some(OsrFrame {
-                        width: w,
-                        height: h,
-                        bgra: slice.to_vec(),
-                        dirty_rects: merged_rects,
-                    });
+                    if let Some(frame) = &mut tb.cached_frame {
+                        frame.width = w;
+                        frame.height = h;
+                        frame.bgra.clear();
+                        frame.bgra.extend_from_slice(slice);
+                        frame.dirty_rects = merged_rects;
+                    } else {
+                        tb.cached_frame = Some(OsrFrame {
+                            width: w,
+                            height: h,
+                            bgra: slice.to_vec(),
+                            dirty_rects: merged_rects,
+                        });
+                    }
                     tb.frame_dirty = true;
                 }
                 guard.is_active(self.tab_id)
@@ -352,6 +396,31 @@ wrap_display_handler! {
             }
         }
 
+        fn on_console_message(
+            &self,
+            _browser: Option<&mut Browser>,
+            _level: LogSeverity,
+            message: Option<&CefString>,
+            _source: Option<&CefString>,
+            _line: i32,
+        ) -> i32 {
+            if let Some(msg) = message {
+                let text = msg.to_string();
+                if let Some(rest) = text.strip_prefix("__NIRI_BROWSER_POINTER_LOCK__:") {
+                    let locked = rest.trim() == "1";
+                    {
+                        let mut guard = self.shared.inner.lock().unwrap();
+                        if let Some(tb) = guard.tabs.get_mut(&self.tab_id) {
+                            tb.pending_pointer_lock = Some(locked);
+                        }
+                    }
+                    self.shared.notify_if_active(self.tab_id);
+                    return 1;
+                }
+            }
+            0
+        }
+
         fn on_cursor_change(
             &self,
             _browser: Option<&mut Browser>,
@@ -413,6 +482,15 @@ wrap_load_handler! {
             if url.is_empty() {
                 return;
             }
+
+            // Inject lightweight pointer-lock shim for FPS/3D WebGL apps (e.g. clouds) under CEF OSR.
+            if url.starts_with("http://") || url.starts_with("https://") {
+                let pl_shim = r#"(function(){if(window.__nbPlShim)return;window.__nbPlShim=1;let lockedEl=null;try{Object.defineProperty(document,'pointerLockElement',{configurable:true,get:function(){return lockedEl;}});}catch(_){}const origReq=Element.prototype.requestPointerLock;Element.prototype.requestPointerLock=function(){lockedEl=this;console.debug('__NIRI_BROWSER_POINTER_LOCK__:1');document.dispatchEvent(new Event('pointerlockchange'));if(origReq){try{const r=origReq.apply(this,arguments);if(r&&typeof r.catch==='function')r.catch(()=>{});return r;}catch(_){}}return Promise.resolve();};const origExit=document.exitPointerLock?document.exitPointerLock.bind(document):null;document.exitPointerLock=function(){if(lockedEl!==null){lockedEl=null;console.debug('__NIRI_BROWSER_POINTER_LOCK__:0');document.dispatchEvent(new Event('pointerlockchange'));}if(origExit){try{origExit();}catch(_){}}};window.__nbDispatchLockedMove=function(dx,dy){const target=lockedEl||document;const ev=new MouseEvent('mousemove',{bubbles:true,cancelable:true,view:window,movementX:dx,movementY:dy});try{Object.defineProperty(ev,'movementX',{value:dx});Object.defineProperty(ev,'movementY',{value:dy});}catch(_){}target.dispatchEvent(ev);};})();"#;
+                let pl_code = CefString::from(pl_shim);
+                let pl_url = CefString::from("browser://pointer-lock-shim");
+                frame.execute_java_script(Some(&pl_code), Some(&pl_url), 1);
+            }
+
             let selectors = self.adblock.hidden_css_selectors(&url);
             if selectors.is_empty() {
                 return;
@@ -959,11 +1037,13 @@ impl CefHost {
         if let Some(prev) = prev_browser {
             if let Some(host) = prev.host() {
                 host.was_hidden(1);
+                host.set_windowless_frame_rate(1);
             }
         }
         if let Some(next) = next_browser {
             if let Some(host) = next.host() {
                 host.was_hidden(0);
+                host.set_windowless_frame_rate(60);
                 host.was_resized();
             }
         }
@@ -1161,11 +1241,34 @@ impl CefHost {
         }
     }
 
+    pub fn send_pointer_lock_motion(&self, tab_id: TabId, dx: f64, dy: f64) {
+        if let Some(frame) = self.browser_for(tab_id).and_then(|b| b.main_frame()) {
+            let js = format!("if(window.__nbDispatchLockedMove)window.__nbDispatchLockedMove({dx:.3},{dy:.3});");
+            let code = CefString::from(js.as_str());
+            let url = CefString::from("browser://pointer-lock-motion");
+            frame.execute_java_script(Some(&code), Some(&url), 1);
+        }
+    }
+
+    pub fn exit_pointer_lock(&self, tab_id: TabId) {
+        if let Some(frame) = self.browser_for(tab_id).and_then(|b| b.main_frame()) {
+            let code = CefString::from("if(document.exitPointerLock)document.exitPointerLock();");
+            let url = CefString::from("browser://pointer-lock-exit");
+            frame.execute_java_script(Some(&code), Some(&url), 1);
+        }
+    }
+
+    pub fn load_unpacked_extension(&self, _dir_path: &str) {
+        // CEF 158 Alloy OSR does not expose runtime RequestContext::load_extension;
+        // persisted paths are passed via --load-extension on startup.
+    }
+
     pub fn send_key_event(
         &self,
         tab_id: TabId,
         pressed: bool,
         windows_vk: i32,
+        native_key_code: i32,
         text_char: Option<char>,
         modifiers: u32,
     ) {
@@ -1180,6 +1283,9 @@ impl CefHost {
                     },
                     modifiers,
                     windows_key_code: windows_vk,
+                    native_key_code,
+                    is_system_key: 0,
+                    focus_on_editable_field: 0,
                     ..Default::default()
                 };
                 host.send_key_event(Some(&ev));
@@ -1192,9 +1298,11 @@ impl CefHost {
                             type_: KeyEventType::CHAR,
                             modifiers,
                             windows_key_code: ch as i32,
+                            native_key_code,
                             character: ch as u16,
                             unmodified_character: ch as u16,
-                            ..Default::default()
+                            is_system_key: 0,
+                            focus_on_editable_field: 0,
                         };
                         host.send_key_event(Some(&char_ev));
                     }
@@ -1234,6 +1342,7 @@ impl CefHost {
             let find_result = tb.pending_find.take();
             let context_menu = tb.pending_context_menu.take();
             let favicon_url = tb.pending_favicon_url.take();
+            let pointer_lock = tb.pending_pointer_lock.take();
             let blocked_count = if tb.blocked_dirty {
                 tb.blocked_dirty = false;
                 Some(tb.blocked_count)
@@ -1251,6 +1360,7 @@ impl CefHost {
                 || find_result.is_some()
                 || context_menu.is_some()
                 || favicon_url.is_some()
+                || pointer_lock.is_some()
             {
                 out.push(CefTabUpdate {
                     tab_id,
@@ -1264,6 +1374,7 @@ impl CefHost {
                     find_result,
                     context_menu,
                     favicon_url,
+                    pointer_lock,
                 });
             }
         }

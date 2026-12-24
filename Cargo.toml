@@ -4,6 +4,7 @@ members = [
     "crates/core",
     "crates/adblock",
     "crates/app",
+    "xtask",
 ]
 
 [workspace.package]

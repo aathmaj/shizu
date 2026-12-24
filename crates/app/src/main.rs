@@ -24,10 +24,14 @@ use egui_wgpu::winit::Painter;
 use egui_wgpu::{wgpu, RendererOptions, WgpuConfiguration};
 use egui_winit::winit::application::ApplicationHandler;
 use egui_winit::winit::dpi::LogicalSize;
-use egui_winit::winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use egui_winit::winit::event::{
+    DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent,
+};
 use egui_winit::winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use egui_winit::winit::keyboard::{Key, ModifiersState, NamedKey};
-use egui_winit::winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
+#[cfg(feature = "cef")]
+use egui_winit::winit::platform::scancode::PhysicalKeyExtScancode;
+use egui_winit::winit::window::{CursorGrabMode, Fullscreen, Window, WindowAttributes, WindowId};
 
 #[cfg(feature = "cef")]
 use cef_host::{cef_modifiers, winit_key_to_vk, AppEvent, CefHost};
@@ -99,6 +103,7 @@ struct BrowserApp {
     #[allow(dead_code)]
     last_click: Option<(Instant, f32, f32)>,
     webview_focused: bool,
+    pointer_locked: bool,
     webview_cursor: CursorIcon,
     #[cfg(feature = "cef")]
     cef_texture: Option<NativeOsrTexture>,
@@ -197,6 +202,7 @@ impl BrowserApp {
             left_button_down: false,
             last_click: None,
             webview_focused: false,
+            pointer_locked: false,
             webview_cursor: CursorIcon::Default,
             #[cfg(feature = "cef")]
             cef_texture: None,
@@ -338,6 +344,8 @@ impl BrowserApp {
         let mut frame_to_upload = None;
         let mut offline_trigger: Option<(TabId, String)> = None;
 
+        let mut pointer_lock_req: Option<bool> = None;
+
         for upd in updates {
             if let Some(frame) = upd.frame {
                 if active_id == Some(upd.tab_id) {
@@ -347,6 +355,11 @@ impl BrowserApp {
             if let Some(cursor) = upd.cursor {
                 if active_id == Some(upd.tab_id) {
                     self.webview_cursor = cursor;
+                }
+            }
+            if let Some(pl) = upd.pointer_lock {
+                if active_id == Some(upd.tab_id) {
+                    pointer_lock_req = Some(pl);
                 }
             }
             if let Some(err) = upd.offline_error {
@@ -409,6 +422,14 @@ impl BrowserApp {
                 if let Some(fav_url) = upd.favicon_url {
                     self.favicon_urls.insert(upd.tab_id, fav_url);
                 }
+            }
+        }
+
+        if let Some(pl) = pointer_lock_req {
+            if pl {
+                self.engage_pointer_lock();
+            } else {
+                self.release_pointer_lock(false);
             }
         }
 
@@ -627,6 +648,70 @@ impl BrowserApp {
                 }
                 UiAction::ToggleBookmarksBar => {
                     self.config.show_bookmarks_bar = !self.config.show_bookmarks_bar;
+                    self.config.bookmarks_bar_mode = if self.config.show_bookmarks_bar {
+                        config::BookmarksBarMode::Always
+                    } else {
+                        config::BookmarksBarMode::Never
+                    };
+                    save_settings(&self.config);
+                }
+                UiAction::SetBookmarksBarMode(mode) => {
+                    self.config.bookmarks_bar_mode = mode;
+                    self.config.show_bookmarks_bar = mode == config::BookmarksBarMode::Always;
+                    save_settings(&self.config);
+                }
+                UiAction::ToggleHomeButton => {
+                    self.config.show_home_button = !self.config.show_home_button;
+                    save_settings(&self.config);
+                }
+                UiAction::ToggleAutocompleteEnabled => {
+                    self.config.autocomplete_enabled = !self.config.autocomplete_enabled;
+                    save_settings(&self.config);
+                }
+                UiAction::ToggleAutocompleteHistory => {
+                    self.config.autocomplete_history = !self.config.autocomplete_history;
+                    save_settings(&self.config);
+                }
+                UiAction::ToggleAutocompleteBookmarks => {
+                    self.config.autocomplete_bookmarks = !self.config.autocomplete_bookmarks;
+                    save_settings(&self.config);
+                }
+                UiAction::ToggleAutocompleteOpenTabs => {
+                    self.config.autocomplete_open_tabs = !self.config.autocomplete_open_tabs;
+                    save_settings(&self.config);
+                }
+                UiAction::ToggleAlwaysShowFullUrls => {
+                    self.config.always_show_full_urls = !self.config.always_show_full_urls;
+                    save_settings(&self.config);
+                }
+                UiAction::ToggleWideAddressBar => {
+                    self.config.wide_address_bar = !self.config.wide_address_bar;
+                    save_settings(&self.config);
+                }
+                UiAction::SetPreferredLanguage(lang) => {
+                    self.config.preferred_language = lang;
+                    save_settings(&self.config);
+                }
+                UiAction::SetOzonePlatform(platform) => {
+                    self.config.ozone_platform = platform;
+                    save_settings(&self.config);
+                }
+                UiAction::ToggleBackgroundThrottling => {
+                    self.config.background_throttling = !self.config.background_throttling;
+                    save_settings(&self.config);
+                }
+                UiAction::LoadUnpackedExtension(path) => {
+                    if !self.config.unpacked_extensions.contains(&path) {
+                        self.config.unpacked_extensions.push(path.clone());
+                        save_settings(&self.config);
+                    }
+                    #[cfg(feature = "cef")]
+                    if let Some(cef) = &self.cef_host {
+                        cef.load_unpacked_extension(&path);
+                    }
+                }
+                UiAction::RemoveUnpackedExtension(path) => {
+                    self.config.unpacked_extensions.retain(|p| p != &path);
                     save_settings(&self.config);
                 }
                 UiAction::ToggleTabLayout => {
@@ -1073,6 +1158,37 @@ impl BrowserApp {
         }
     }
 
+    #[cfg_attr(not(feature = "cef"), allow(dead_code))]
+    fn engage_pointer_lock(&mut self) {
+        if let Some(window) = &self.window {
+            let _ = window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
+            window.set_cursor_visible(false);
+        }
+        self.pointer_locked = true;
+        self.focus_webview();
+    }
+
+    fn release_pointer_lock(&mut self, notify_js: bool) {
+        if !self.pointer_locked {
+            return;
+        }
+        self.pointer_locked = false;
+        if let Some(window) = &self.window {
+            let _ = window.set_cursor_grab(CursorGrabMode::None);
+            window.set_cursor_visible(true);
+        }
+        #[cfg(feature = "cef")]
+        if notify_js {
+            if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                cef.exit_pointer_lock(tab_id);
+            }
+        }
+        #[cfg(not(feature = "cef"))]
+        let _ = notify_js;
+    }
+
     fn focus_webview(&mut self) {
         self.webview_focused = true;
         self.egui_ctx.memory_mut(|m| {
@@ -1332,6 +1448,10 @@ impl BrowserApp {
                 return true;
             }
             Key::Named(NamedKey::Escape) => {
+                if self.pointer_locked {
+                    self.release_pointer_lock(true);
+                    return true;
+                }
                 if self.context_menu.is_some() {
                     self.context_menu = None;
                     return true;
@@ -1441,16 +1561,18 @@ impl BrowserApp {
                     cef.send_mouse_wheel(tab_id, vx, vy, dx, dy, mods);
                 }
                 WindowEvent::KeyboardInput { event: key_ev, .. }
-                    if self.webview_focused && !self.egui_ctx.egui_wants_keyboard_input() =>
+                    if self.pointer_locked
+                        || (self.webview_focused && !self.egui_ctx.egui_wants_keyboard_input()) =>
                 {
                     let pressed = key_ev.state == ElementState::Pressed;
                     let vk = winit_key_to_vk(&key_ev.logical_key);
+                    let native_code = key_ev.physical_key.to_scancode().unwrap_or(0) as i32;
                     let ch = key_ev
                         .text
                         .as_ref()
                         .and_then(|s| s.chars().next())
                         .filter(|c| !c.is_control() || *c == '\r' || *c == '\n');
-                    cef.send_key_event(tab_id, pressed, vk, ch, mods);
+                    cef.send_key_event(tab_id, pressed, vk, native_code, ch, mods);
                 }
                 _ => {}
             }
@@ -1507,6 +1629,11 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                 scale,
             ) {
                 Ok(host) => {
+                    for ext in &self.config.unpacked_extensions {
+                        if std::path::Path::new(ext).join("manifest.json").is_file() {
+                            host.load_unpacked_extension(ext);
+                        }
+                    }
                     self.cef_host = Some(host);
                     self.activate_cef_for_current_tab();
                 }
@@ -1528,6 +1655,24 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                 }
             }
         }
+    }
+
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _device_id: DeviceId,
+        event: DeviceEvent,
+    ) {
+        #[cfg(feature = "cef")]
+        if self.pointer_locked && self.webview_focused {
+            if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
+                if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                    cef.send_pointer_lock_motion(tab_id, dx, dy);
+                }
+            }
+        }
+        #[cfg(not(feature = "cef"))]
+        let _ = event;
     }
 
     fn window_event(
@@ -1555,9 +1700,13 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
         }
 
         let mut needs_redraw = false;
-        if let Some(egui_state) = self.egui_state.as_mut() {
-            let resp = egui_state.on_window_event(&window, &event);
-            needs_redraw |= resp.repaint;
+        let skip_egui_for_pointer_lock =
+            self.pointer_locked && matches!(event, WindowEvent::KeyboardInput { .. });
+        if !skip_egui_for_pointer_lock {
+            if let Some(egui_state) = self.egui_state.as_mut() {
+                let resp = egui_state.on_window_event(&window, &event);
+                needs_redraw |= resp.repaint;
+            }
         }
 
         self.handle_viewport_interaction(&event, window.scale_factor() as f32);
@@ -1605,6 +1754,7 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                                 &mut self.favicons,
                                 &self.favicon_urls,
                                 &self.bookmarks,
+                                &self.history,
                                 &self.downloads,
                                 &mut self.url_draft,
                                 &mut self.focus_url,
@@ -1624,6 +1774,7 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                                 &mut self.favicons,
                                 &self.favicon_urls,
                                 &self.bookmarks,
+                                &self.history,
                                 &self.downloads,
                                 &mut self.url_draft,
                                 &mut self.focus_url,
@@ -1635,6 +1786,7 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                             );
                         }
                     }
+                    let is_fullscreen = window.fullscreen().is_some();
                     self.viewport_rect = show_viewport(
                         ui,
                         &self.state,
@@ -1642,6 +1794,7 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                         &self.adblock,
                         tex_id,
                         self.webview_cursor,
+                        is_fullscreen,
                         &self.bookmarks,
                         &self.history,
                         &self.downloads,

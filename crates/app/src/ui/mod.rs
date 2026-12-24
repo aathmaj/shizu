@@ -3,6 +3,7 @@
 pub mod icons;
 pub mod internal_pages;
 pub mod invaders;
+pub mod settings_page;
 pub mod sidebar;
 pub mod topbar;
 pub mod url_bar;
@@ -14,7 +15,10 @@ use std::time::{Duration, Instant};
 use core::{TabId, WorkspaceId};
 use egui::Pos2;
 
-use crate::config::{AccentPreset, SearchEngine, StartupBehavior, TabLayout, ThemeMode};
+use crate::config::{
+    AccentPreset, BookmarksBarMode, OzonePlatform, SearchEngine, StartupBehavior, TabLayout,
+    ThemeMode,
+};
 
 /// Finite ~140ms tab-close vertical shrink + fade entry.
 #[derive(Clone, Debug)]
@@ -117,6 +121,19 @@ pub enum UiAction {
     ToggleCosmeticFiltering,
     UpdateFilterListsNow,
     ToggleBookmarksBar,
+    SetBookmarksBarMode(BookmarksBarMode),
+    ToggleHomeButton,
+    ToggleAutocompleteEnabled,
+    ToggleAutocompleteHistory,
+    ToggleAutocompleteBookmarks,
+    ToggleAutocompleteOpenTabs,
+    ToggleAlwaysShowFullUrls,
+    ToggleWideAddressBar,
+    SetPreferredLanguage(String),
+    SetOzonePlatform(OzonePlatform),
+    ToggleBackgroundThrottling,
+    LoadUnpackedExtension(String),
+    RemoveUnpackedExtension(String),
     ToggleTabLayout,
     SetTabLayout(TabLayout),
     ToggleBookmarkCurrent,
@@ -149,6 +166,7 @@ pub enum UiAction {
         favicons: bool,
         cef_cache: bool,
     },
+    #[allow(dead_code)]
     DiscardIdleNow,
     DiscardTab(TabId),
     ToggleTabProtect(TabId),
