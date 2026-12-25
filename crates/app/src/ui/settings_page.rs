@@ -33,6 +33,7 @@ pub enum SettingsCategory {
     Languages,
     Performance,
     System,
+    Updates,
     About,
 }
 
@@ -49,6 +50,7 @@ impl SettingsCategory {
         Self::Languages,
         Self::Performance,
         Self::System,
+        Self::Updates,
         Self::About,
     ];
 
@@ -65,6 +67,7 @@ impl SettingsCategory {
             Self::Languages => "Languages",
             Self::Performance => "Performance",
             Self::System => "System",
+            Self::Updates => "Updates",
             Self::About => "About",
         }
     }
@@ -82,6 +85,7 @@ impl SettingsCategory {
             Self::Languages => IconKind::Globe,
             Self::Performance => IconKind::Cpu,
             Self::System => IconKind::Gear,
+            Self::Updates => IconKind::Reload,
             Self::About => IconKind::Info,
         }
     }
@@ -320,6 +324,7 @@ fn show_search_results(
             SettingsCategory::Languages => "languages accept language preferred locale",
             SettingsCategory::Performance => "performance memory saver lru live tabs discard idle",
             SettingsCategory::System => "system hardware acceleration webgpu vulkan ozone x11 wayland throttling reset defaults",
+            SettingsCategory::Updates => "updates update all shizu cef runtime version check release",
             SettingsCategory::About => "about version cef adblock gpu diagnostics",
         };
         if hay.contains(q) || cat.label().to_ascii_lowercase().contains(q) {
@@ -373,6 +378,7 @@ fn show_selected_category(
         SettingsCategory::Languages => show_cat_languages(ui, config, p, page_state, actions),
         SettingsCategory::Performance => show_cat_performance(ui, config, p, actions),
         SettingsCategory::System => show_cat_system(ui, config, p, page_state, actions),
+        SettingsCategory::Updates => show_cat_updates(ui, p, actions),
         SettingsCategory::About => show_cat_about(ui, adblock, p, actions),
     }
 }
@@ -1776,6 +1782,99 @@ fn show_cat_system(
             },
         );
     });
+}
+
+fn show_cat_updates(ui: &mut Ui, p: &Palette, actions: &mut Vec<UiAction>) {
+    let updater = ui.ctx().data(|d| {
+        d.get_temp::<crate::updater::UpdaterHandle>(Id::unique("shizu_updater_handle"))
+    });
+    let app_status = updater.as_ref().map(|u| u.app_status()).unwrap_or_default();
+    let cef_status = updater.as_ref().map(|u| u.cef_status()).unwrap_or_default();
+    let any_checking = app_status == crate::updater::UpdateStatus::Checking
+        || cef_status == crate::updater::UpdateStatus::Checking;
+    let available_urls: Vec<String> = [&app_status, &cef_status]
+        .into_iter()
+        .filter_map(|s| match s {
+            crate::updater::UpdateStatus::Available { url, .. } => Some(url.clone()),
+            _ => None,
+        })
+        .collect();
+
+    settings_card(ui, p, |ui| {
+        settings_row(
+            ui,
+            p,
+            "Update all components",
+            Some("Check and update Shizu and the CEF runtime together"),
+            |ui| {
+                let label = if any_checking {
+                    "Checking..."
+                } else if !available_urls.is_empty() {
+                    "Update all"
+                } else {
+                    "Check & update all"
+                };
+                if action_button(ui, p, label, false).clicked() && !any_checking {
+                    if !available_urls.is_empty() {
+                        for u in &available_urls {
+                            actions.push(UiAction::OpenNewTabWithUrl(u.clone()));
+                        }
+                    } else {
+                        actions.push(UiAction::CheckAllUpdates);
+                    }
+                }
+            },
+        );
+        row_divider(ui, p);
+
+        let app_sub = format!(
+            "v{} · {}",
+            crate::updater::CURRENT_APP_VERSION,
+            app_status.summary()
+        );
+        settings_row(ui, p, "Shizu", Some(&app_sub), |ui| {
+            let checking = app_status == crate::updater::UpdateStatus::Checking;
+            if let crate::updater::UpdateStatus::Available { url, .. } = &app_status {
+                if action_button(ui, p, "Update", false).clicked() {
+                    actions.push(UiAction::OpenNewTabWithUrl(url.clone()));
+                }
+                ui.add_space(6.0);
+            }
+            if action_button(ui, p, if checking { "Checking..." } else { "Check" }, false).clicked()
+                && !checking
+            {
+                actions.push(UiAction::CheckAppUpdate);
+            }
+        });
+        row_divider(ui, p);
+
+        let cef_sub = format!(
+            "CEF {} (Alloy OSR) · {}",
+            crate::updater::CURRENT_CEF_VERSION,
+            cef_status.summary()
+        );
+        settings_row(ui, p, "CEF Runtime", Some(&cef_sub), |ui| {
+            let checking = cef_status == crate::updater::UpdateStatus::Checking;
+            if let crate::updater::UpdateStatus::Available { url, .. } = &cef_status {
+                if action_button(ui, p, "Update", false).clicked() {
+                    actions.push(UiAction::OpenNewTabWithUrl(url.clone()));
+                }
+                ui.add_space(6.0);
+            }
+            if action_button(ui, p, if checking { "Checking..." } else { "Check" }, false).clicked()
+                && !checking
+            {
+                actions.push(UiAction::CheckCefUpdate);
+            }
+        });
+    });
+    ui.add_space(12.0);
+    if action_button(ui, p, "Open browser://updates", false).clicked() {
+        actions.push(UiAction::OpenInternal {
+            url: "browser://updates",
+            title: "Updates",
+        });
+    }
 }
 
 fn show_cat_about(

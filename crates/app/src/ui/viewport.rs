@@ -166,6 +166,31 @@ pub fn show_viewport(
                 };
 
                 if tab.url.is_empty() {
+                    // Optional custom New Tab background image (center-cropped cover + dimming scrim)
+                    if !config.new_tab_bg_path.is_empty() {
+                        if let Some(bg_tex) =
+                            new_tab_bg_texture(ui.ctx(), &config.new_tab_bg_path)
+                        {
+                            let card_rect = ui.max_rect();
+                            let uv = cover_uv(card_rect.size(), bg_tex.size_vec2());
+                            ui.painter().image(
+                                bg_tex.id(),
+                                card_rect,
+                                uv,
+                                Color32::WHITE,
+                            );
+                            let dim_a = ((config.new_tab_bg_dim as f32 / 100.0) * 255.0)
+                                .clamp(0.0, 220.0)
+                                .round() as u8;
+                            if dim_a > 0 {
+                                ui.painter().rect_filled(
+                                    card_rect,
+                                    card_radius,
+                                    Color32::from_black_alpha(dim_a),
+                                );
+                            }
+                        }
+                    }
                     if let Some(tex) = shizu_logo_texture(ui.ctx()) {
                         let size = Vec2::splat(96.0);
                         let (raw_rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -278,6 +303,66 @@ pub fn show_viewport(
                                                 }
                                             }
                                         });
+                                        ui.add_space(10.0);
+                                        ui.label(
+                                            RichText::new("Custom background")
+                                                .size(12.5)
+                                                .strong()
+                                                .color(p.text_primary),
+                                        );
+                                        ui.add_space(6.0);
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            if ui
+                                                .add(
+                                                    Button::new(
+                                                        RichText::new("Choose image...")
+                                                            .size(11.5)
+                                                            .color(p.text_primary),
+                                                    )
+                                                    .fill(p.surface_elevated)
+                                                    .stroke(Stroke::new(1.0, p.border_contrast))
+                                                    .corner_radius(CornerRadius::same(6)),
+                                                )
+                                                .clicked()
+                                            {
+                                                actions.push(UiAction::PickNewTabBgImage);
+                                            }
+                                            if !config.new_tab_bg_path.is_empty()
+                                                && ui
+                                                    .add(
+                                                        Button::new(
+                                                            RichText::new("Clear")
+                                                                .size(11.5)
+                                                                .color(p.danger),
+                                                        )
+                                                        .fill(p.surface_elevated)
+                                                        .stroke(Stroke::new(1.0, p.border))
+                                                        .corner_radius(CornerRadius::same(6)),
+                                                    )
+                                                    .clicked()
+                                            {
+                                                actions.push(UiAction::SetNewTabBgPath(
+                                                    String::new(),
+                                                ));
+                                            }
+                                        });
+                                        if !config.new_tab_bg_path.is_empty() {
+                                            ui.add_space(6.0);
+                                            let mut dim = config.new_tab_bg_dim as i32;
+                                            if ui
+                                                .add(
+                                                    egui::Slider::new(&mut dim, 0..=85)
+                                                        .text("Dim")
+                                                        .suffix("%"),
+                                                )
+                                                .changed()
+                                            {
+                                                actions.push(UiAction::SetNewTabBgDim(
+                                                    dim.clamp(0, 85) as u8,
+                                                ));
+                                            }
+                                        }
                                         ui.add_space(10.0);
                                         if ui.add(
                                             Button::new(RichText::new("Manage more settings").size(12.0).color(p.accent))
@@ -726,6 +811,59 @@ pub fn show_external_protocol_modal(
                     });
                 });
         });
+}
+
+fn cover_uv(box_size: Vec2, img_size: Vec2) -> Rect {
+    if box_size.x <= 0.0 || box_size.y <= 0.0 || img_size.x <= 0.0 || img_size.y <= 0.0 {
+        return Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    }
+    let box_aspect = box_size.x / box_size.y;
+    let img_aspect = img_size.x / img_size.y;
+    if img_aspect > box_aspect {
+        let frac = (box_aspect / img_aspect).clamp(0.0, 1.0);
+        let pad = (1.0 - frac) * 0.5;
+        Rect::from_min_max(pos2(pad, 0.0), pos2(1.0 - pad, 1.0))
+    } else {
+        let frac = (img_aspect / box_aspect).clamp(0.0, 1.0);
+        let pad = (1.0 - frac) * 0.5;
+        Rect::from_min_max(pos2(0.0, pad), pos2(1.0, 1.0 - pad))
+    }
+}
+
+fn new_tab_bg_texture(ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
+    let key = Id::unique("new_tab_bg_tex");
+    let cached = ctx.data(|d| d.get_temp::<(String, egui::TextureHandle)>(key));
+    if let Some((cached_path, tex)) = cached {
+        if cached_path == path {
+            return Some(tex);
+        }
+    }
+    // Decode PNG natively; for JPG/WebP convert via ffmpeg/magick to PNG bytes if installed.
+    let img = match image::open(path) {
+        Ok(i) => i.into_rgba8(),
+        Err(_) => {
+            let png_bytes = std::process::Command::new("ffmpeg")
+                .args(["-loglevel", "quiet", "-i", path, "-f", "image2pipe", "-vcodec", "png", "-"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success() && !o.stdout.is_empty())
+                .map(|o| o.stdout)
+                .or_else(|| {
+                    std::process::Command::new("magick")
+                        .args([path, "png:-"])
+                        .output()
+                        .ok()
+                        .filter(|o| o.status.success() && !o.stdout.is_empty())
+                        .map(|o| o.stdout)
+                })?;
+            image::load_from_memory(&png_bytes).ok()?.into_rgba8()
+        }
+    };
+    let size = [img.width() as usize, img.height() as usize];
+    let color_img = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+    let tex = ctx.load_texture("new_tab_bg", color_img, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(key, (path.to_owned(), tex.clone())));
+    Some(tex)
 }
 
 pub(crate) fn shizu_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {

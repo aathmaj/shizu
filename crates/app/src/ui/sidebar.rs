@@ -2354,6 +2354,7 @@ pub(crate) fn internal_tab_icon(url: &str) -> IconKind {
         Some(crate::ui::internal_pages::InternalPage::Discards) => IconKind::Cpu,
         Some(crate::ui::internal_pages::InternalPage::Gpu) => IconKind::Cpu,
         Some(crate::ui::internal_pages::InternalPage::About) => IconKind::Info,
+        Some(crate::ui::internal_pages::InternalPage::Updates) => IconKind::Reload,
         Some(crate::ui::internal_pages::InternalPage::Invaders) => IconKind::Cpu,
         None => IconKind::Globe,
     }

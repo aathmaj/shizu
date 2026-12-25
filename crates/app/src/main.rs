@@ -1574,6 +1574,24 @@ impl BrowserApp {
                 UiAction::CheckCefUpdate => {
                     self.updater.check_cef(self.egui_ctx.clone());
                 }
+                UiAction::CheckAllUpdates => {
+                    self.updater.check_app(self.egui_ctx.clone());
+                    self.updater.check_cef(self.egui_ctx.clone());
+                }
+                UiAction::SetNewTabBgPath(path) => {
+                    self.config.new_tab_bg_path = path;
+                    save_settings(&self.config);
+                }
+                UiAction::SetNewTabBgDim(dim) => {
+                    self.config.new_tab_bg_dim = dim.min(85);
+                    save_settings(&self.config);
+                }
+                UiAction::PickNewTabBgImage => {
+                    if let Some(chosen) = pick_image_file_native() {
+                        self.config.new_tab_bg_path = chosen;
+                        save_settings(&self.config);
+                    }
+                }
                 UiAction::RespondJsDialog { id, accept, input } => {
                     self.js_dialog = None;
                     #[cfg(feature = "cef")]
@@ -2599,9 +2617,47 @@ fn internal_title(url: &str) -> String {
         Some(ui::internal_pages::InternalPage::Discards) => "Tab Discards".to_owned(),
         Some(ui::internal_pages::InternalPage::Gpu) => "GPU & System".to_owned(),
         Some(ui::internal_pages::InternalPage::About) => "Internal URLs".to_owned(),
+        Some(ui::internal_pages::InternalPage::Updates) => "Updates".to_owned(),
         Some(ui::internal_pages::InternalPage::Invaders) => "Invaders".to_owned(),
         None => url.to_owned(),
     }
+}
+
+fn pick_image_file_native() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = std::process::Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--title=Choose New Tab Background",
+                "--file-filter=Images | *.png *.jpg *.jpeg *.webp",
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                if !s.is_empty() {
+                    return Some(s);
+                }
+            }
+        }
+        if let Ok(out) = std::process::Command::new("kdialog")
+            .args([
+                "--getopenfilename",
+                ".",
+                "*.png *.jpg *.jpeg *.webp | Images",
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                if !s.is_empty() {
+                    return Some(s);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn percent_encode_query(input: &str) -> String {

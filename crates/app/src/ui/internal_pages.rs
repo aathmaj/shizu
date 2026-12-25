@@ -29,6 +29,7 @@ pub enum InternalPage {
     Discards,
     Gpu,
     About,
+    Updates,
     Extensions,
     Invaders,
 }
@@ -49,6 +50,7 @@ pub fn parse_internal_url(url: &str) -> Option<InternalPage> {
         "discards" => Some(InternalPage::Discards),
         "gpu" => Some(InternalPage::Gpu),
         "about" | "chrome-urls" | "urls" => Some(InternalPage::About),
+        "updates" => Some(InternalPage::Updates),
         "invaders" | "dino" => Some(InternalPage::Invaders),
         _ => None,
     }
@@ -256,6 +258,9 @@ pub fn show_internal_page(
                         }
                         InternalPage::About => {
                             show_about(ui, p, actions);
+                        }
+                        InternalPage::Updates => {
+                            show_updates_page(ui, p, actions);
                         }
                         InternalPage::Extensions => {
                             show_extensions_page(ui, config, p, page_state, actions);
@@ -1777,6 +1782,142 @@ fn show_extensions_page(
     }
 }
 
+fn show_updates_page(ui: &mut Ui, p: &Palette, actions: &mut Vec<UiAction>) {
+    let updater = ui.ctx().data(|d| {
+        d.get_temp::<crate::updater::UpdaterHandle>(Id::unique("shizu_updater_handle"))
+    });
+    let app_status = updater.as_ref().map(|u| u.app_status()).unwrap_or_default();
+    let cef_status = updater.as_ref().map(|u| u.cef_status()).unwrap_or_default();
+    let any_checking = app_status == crate::updater::UpdateStatus::Checking
+        || cef_status == crate::updater::UpdateStatus::Checking;
+    let available_urls: Vec<String> = [&app_status, &cef_status]
+        .into_iter()
+        .filter_map(|s| match s {
+            crate::updater::UpdateStatus::Available { url, .. } => Some(url.clone()),
+            _ => None,
+        })
+        .collect();
+
+    // Header row with "Updates" title + "Update all" primary button
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(
+                RichText::new("Updates")
+                    .size(20.0)
+                    .strong()
+                    .color(p.text_primary),
+            );
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new("Manage browser and Chromium Embedded Framework runtime updates")
+                    .size(12.5)
+                    .color(p.text_secondary),
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            let btn_label = if any_checking {
+                "Checking..."
+            } else if !available_urls.is_empty() {
+                "Update all"
+            } else {
+                "Check & update all"
+            };
+            if pill_btn(ui, p, btn_label, !available_urls.is_empty()).clicked() && !any_checking {
+                if !available_urls.is_empty() {
+                    for u in &available_urls {
+                        actions.push(UiAction::OpenNewTabWithUrl(u.clone()));
+                    }
+                } else {
+                    actions.push(UiAction::CheckAllUpdates);
+                }
+            }
+        });
+    });
+    ui.add_space(16.0);
+
+    // 1. Shizu Browser card
+    section_card(ui, p, |ui| {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new("Shizu Browser")
+                        .size(14.5)
+                        .strong()
+                        .color(p.text_primary),
+                );
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Installed: v{} · {}",
+                        crate::updater::CURRENT_APP_VERSION,
+                        app_status.summary()
+                    ))
+                    .size(12.0)
+                    .color(p.text_secondary),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                let checking = app_status == crate::updater::UpdateStatus::Checking;
+                if let crate::updater::UpdateStatus::Available { url, .. } = &app_status {
+                    if pill_btn(ui, p, "Update", true).clicked() {
+                        actions.push(UiAction::OpenNewTabWithUrl(url.clone()));
+                    }
+                    ui.add_space(6.0);
+                }
+                if pill_btn(ui, p, if checking { "Checking..." } else { "Check" }, false).clicked()
+                    && !checking
+                {
+                    actions.push(UiAction::CheckAppUpdate);
+                }
+            });
+        });
+        if let crate::updater::UpdateStatus::Available { notes, .. } = &app_status {
+            if !notes.is_empty() {
+                ui.add_space(8.0);
+                ui.label(RichText::new(notes).size(11.5).color(p.text_secondary));
+            }
+        }
+    });
+
+    // 2. CEF Runtime card
+    section_card(ui, p, |ui| {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new("CEF Runtime (Chromium Embedded Framework)")
+                        .size(14.5)
+                        .strong()
+                        .color(p.text_primary),
+                );
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Installed: {} (Alloy OSR) · {}",
+                        crate::updater::CURRENT_CEF_VERSION,
+                        cef_status.summary()
+                    ))
+                    .size(12.0)
+                    .color(p.text_secondary),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                let checking = cef_status == crate::updater::UpdateStatus::Checking;
+                if let crate::updater::UpdateStatus::Available { url, .. } = &cef_status {
+                    if pill_btn(ui, p, "Update", true).clicked() {
+                        actions.push(UiAction::OpenNewTabWithUrl(url.clone()));
+                    }
+                    ui.add_space(6.0);
+                }
+                if pill_btn(ui, p, if checking { "Checking..." } else { "Check" }, false).clicked()
+                    && !checking
+                {
+                    actions.push(UiAction::CheckCefUpdate);
+                }
+            });
+        });
+    });
+}
+
 fn show_about(ui: &mut Ui, p: &Palette, actions: &mut Vec<UiAction>) {
     page_header(ui, p, "INDEX // INTERNAL", "Shizu Internal URLs");
     section_card(ui, p, |ui| {
@@ -1789,6 +1930,7 @@ fn show_about(ui: &mut Ui, p: &Palette, actions: &mut Vec<UiAction>) {
             ("browser://discards", "Live tab memory & LRU discard controls"),
             ("browser://gpu", "GPU & WebGPU diagnostic status"),
             ("browser://about", "This internal URL index (chrome://chrome-urls)"),
+            ("browser://updates", "Check & update Shizu and CEF runtime"),
         ] {
             ui.horizontal(|ui| {
                 if pill_btn(ui, p, url, false).clicked() {

@@ -271,6 +271,10 @@ pub enum UiAction {
     ClearAllSitePermissions,
     CheckAppUpdate,
     CheckCefUpdate,
+    CheckAllUpdates,
+    SetNewTabBgPath(String),
+    SetNewTabBgDim(u8),
+    PickNewTabBgImage,
     RespondJsDialog {
         id: u64,
         accept: bool,
