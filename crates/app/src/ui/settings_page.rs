@@ -191,13 +191,14 @@ pub fn show_settings_page(
                                 ui.add_space(2.0);
                             }
 
-                            let remaining = (ui.available_height() - 16.0).max(12.0);
-                            ui.add_space(remaining);
-                            ui.label(
-                                RichText::new("v0.1.0 · CEF 158.0.7")
-                                    .size(11.5)
-                                    .color(p.text_discarded),
-                            );
+                            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new("v0.1.0 · CEF 158.0.7")
+                                        .size(11.5)
+                                        .color(p.text_discarded),
+                                );
+                            });
                         });
                 },
             );

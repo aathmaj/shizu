@@ -123,7 +123,8 @@ impl Palette {
         }
     }
 
-    /// Returns the effective palette for `config`, applying any loaded Firefox Color theme from `ctx`.
+    /// Returns the effective palette for `config`, applying any loaded Firefox Color theme from `ctx`
+    /// or harmonizing menu/popover surfaces and default accent with the active `GradientTheme`.
     #[must_use]
     pub fn for_ctx(ctx: &egui::Context, config: &crate::config::UiConfig) -> Self {
         let base = Self::for_mode(config.theme, config.accent).with_blur(config.window_blur);
@@ -132,7 +133,32 @@ impl Palette {
         }) {
             return fx.apply_to_palette(base);
         }
+        if base.is_dark {
+            return base.with_gradient(config.gradient_theme, config.accent);
+        }
         base
+    }
+
+    /// Tints popover menus and (when using `AccentPreset::Default`) the accent color
+    /// to harmonize with the active Zen `GradientTheme`.
+    #[must_use]
+    pub fn with_gradient(mut self, gradient: GradientTheme, preset: AccentPreset) -> Self {
+        let (pop, acc) = match gradient {
+            GradientTheme::WarmDusk => ([0x2B, 0x20, 0x1D], [0xE8, 0x9B, 0x6E]),
+            GradientTheme::SlateLavender => ([0x3C, 0x37, 0x48], [0xB8, 0xA8, 0xEA]),
+            GradientTheme::NordFrost => ([0x21, 0x29, 0x36], [0x7C, 0xB0, 0xF0]),
+            GradientTheme::Moss => ([0x20, 0x2B, 0x25], [0x7E, 0xC9, 0xA6]),
+            GradientTheme::Rosewood => ([0x2E, 0x1E, 0x26], [0xE5, 0x94, 0xAE]),
+            GradientTheme::Obsidian => ([0x18, 0x19, 0x1F], [0x6E, 0xA8, 0xFE]),
+            GradientTheme::None => return self,
+        };
+        let alpha = self.popover_bg.a();
+        self.popover_bg = Color32::from_rgba_unmultiplied(pop[0], pop[1], pop[2], alpha);
+        if preset == AccentPreset::Default {
+            self.accent = Color32::from_rgb(acc[0], acc[1], acc[2]);
+            self.border_contrast = Color32::from_rgba_unmultiplied(acc[0], acc[1], acc[2], 120);
+        }
+        self
     }
 
     /// Returns an opaque variant when `enabled` is `false`, or preserves translucency when `true`.
