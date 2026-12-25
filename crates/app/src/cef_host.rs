@@ -206,7 +206,22 @@ wrap_app! {
                         Some(&CefString::from(joined.as_str())),
                     );
                 }
+                let has_x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
+                let is_wayland_session =
+                    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+                let use_x11_for_vulkan = cfg.experimental_webgpu
+                    && cfg.ozone_platform == crate::config::OzonePlatform::Auto
+                    && is_wayland_session
+                    && has_x11;
                 match cfg.ozone_platform {
+                    crate::config::OzonePlatform::Auto if use_x11_for_vulkan => {
+                        // CEF renders windowless (OSR); use X11/XWayland when Vulkan is enabled
+                        // so WebGPU and WebGL contexts initialize cleanly instead of failing under Wayland.
+                        cmd.append_switch_with_value(
+                            Some(&CefString::from("ozone-platform")),
+                            Some(&CefString::from("x11")),
+                        );
+                    }
                     crate::config::OzonePlatform::Auto => {}
                     crate::config::OzonePlatform::X11 => {
                         cmd.append_switch_with_value(
@@ -224,9 +239,15 @@ wrap_app! {
                 let mut features = String::from(
                     "AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL",
                 );
+                let allow_vulkan = cfg.experimental_webgpu
+                    && (cfg.ozone_platform == crate::config::OzonePlatform::X11
+                        || use_x11_for_vulkan
+                        || !is_wayland_session);
                 if cfg.experimental_webgpu {
                     cmd.append_switch(Some(&CefString::from("enable-unsafe-webgpu")));
-                    features.push_str(",Vulkan");
+                    if allow_vulkan {
+                        features.push_str(",Vulkan");
+                    }
                 }
                 if cfg.hardware_accel {
                     cmd.append_switch(Some(&CefString::from("enable-gpu-rasterization")));
