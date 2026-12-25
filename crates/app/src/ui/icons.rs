@@ -55,6 +55,10 @@ pub enum IconKind {
     Check,
     Terminal,
     Pencil,
+    PuzzlePiece,
+    PushPin,
+    PushPinSlash,
+    Warning,
 }
 
 impl IconKind {
@@ -108,6 +112,10 @@ impl IconKind {
             Self::Check => "\u{e182}",        // check
             Self::Terminal => "\u{e480}",     // terminal
             Self::Pencil => "\u{e3ae}",       // pencil
+            Self::PuzzlePiece => "\u{e596}",  // puzzle-piece
+            Self::PushPin => "\u{e3e2}",      // push-pin
+            Self::PushPinSlash => "\u{e3e4}", // push-pin-slash
+            Self::Warning => "\u{e4e0}",      // warning
         }
     }
 }

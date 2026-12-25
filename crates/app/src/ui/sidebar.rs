@@ -2126,6 +2126,7 @@ pub(crate) fn internal_tab_icon(url: &str) -> IconKind {
     }
     match parse_internal_url(url) {
         Some(crate::ui::internal_pages::InternalPage::Settings) => IconKind::Gear,
+        Some(crate::ui::internal_pages::InternalPage::Extensions) => IconKind::PuzzlePiece,
         Some(crate::ui::internal_pages::InternalPage::Bookmarks) => IconKind::Star,
         Some(crate::ui::internal_pages::InternalPage::History) => IconKind::Clock,
         Some(crate::ui::internal_pages::InternalPage::Downloads) => IconKind::Download,

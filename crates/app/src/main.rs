@@ -914,6 +914,38 @@ impl BrowserApp {
                 }
                 UiAction::RemoveUnpackedExtension(path) => {
                     self.config.unpacked_extensions.retain(|p| p != &path);
+                    self.config.pinned_extensions.retain(|p| p != &path);
+                    self.config.disabled_extensions.retain(|p| p != &path);
+                    save_settings(&self.config);
+                }
+                UiAction::TogglePinExtension(path) => {
+                    if self.config.pinned_extensions.contains(&path) {
+                        self.config.pinned_extensions.retain(|p| p != &path);
+                    } else {
+                        self.config.pinned_extensions.push(path);
+                    }
+                    save_settings(&self.config);
+                }
+                UiAction::ToggleEnableExtension(path) => {
+                    if self.config.disabled_extensions.contains(&path) {
+                        self.config.disabled_extensions.retain(|p| p != &path);
+                    } else {
+                        self.config.disabled_extensions.push(path);
+                    }
+                    save_settings(&self.config);
+                }
+                UiAction::SetMemorySaverMode(mode) => {
+                    self.config.memory_saver_mode = mode;
+                    self.config.auto_discard_minutes = mode.discard_minutes();
+                    self.config.lru_max_live_tabs = mode.max_live_tabs();
+                    save_settings(&self.config);
+                }
+                UiAction::TogglePreloadPages => {
+                    self.config.preload_pages = !self.config.preload_pages;
+                    save_settings(&self.config);
+                }
+                UiAction::SetCpuPerfTierOverride(tier) => {
+                    self.config.cpu_perf_tier_override = tier;
                     save_settings(&self.config);
                 }
                 UiAction::ToggleTabLayout => {
@@ -2457,6 +2489,7 @@ fn normalize_or_search_url(raw: &str, engine: SearchEngine) -> String {
 fn internal_title(url: &str) -> String {
     match parse_internal_url(url) {
         Some(ui::internal_pages::InternalPage::Settings) => "Settings".to_owned(),
+        Some(ui::internal_pages::InternalPage::Extensions) => "Extensions".to_owned(),
         Some(ui::internal_pages::InternalPage::Bookmarks) => "Bookmarks".to_owned(),
         Some(ui::internal_pages::InternalPage::History) => "History".to_owned(),
         Some(ui::internal_pages::InternalPage::Downloads) => "Downloads".to_owned(),

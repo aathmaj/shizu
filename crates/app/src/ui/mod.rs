@@ -84,6 +84,9 @@ pub struct SidebarAnimState {
     pub essential_edit: Option<EssentialEditState>,
     pub tab_groups: Vec<TabGroup>,
     pub next_group_id: u64,
+    pub extensions_popover_open: bool,
+    pub extensions_popover_anchor: Option<egui::Rect>,
+    pub extensions_menu_for: Option<String>,
 }
 
 impl SidebarAnimState {
@@ -190,6 +193,11 @@ pub enum UiAction {
     ToggleBackgroundThrottling,
     LoadUnpackedExtension(String),
     RemoveUnpackedExtension(String),
+    TogglePinExtension(String),
+    ToggleEnableExtension(String),
+    SetMemorySaverMode(crate::config::MemorySaverMode),
+    TogglePreloadPages,
+    SetCpuPerfTierOverride(crate::config::CpuPerfTierOverride),
     ToggleTabLayout,
     SetTabLayout(TabLayout),
     ToggleBookmarkCurrent,
@@ -207,8 +215,10 @@ pub enum UiAction {
     SetSearchEngine(SearchEngine),
     SetCustomSearchUrl(String),
     ToggleSearchSuggestions,
+    #[allow(dead_code)]
     SetLruLimit(usize),
     ToggleMemorySaver,
+    #[allow(dead_code)]
     SetAutoDiscardMinutes(u32),
     ToggleDoNotTrack,
     ToggleHttpsFirst,

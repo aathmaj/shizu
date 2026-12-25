@@ -191,8 +191,14 @@ wrap_app! {
                 ] {
                     cmd.append_switch(Some(&CefString::from(sw)));
                 }
-                if !cfg.unpacked_extensions.is_empty() {
-                    let joined = cfg.unpacked_extensions.join(",");
+                let enabled_exts: Vec<&str> = cfg
+                    .unpacked_extensions
+                    .iter()
+                    .filter(|p| !cfg.disabled_extensions.contains(*p))
+                    .map(String::as_str)
+                    .collect();
+                if !enabled_exts.is_empty() {
+                    let joined = enabled_exts.join(",");
                     cmd.append_switch_with_value(
                         Some(&CefString::from("load-extension")),
                         Some(&CefString::from(joined.as_str())),

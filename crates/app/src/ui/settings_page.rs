@@ -1350,7 +1350,7 @@ fn show_cat_extensions(
             ui,
             p,
             "Unpacked extensions (CEF Alloy OSR)",
-            Some("Passed via --load-extension on startup (restart required). Chrome Web Store toolbar popups are not supported under Alloy OSR."),
+            Some("Passed via --load-extension on startup (restart required). Manage pins & permissions from the toolbar puzzle icon."),
             |ui| {
                 if action_button(ui, p, "Load unpacked", false).clicked() {
                     let path = page_state.extension_path_draft.trim().to_owned();
@@ -1379,13 +1379,43 @@ fn show_cat_extensions(
         }
         for ext_path in &config.unpacked_extensions {
             row_divider(ui, p);
-            settings_row(ui, p, ext_path, Some("Enabled unpacked extension"), |ui| {
+            let info = crate::config::read_extension_manifest(ext_path);
+            let is_disabled = config.disabled_extensions.contains(ext_path);
+            let is_pinned = config.pinned_extensions.contains(ext_path);
+            let subtitle = if !info.description.is_empty() {
+                format!("v{} · MV{} · {}", info.version, info.manifest_version, info.description)
+            } else {
+                format!("v{} · MV{} · {}", info.version, info.manifest_version, ext_path)
+            };
+            settings_row(ui, p, &info.name, Some(&subtitle), |ui| {
                 if action_button(ui, p, "Remove", true).clicked() {
                     actions.push(UiAction::RemoveUnpackedExtension(ext_path.clone()));
+                }
+                ui.add_space(6.0);
+                if action_button(
+                    ui,
+                    p,
+                    if is_pinned { "Unpin" } else { "Pin" },
+                    false,
+                )
+                .clicked()
+                {
+                    actions.push(UiAction::TogglePinExtension(ext_path.clone()));
+                }
+                ui.add_space(6.0);
+                if pill_toggle(ui, p, ("ext_en_tog", ext_path.as_str()), !is_disabled).clicked() {
+                    actions.push(UiAction::ToggleEnableExtension(ext_path.clone()));
                 }
             });
         }
     });
+    ui.add_space(12.0);
+    if action_button(ui, p, "Open full extensions page (browser://extensions)", false).clicked() {
+        actions.push(UiAction::OpenInternal {
+            url: "browser://extensions",
+            title: "Extensions",
+        });
+    }
 }
 
 fn show_cat_downloads(
@@ -1492,62 +1522,87 @@ fn show_cat_performance(
     p: &Palette,
     actions: &mut Vec<UiAction>,
 ) {
+    // Memory card (Helium-style Memory Saver with 3 radio presets)
+    ui.label(
+        RichText::new("Memory")
+            .size(13.5)
+            .strong()
+            .color(p.text_primary),
+    );
+    ui.add_space(8.0);
     settings_card(ui, p, |ui| {
         settings_row(
             ui,
             p,
             "Memory Saver",
-            Some("Automatically discard inactive LRU tabs to keep RAM flat"),
+            Some("Shizu frees up memory from inactive tabs. This gives active tabs and other apps more computer resources and keeps Shizu fast. Your inactive tabs automatically become active again when you go back to them."),
             |ui| {
                 if pill_toggle(ui, p, "tog_mem_saver", config.memory_saver_enabled).clicked() {
                     actions.push(UiAction::ToggleMemorySaver);
                 }
             },
         );
-        row_divider(ui, p);
 
-        let mut limit = config.lru_max_live_tabs as i32;
-        settings_row(
-            ui,
-            p,
-            "Max live tabs",
-            Some("Foreground + protected tabs kept resident in memory"),
-            |ui| {
-                if ui
-                    .add(egui::Slider::new(&mut limit, 2..=24).suffix(" tabs"))
-                    .changed()
-                {
-                    actions.push(UiAction::SetLruLimit(limit.max(2) as usize));
-                }
-            },
-        );
-        row_divider(ui, p);
-
-        settings_row(ui, p, "Idle discard timeout", None, |ui| {
-            let mut cur = config.auto_discard_minutes;
-            let label = if cur == 0 {
-                "Never".to_owned()
-            } else {
-                format!("{cur} min")
-            };
-            ComboBox::from_id_salt(Id::unique("combo_discard"))
-                .selected_text(label)
-                .width(120.0)
-                .show_ui(ui, |ui| {
-                    for mins in [5u32, 15, 30, 60, 120, 0] {
-                        let txt = if mins == 0 {
-                            "Never".to_owned()
-                        } else {
-                            format!("{mins} min")
-                        };
-                        if ui.selectable_value(&mut cur, mins, txt).clicked() {
-                            actions.push(UiAction::SetAutoDiscardMinutes(mins));
+        if config.memory_saver_enabled {
+            for mode in [
+                crate::config::MemorySaverMode::Moderate,
+                crate::config::MemorySaverMode::Balanced,
+                crate::config::MemorySaverMode::Maximum,
+            ] {
+                let selected = config.memory_saver_mode == mode;
+                Frame::new()
+                    .inner_margin(Margin {
+                        left: 18,
+                        right: 16,
+                        top: 8,
+                        bottom: 8,
+                    })
+                    .show(ui, |ui| {
+                        let (row_r, resp) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 34.0),
+                            Sense::click(),
+                        );
+                        let c = pos2(row_r.left() + 10.0, row_r.center().y);
+                        ui.painter().circle_stroke(
+                            c,
+                            8.0,
+                            Stroke::new(
+                                if selected { 2.0 } else { 1.5 },
+                                if selected {
+                                    p.accent
+                                } else if resp.hovered() {
+                                    p.text_primary
+                                } else {
+                                    p.text_secondary
+                                },
+                            ),
+                        );
+                        if selected {
+                            ui.painter().circle_filled(c, 4.2, p.accent);
                         }
-                    }
-                });
-        });
-        row_divider(ui, p);
+                        ui.painter().text(
+                            pos2(row_r.left() + 30.0, row_r.top() + 8.0),
+                            egui::Align2::LEFT_CENTER,
+                            mode.label(),
+                            egui::FontId::proportional(13.0),
+                            p.text_primary,
+                        );
+                        ui.painter().text(
+                            pos2(row_r.left() + 30.0, row_r.top() + 24.0),
+                            egui::Align2::LEFT_CENTER,
+                            mode.description(),
+                            egui::FontId::proportional(11.5),
+                            p.text_secondary,
+                        );
+                        if resp.clicked() {
+                            actions.push(UiAction::SetMemorySaverMode(mode));
+                        }
+                    });
+            }
+            ui.add_space(4.0);
+        }
 
+        row_divider(ui, p);
         settings_row(ui, p, "Active tab memory", Some("Inspect and discard live tabs"), |ui| {
             if action_button(ui, p, "Open browser://discards", false).clicked() {
                 actions.push(UiAction::OpenInternal {
@@ -1555,6 +1610,57 @@ fn show_cat_performance(
                     title: "Tab Discards",
                 });
             }
+        });
+    });
+
+    ui.add_space(18.0);
+    // Speed card (Helium-style Preload pages + Override CPU performance tier)
+    ui.label(
+        RichText::new("Speed")
+            .size(13.5)
+            .strong()
+            .color(p.text_primary),
+    );
+    ui.add_space(8.0);
+    settings_card(ui, p, |ui| {
+        settings_row(
+            ui,
+            p,
+            "Preload pages",
+            Some("Shizu preloads pages which makes browsing and searching faster."),
+            |ui| {
+                if pill_toggle(ui, p, "tog_preload_pages", config.preload_pages).clicked() {
+                    actions.push(UiAction::TogglePreloadPages);
+                }
+                ui.add_space(8.0);
+                let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                icons::paint_sized(
+                    ui.painter(),
+                    ir.center(),
+                    IconKind::PuzzlePiece,
+                    14.5,
+                    p.text_secondary,
+                );
+            },
+        );
+        row_divider(ui, p);
+
+        let (cpu_model, cores, nominal_tier) = crate::config::host_cpu_info();
+        let cpu_sub = format!(
+            "Manually set the CPU performance tier reported to websites\nCPU: {cpu_model} ({cores} cores)\nThe nominal performance tier is: {nominal_tier}"
+        );
+        settings_row(ui, p, "Override CPU performance tier", Some(&cpu_sub), |ui| {
+            let mut cur = config.cpu_perf_tier_override;
+            ComboBox::from_id_salt(Id::unique("combo_cpu_tier"))
+                .selected_text(cur.label())
+                .width(160.0)
+                .show_ui(ui, |ui| {
+                    for &opt in crate::config::CpuPerfTierOverride::ALL {
+                        if ui.selectable_value(&mut cur, opt, opt.label()).clicked() {
+                            actions.push(UiAction::SetCpuPerfTierOverride(opt));
+                        }
+                    }
+                });
         });
     });
 }

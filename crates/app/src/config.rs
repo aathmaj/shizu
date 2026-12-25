@@ -247,6 +247,235 @@ pub enum PermissionDecision {
     Block,
 }
 
+/// Memory Saver aggressiveness preset.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MemorySaverMode {
+    /// Longer timeout, more resident tabs.
+    Moderate,
+    /// Recommended balance between RAM savings and tab reload frequency.
+    #[default]
+    Balanced,
+    /// Shorter timeout, aggressive tab discarding.
+    Maximum,
+}
+
+impl MemorySaverMode {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Moderate => "Moderate",
+            Self::Balanced => "Balanced (recommended)",
+            Self::Maximum => "Maximum",
+        }
+    }
+
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Moderate => "Get moderate memory savings. Your tabs become inactive after a longer period of time.",
+            Self::Balanced => "Get balanced memory savings. Your tabs become inactive after an optimal period of time.",
+            Self::Maximum => "Get maximum memory savings. Your tabs become inactive after a shorter period of time.",
+        }
+    }
+
+    #[must_use]
+    pub const fn discard_minutes(self) -> u32 {
+        match self {
+            Self::Moderate => 60,
+            Self::Balanced => 30,
+            Self::Maximum => 10,
+        }
+    }
+
+    #[must_use]
+    pub const fn max_live_tabs(self) -> usize {
+        match self {
+            Self::Moderate => 10,
+            Self::Balanced => 6,
+            Self::Maximum => 3,
+        }
+    }
+}
+
+/// Optional override for the reported CPU performance tier.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CpuPerfTierOverride {
+    #[default]
+    Auto,
+    Tier1Low,
+    Tier2Mid,
+    Tier3High,
+    Tier4Ultra,
+}
+
+impl CpuPerfTierOverride {
+    pub const ALL: &'static [Self] = &[
+        Self::Auto,
+        Self::Tier1Low,
+        Self::Tier2Mid,
+        Self::Tier3High,
+        Self::Tier4Ultra,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Don't override",
+            Self::Tier1Low => "Tier 1: LOW",
+            Self::Tier2Mid => "Tier 2: MID",
+            Self::Tier3High => "Tier 3: HIGH",
+            Self::Tier4Ultra => "Tier 4: ULTRA",
+        }
+    }
+}
+
+/// Metadata parsed from an unpacked extension's `manifest.json`.
+#[derive(Clone, Debug, Default)]
+pub struct ExtensionManifestInfo {
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub manifest_version: u32,
+    pub host_permissions: Vec<String>,
+    pub has_content_scripts: bool,
+    #[allow(dead_code)]
+    pub valid: bool,
+}
+
+impl ExtensionManifestInfo {
+    /// Returns true if this extension declares access to `url`.
+    #[must_use]
+    pub fn accesses_url(&self, url: &str) -> bool {
+        if url.is_empty() || url.starts_with("browser://") || url.starts_with("chrome://") {
+            return false;
+        }
+        let host = url
+            .split("://")
+            .nth(1)
+            .unwrap_or(url)
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if host.is_empty() {
+            return false;
+        }
+        for pat in &self.host_permissions {
+            let p = pat.to_ascii_lowercase();
+            if p == "<all_urls>" || p == "*://*/*" || p == "https://*/*" || p == "http://*/*" {
+                return true;
+            }
+            if p.contains(&host) {
+                return true;
+            }
+        }
+        self.has_content_scripts && !self.host_permissions.is_empty()
+    }
+}
+
+/// Reads and parses `manifest.json` from an unpacked extension directory.
+#[must_use]
+pub fn read_extension_manifest(dir_path: &str) -> ExtensionManifestInfo {
+    let manifest_path = std::path::Path::new(dir_path).join("manifest.json");
+    let fallback_name = std::path::Path::new(dir_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("Extension")
+        .to_owned();
+    let Ok(raw) = std::fs::read_to_string(&manifest_path) else {
+        return ExtensionManifestInfo {
+            name: fallback_name,
+            valid: false,
+            ..Default::default()
+        };
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return ExtensionManifestInfo {
+            name: fallback_name,
+            valid: false,
+            ..Default::default()
+        };
+    };
+    let name = val
+        .get("name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.starts_with("__MSG_"))
+        .unwrap_or(&fallback_name)
+        .to_owned();
+    let version = val
+        .get("version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("0.0.0")
+        .to_owned();
+    let description = val
+        .get("description")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.starts_with("__MSG_"))
+        .unwrap_or("")
+        .to_owned();
+    let manifest_version = val
+        .get("manifest_version")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(3) as u32;
+    let mut host_permissions = Vec::new();
+    if let Some(arr) = val.get("host_permissions").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                host_permissions.push(s.to_owned());
+            }
+        }
+    }
+    if let Some(arr) = val.get("permissions").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                if s == "<all_urls>" || s.contains("://") {
+                    host_permissions.push(s.to_owned());
+                }
+            }
+        }
+    }
+    let has_content_scripts = val
+        .get("content_scripts")
+        .and_then(|v| v.as_array())
+        .is_some_and(|a| !a.is_empty());
+    ExtensionManifestInfo {
+        name,
+        version,
+        description,
+        manifest_version,
+        host_permissions,
+        has_content_scripts,
+        valid: true,
+    }
+}
+
+/// Detects host CPU model name, logical core count, and nominal performance tier.
+#[must_use]
+pub fn host_cpu_info() -> (String, usize, &'static str) {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let model = std::fs::read_to_string("/proc/cpuinfo")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find(|l| l.starts_with("model name"))
+                .and_then(|l| l.split(':').nth(1))
+                .map(|s| s.trim().to_owned())
+        })
+        .unwrap_or_else(|| "Unknown CPU".to_owned());
+    let tier = if cores >= 12 {
+        "Tier 4: ULTRA"
+    } else if cores >= 8 {
+        "Tier 3: HIGH"
+    } else if cores >= 4 {
+        "Tier 2: MID"
+    } else {
+        "Tier 1: LOW"
+    };
+    (model, cores, tier)
+}
+
 /// Persisted UI & browser settings (`settings.json`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -276,6 +505,9 @@ pub struct UiConfig {
     pub preferred_language: String,
     pub lru_max_live_tabs: usize,
     pub memory_saver_enabled: bool,
+    pub memory_saver_mode: MemorySaverMode,
+    pub preload_pages: bool,
+    pub cpu_perf_tier_override: CpuPerfTierOverride,
     pub auto_discard_minutes: u32,
     pub restore_session: bool,
     pub sidebar_collapsed: bool,
@@ -291,6 +523,8 @@ pub struct UiConfig {
     pub ozone_platform: OzonePlatform,
     pub background_throttling: bool,
     pub unpacked_extensions: Vec<String>,
+    pub pinned_extensions: Vec<String>,
+    pub disabled_extensions: Vec<String>,
     pub site_permissions: HashMap<String, HashMap<String, PermissionDecision>>,
     pub site_zoom: HashMap<String, i32>,
 }
@@ -323,6 +557,9 @@ impl Default for UiConfig {
             preferred_language: String::from("en-US,en;q=0.9"),
             lru_max_live_tabs: 6,
             memory_saver_enabled: true,
+            memory_saver_mode: MemorySaverMode::Balanced,
+            preload_pages: false,
+            cpu_perf_tier_override: CpuPerfTierOverride::Auto,
             auto_discard_minutes: 30,
             restore_session: true,
             sidebar_collapsed: false,
@@ -338,6 +575,8 @@ impl Default for UiConfig {
             ozone_platform: OzonePlatform::Auto,
             background_throttling: true,
             unpacked_extensions: Vec::new(),
+            pinned_extensions: Vec::new(),
+            disabled_extensions: Vec::new(),
             site_permissions: HashMap::new(),
             site_zoom: HashMap::new(),
         }

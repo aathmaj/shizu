@@ -26,6 +26,7 @@ pub enum InternalPage {
     Discards,
     Gpu,
     About,
+    Extensions,
     Invaders,
 }
 
@@ -38,6 +39,7 @@ pub fn parse_internal_url(url: &str) -> Option<InternalPage> {
     let slug = rest.split(['/', '?', '#']).next()?.to_ascii_lowercase();
     match slug.as_str() {
         "settings" => Some(InternalPage::Settings),
+        "extensions" => Some(InternalPage::Extensions),
         "bookmarks" => Some(InternalPage::Bookmarks),
         "history" => Some(InternalPage::History),
         "downloads" => Some(InternalPage::Downloads),
@@ -246,6 +248,9 @@ pub fn show_internal_page(
                         }
                         InternalPage::About => {
                             show_about(ui, p, actions);
+                        }
+                        InternalPage::Extensions => {
+                            show_extensions_page(ui, config, p, page_state, actions);
                         }
                         InternalPage::Invaders => {}
                     }
@@ -1129,11 +1134,171 @@ fn show_discards(
     });
 }
 
+fn show_extensions_page(
+    ui: &mut Ui,
+    config: &UiConfig,
+    p: &Palette,
+    page_state: &mut InternalPageState,
+    actions: &mut Vec<UiAction>,
+) {
+    page_header(
+        ui,
+        p,
+        "Load and manage unpacked Chromium extensions (--load-extension, restart required for CEF reload).",
+        "Extensions",
+    );
+
+    section_card(ui, p, |ui| {
+        ui.horizontal(|ui| {
+            let resp = ui.add(
+                TextEdit::singleline(&mut page_state.extension_path_draft)
+                    .hint_text("/path/to/unpacked-extension (contains manifest.json)")
+                    .desired_width(420.0),
+            );
+            if resp.hovered() || resp.has_focus() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+            }
+            ui.add_space(6.0);
+            if pill_btn(ui, p, "Load unpacked", false).clicked() {
+                let path = page_state.extension_path_draft.trim().to_owned();
+                if !path.is_empty() {
+                    if std::path::Path::new(&path).join("manifest.json").is_file() {
+                        page_state.extension_status = format!("Loaded: {path} (restart Shizu to activate in CEF)");
+                        actions.push(UiAction::LoadUnpackedExtension(path));
+                        page_state.extension_path_draft.clear();
+                    } else {
+                        page_state.extension_status =
+                            "Directory must contain a valid manifest.json file".to_owned();
+                    }
+                }
+            }
+        });
+        if !page_state.extension_status.is_empty() {
+            ui.add_space(6.0);
+            ui.label(RichText::new(&page_state.extension_status).size(12.0).color(p.accent));
+        }
+    });
+
+    if config.unpacked_extensions.is_empty() {
+        section_card(ui, p, |ui| {
+            ui.vertical_centered(|ui| {
+                let (ir, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
+                icons::paint_sized(
+                    ui.painter(),
+                    ir.center(),
+                    IconKind::PuzzlePiece,
+                    24.0,
+                    p.text_discarded,
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("No extensions installed yet.")
+                        .size(13.0)
+                        .color(p.text_secondary),
+                );
+            });
+        });
+        return;
+    }
+
+    for ext_path in &config.unpacked_extensions {
+        let info = crate::config::read_extension_manifest(ext_path);
+        let is_disabled = config.disabled_extensions.contains(ext_path);
+        let is_pinned = config.pinned_extensions.contains(ext_path);
+        let badge_col = if is_disabled {
+            p.text_discarded
+        } else {
+            crate::ui::topbar::extension_badge_color(&info.name)
+        };
+        section_card(ui, p, |ui| {
+            ui.horizontal(|ui| {
+                let (br, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(br, CornerRadius::same(8), badge_col);
+                let initial = info
+                    .name
+                    .chars()
+                    .next()
+                    .unwrap_or('E')
+                    .to_ascii_uppercase()
+                    .to_string();
+                ui.painter().text(
+                    br.center(),
+                    Align2::CENTER_CENTER,
+                    initial,
+                    FontId::proportional(15.0),
+                    Color32::WHITE,
+                );
+                ui.add_space(10.0);
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(&info.name)
+                                .size(14.0)
+                                .strong()
+                                .color(if is_disabled { p.text_secondary } else { p.text_primary }),
+                        );
+                        ui.label(
+                            RichText::new(format!("v{} · MV{}", info.version, info.manifest_version))
+                                .size(11.5)
+                                .color(p.text_secondary),
+                        );
+                    });
+                    if !info.description.is_empty() {
+                        ui.label(
+                            RichText::new(&info.description)
+                                .size(12.0)
+                                .color(p.text_secondary),
+                        );
+                    }
+                    ui.label(
+                        RichText::new(ext_path)
+                            .size(11.0)
+                            .color(p.text_discarded),
+                    );
+                });
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if pill_btn(
+                    ui,
+                    p,
+                    if is_disabled { "Enable" } else { "Enabled" },
+                    !is_disabled,
+                )
+                .clicked()
+                {
+                    actions.push(UiAction::ToggleEnableExtension(ext_path.clone()));
+                }
+                if pill_btn(
+                    ui,
+                    p,
+                    if is_pinned { "Pinned" } else { "Pin to toolbar" },
+                    is_pinned,
+                )
+                .clicked()
+                {
+                    actions.push(UiAction::TogglePinExtension(ext_path.clone()));
+                }
+                if pill_btn(ui, p, "Open folder", false).clicked() {
+                    actions.push(UiAction::OpenDownloadFolder(std::path::PathBuf::from(ext_path)));
+                }
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if pill_btn(ui, p, "Remove", false).clicked() {
+                        actions.push(UiAction::RemoveUnpackedExtension(ext_path.clone()));
+                    }
+                });
+            });
+        });
+    }
+}
+
 fn show_about(ui: &mut Ui, p: &Palette, actions: &mut Vec<UiAction>) {
     page_header(ui, p, "INDEX // INTERNAL", "Shizu Internal URLs");
     section_card(ui, p, |ui| {
         for (url, desc) in [
             ("browser://settings", "Appearance, search engine, LRU & adblock settings"),
+            ("browser://extensions", "Load, pin, enable/disable unpacked extensions"),
             ("browser://bookmarks", "Persistent bookmarks manager (Ctrl+Shift+O)"),
             ("browser://history", "Session navigation history (Ctrl+H)"),
             ("browser://downloads", "Downloads queue (Ctrl+J)"),
