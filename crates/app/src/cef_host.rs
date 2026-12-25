@@ -519,6 +519,20 @@ wrap_load_handler! {
             self.shared.notify_if_active(self.tab_id);
         }
 
+        fn on_load_start(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _transition_type: TransitionType,
+        ) {
+            if let Some(f) = frame {
+                if f.is_main() != 0 {
+                    let url = CefString::from(&f.url()).to_string();
+                    inject_adblock_and_shims(&self.adblock, f, &url);
+                }
+            }
+        }
+
         fn on_load_end(
             &self,
             _browser: Option<&mut Browser>,
@@ -532,79 +546,7 @@ wrap_load_handler! {
                 return;
             }
             let url = CefString::from(&frame.url()).to_string();
-            if url.is_empty() {
-                return;
-            }
-
-            // Inject lightweight pointer-lock shim for FPS/3D WebGL apps (e.g. clouds) under CEF OSR.
-            if url.starts_with("http://") || url.starts_with("https://") {
-                let pl_shim = r#"(function(){if(window.__nbPlShim)return;window.__nbPlShim=1;let lockedEl=null;try{Object.defineProperty(document,'pointerLockElement',{configurable:true,get:function(){return lockedEl;}});}catch(_){}const origReq=Element.prototype.requestPointerLock;Element.prototype.requestPointerLock=function(){lockedEl=this;console.debug('__NIRI_BROWSER_POINTER_LOCK__:1');document.dispatchEvent(new Event('pointerlockchange'));if(origReq){try{const r=origReq.apply(this,arguments);if(r&&typeof r.catch==='function')r.catch(()=>{});return r;}catch(_){}}return Promise.resolve();};const origExit=document.exitPointerLock?document.exitPointerLock.bind(document):null;document.exitPointerLock=function(){if(lockedEl!==null){lockedEl=null;console.debug('__NIRI_BROWSER_POINTER_LOCK__:0');document.dispatchEvent(new Event('pointerlockchange'));}if(origExit){try{origExit();}catch(_){}}};window.__nbDispatchLockedMove=function(dx,dy){const target=lockedEl||document;const ev=new MouseEvent('mousemove',{bubbles:true,cancelable:true,view:window,movementX:dx,movementY:dy});try{Object.defineProperty(ev,'movementX',{value:dx});Object.defineProperty(ev,'movementY',{value:dy});}catch(_){}target.dispatchEvent(ev);};})();"#;
-                let pl_code = CefString::from(pl_shim);
-                let pl_url = CefString::from("browser://pointer-lock-shim");
-                frame.execute_java_script(Some(&pl_code), Some(&pl_url), 1);
-            }
-
-            // Inject YouTube ad-slot CSS hiding & lightweight ad-skipper when Shields are active.
-            if self.adblock.is_enabled()
-                && (url.contains("youtube.com/") || url.contains("youtu.be/"))
-                && !self.adblock.is_allowlisted("youtube.com")
-            {
-                let yt_script = r#"(function(){
-if(window.__shizuYtAdblock)return;window.__shizuYtAdblock=1;
-var st=document.createElement('style');st.id='__shizu_yt_css';
-st.textContent='ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-banner-promo-renderer,ytd-statement-banner-renderer,#player-ads,#masthead-ad,.ytp-ad-overlay-container,.ytp-ad-message-container,ytd-promoted-sparkles-web-renderer,ytd-display-ad-renderer,tp-yt-paper-dialog:has(ytd-enforcement-message-view-model){display:none!important;}';
-(document.head||document.documentElement).appendChild(st);
-function skip(){
-  var p=document.querySelector('.html5-video-player');
-  if(!p)return;
-  var skipBtn=document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern');
-  if(skipBtn){try{skipBtn.click();}catch(_){}}
-  if(p.classList.contains('ad-showing')||p.classList.contains('ad-interrupting')){
-    var v=p.querySelector('video');
-    if(v){
-      try{
-        v.muted=true;
-        if(isFinite(v.duration)&&v.duration>0&&v.currentTime<v.duration-0.1){
-          v.currentTime=v.duration;
-        }
-      }catch(_){}
-    }
-  }
-}
-new MutationObserver(skip).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});
-setInterval(skip,400);
-})();"#;
-                let yt_code = CefString::from(yt_script);
-                let yt_url = CefString::from("adblock://youtube");
-                frame.execute_java_script(Some(&yt_code), Some(&yt_url), 1);
-            }
-
-            let cosmetic = self.adblock.url_cosmetic_resources(&url);
-            if !cosmetic.injected_script.is_empty() {
-                let script_url = CefString::from("adblock://scriptlet");
-                let code = CefString::from(cosmetic.injected_script.as_str());
-                frame.execute_java_script(Some(&code), Some(&script_url), 1);
-            }
-            if cosmetic.hide_selectors.is_empty() {
-                return;
-            }
-
-            let joined: String = cosmetic
-                .hide_selectors
-                .into_iter()
-                .take(1500)
-                .collect::<Vec<_>>()
-                .join(",");
-            let css = format!("{joined}{{display:none!important;}}");
-            let escaped = escape_js_single_quoted(&css)
-                .replace('\n', "\\n")
-                .replace('\r', "");
-            let script = format!(
-                "(function(){{var s=document.getElementById('__adblock_cosmetic');if(!s){{s=document.createElement('style');s.id='__adblock_cosmetic';(document.head||document.documentElement).appendChild(s);}}s.textContent='{escaped}';}})();"
-            );
-            let code = CefString::from(script.as_str());
-            let script_url = CefString::from("adblock://cosmetic");
-            frame.execute_java_script(Some(&code), Some(&script_url), 1);
+            inject_adblock_and_shims(&self.adblock, frame, &url);
         }
 
         fn on_load_error(
@@ -645,6 +587,89 @@ setInterval(skip,400);
             self.shared.notify_if_active(self.tab_id);
         }
     }
+}
+
+fn inject_adblock_and_shims(adblock: &Arc<AdblockEngine>, frame: &mut Frame, url: &str) {
+    if url.is_empty() || !(url.starts_with("http://") || url.starts_with("https://")) {
+        return;
+    }
+
+    let pl_shim = r#"(function(){if(window.__nbPlShim)return;window.__nbPlShim=1;let lockedEl=null;try{Object.defineProperty(document,'pointerLockElement',{configurable:true,get:function(){return lockedEl;}});}catch(_){}const origReq=Element.prototype.requestPointerLock;Element.prototype.requestPointerLock=function(){lockedEl=this;console.debug('__NIRI_BROWSER_POINTER_LOCK__:1');document.dispatchEvent(new Event('pointerlockchange'));if(origReq){try{const r=origReq.apply(this,arguments);if(r&&typeof r.catch==='function')r.catch(()=>{});return r;}catch(_){}}return Promise.resolve();};const origExit=document.exitPointerLock?document.exitPointerLock.bind(document):null;document.exitPointerLock=function(){if(lockedEl!==null){lockedEl=null;console.debug('__NIRI_BROWSER_POINTER_LOCK__:0');document.dispatchEvent(new Event('pointerlockchange'));}if(origExit){try{origExit();}catch(_){}}};window.__nbDispatchLockedMove=function(dx,dy){const target=lockedEl||document;const ev=new MouseEvent('mousemove',{bubbles:true,cancelable:true,view:window,movementX:dx,movementY:dy});try{Object.defineProperty(ev,'movementX',{value:dx});Object.defineProperty(ev,'movementY',{value:dy});}catch(_){}target.dispatchEvent(ev);};})();"#;
+    let pl_code = CefString::from(pl_shim);
+    let pl_url = CefString::from("browser://pointer-lock-shim");
+    frame.execute_java_script(Some(&pl_code), Some(&pl_url), 1);
+
+    if !adblock.is_enabled() {
+        return;
+    }
+
+    // Inject YouTube ad-slot CSS hiding & lightweight ad-skipper early (on_load_start + on_load_end).
+    if (url.contains("youtube.com/") || url.contains("youtu.be/"))
+        && !adblock.is_allowlisted("youtube.com")
+    {
+        let yt_script = r#"(function(){
+if(window.__shizuYtAdblock)return;window.__shizuYtAdblock=1;
+function injectCss(){
+  if(document.getElementById('__shizu_yt_css'))return;
+  var st=document.createElement('style');st.id='__shizu_yt_css';
+  st.textContent='ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-banner-promo-renderer,ytd-statement-banner-renderer,#player-ads,#masthead-ad,.ytp-ad-overlay-container,.ytp-ad-message-container,ytd-promoted-sparkles-web-renderer,ytd-display-ad-renderer,tp-yt-paper-dialog:has(ytd-enforcement-message-view-model){display:none!important;}';
+  (document.head||document.documentElement).appendChild(st);
+}
+function skip(){
+  injectCss();
+  var p=document.querySelector('.html5-video-player');
+  if(!p)return;
+  var skipBtn=document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern');
+  if(skipBtn){try{skipBtn.click();}catch(_){}}
+  if(p.classList.contains('ad-showing')||p.classList.contains('ad-interrupting')){
+    var v=p.querySelector('video');
+    if(v){
+      try{
+        v.muted=true;
+        if(isFinite(v.duration)&&v.duration>0&&v.currentTime<v.duration-0.1){
+          v.currentTime=v.duration;
+        }
+      }catch(_){}
+    }
+  }
+}
+injectCss();
+if(document.documentElement){
+  new MutationObserver(skip).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});
+}
+setInterval(skip,350);
+})();"#;
+        let yt_code = CefString::from(yt_script);
+        let yt_url = CefString::from("adblock://youtube");
+        frame.execute_java_script(Some(&yt_code), Some(&yt_url), 1);
+    }
+
+    let cosmetic = adblock.url_cosmetic_resources(url);
+    if !cosmetic.injected_script.is_empty() {
+        let script_url = CefString::from("adblock://scriptlet");
+        let code = CefString::from(cosmetic.injected_script.as_str());
+        frame.execute_java_script(Some(&code), Some(&script_url), 1);
+    }
+    if cosmetic.hide_selectors.is_empty() {
+        return;
+    }
+
+    let joined: String = cosmetic
+        .hide_selectors
+        .into_iter()
+        .take(1500)
+        .collect::<Vec<_>>()
+        .join(",");
+    let css = format!("{joined}{{display:none!important;}}");
+    let escaped = escape_js_single_quoted(&css)
+        .replace('\n', "\\n")
+        .replace('\r', "");
+    let script = format!(
+        "(function(){{var s=document.getElementById('__adblock_cosmetic');if(!s){{s=document.createElement('style');s.id='__adblock_cosmetic';(document.head||document.documentElement).appendChild(s);}}s.textContent='{escaped}';}})();"
+    );
+    let code = CefString::from(script.as_str());
+    let script_url = CefString::from("adblock://cosmetic");
+    frame.execute_java_script(Some(&code), Some(&script_url), 1);
 }
 
 wrap_life_span_handler! {
