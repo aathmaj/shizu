@@ -449,6 +449,42 @@ pub fn show_vertical_tab_rail(
                         }
 
                         if let Some(drag_id) = anim.dragging_tab {
+                            ui.ctx().request_repaint();
+                            if let Some(py) = pointer_y {
+                                if let Some(dtab) = state.tab(drag_id) {
+                                    let rail_w = ui.available_width();
+                                    let ghost_rect = Rect::from_min_size(
+                                        pos2(ui.max_rect().left(), (py - TAB_ROW_HEIGHT * 0.5).round()),
+                                        Vec2::new(rail_w, TAB_ROW_HEIGHT),
+                                    );
+                                    let fg = ui.ctx().layer_painter(egui::LayerId::new(
+                                        Order::Tooltip,
+                                        Id::unique("vrail_drag_ghost"),
+                                    ));
+                                    fg.rect(
+                                        ghost_rect,
+                                        CornerRadius::same(CHROME_RADIUS),
+                                        p.popover_bg,
+                                        Stroke::new(1.2, p.accent),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    let g_icon_c = pos2(ghost_rect.left() + 14.0, ghost_rect.center().y);
+                                    icons::paint_sized(
+                                        &fg,
+                                        g_icon_c,
+                                        internal_tab_icon(&dtab.url),
+                                        14.0,
+                                        p.text_primary,
+                                    );
+                                    fg.text(
+                                        pos2(ghost_rect.left() + 28.0, ghost_rect.center().y),
+                                        Align2::LEFT_CENTER,
+                                        &dtab.title,
+                                        FontId::proportional(13.0),
+                                        p.text_primary,
+                                    );
+                                }
+                            }
                             if let Some((target_idx, line_y, left, right)) = drop_target {
                                 ui.painter().line_segment(
                                     [pos2(left, line_y.round()), pos2(right, line_y.round())],
@@ -1268,11 +1304,16 @@ fn show_tab_row(
         0.12,
     );
 
-    let bg = lerp_color(
-        lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t),
-        p.surface_active,
-        active_t,
-    );
+    let is_being_dragged = anim.dragging_tab == Some(tab.id);
+    let bg = if is_being_dragged {
+        lerp_color(Color32::TRANSPARENT, p.surface_elevated, 0.35)
+    } else {
+        lerp_color(
+            lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t),
+            p.surface_active,
+            active_t,
+        )
+    };
 
     ui.painter()
         .rect_filled(rect, CornerRadius::same(CHROME_RADIUS), bg);
