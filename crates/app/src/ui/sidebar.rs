@@ -48,7 +48,7 @@ pub fn show_sidebar(
     let target_width = if config.sidebar_collapsed {
         SIDEBAR_COLLAPSED_WIDTH
     } else {
-        SIDEBAR_EXPANDED_WIDTH
+        (config.sidebar_width_px as f32).clamp(160.0, 420.0)
     };
     let width = ui.ctx().animate_value_with_time(
         Id::unique("sidebar_width_anim"),
@@ -109,6 +109,32 @@ pub fn show_sidebar(
         );
     }
 
+    // Adjustable drag-to-resize handle on right edge of vertical tab rail
+    if !config.sidebar_collapsed {
+        let r = panel_resp.response.rect;
+        let handle_rect = Rect::from_min_max(
+            pos2(r.right() - 3.0, r.top() + 8.0),
+            pos2(r.right() + 5.0, r.bottom() - 8.0),
+        );
+        let h_resp = ui.interact(
+            handle_rect,
+            Id::unique("vrail_resize_handle"),
+            Sense::drag(),
+        );
+        if h_resp.hovered() || h_resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            ui.ctx().layer_painter(egui::LayerId::new(Order::Foreground, Id::unique("vrail_resize_line"))).line_segment(
+                [pos2(r.right().round(), r.top() + 12.0), pos2(r.right().round(), r.bottom() - 12.0)],
+                Stroke::new(2.0, p.accent),
+            );
+        }
+        if h_resp.dragged() {
+            let delta_x = h_resp.drag_delta().x;
+            let next_w = (target_width + delta_x).clamp(160.0, 420.0).round() as u16;
+            actions.push(UiAction::SetSidebarWidth(next_w));
+        }
+    }
+
     if let Some(ctx_menu) = anim.tab_context_menu.clone() {
         show_tab_context_menu(ui.ctx(), state, &p, &ctx_menu, &mut anim.tab_context_menu, actions);
     }
@@ -139,13 +165,17 @@ pub fn show_vertical_tab_rail(
     let target_width = if config.sidebar_collapsed {
         SIDEBAR_COLLAPSED_WIDTH
     } else {
-        214.0
+        (config.sidebar_width_px as f32).clamp(160.0, 420.0)
     };
-    let width = ui.ctx().animate_value_with_time(
-        Id::unique("vrail_width_anim"),
-        target_width,
-        0.14,
-    );
+    let width = if config.sidebar_collapsed {
+        ui.ctx().animate_value_with_time(
+            Id::unique("vrail_width_anim"),
+            target_width,
+            0.14,
+        )
+    } else {
+        target_width
+    };
     let is_collapsed_visual = width < 100.0;
 
     let frame = Frame::new()
@@ -155,7 +185,7 @@ pub fn show_vertical_tab_rail(
         .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::ZERO);
 
-    egui::Panel::left(Id::unique("vertical_tab_rail"))
+    let panel_resp = egui::Panel::left(Id::unique("vertical_tab_rail"))
         .resizable(false)
         .default_size(width)
         .min_size(width)
@@ -317,6 +347,32 @@ pub fn show_vertical_tab_rail(
                 }
             }
         });
+
+    // Adjustable drag-to-resize handle on right edge of vertical tab rail
+    if !config.sidebar_collapsed {
+        let r = panel_resp.response.rect;
+        let handle_rect = Rect::from_min_max(
+            pos2(r.right() - 3.0, r.top() + 8.0),
+            pos2(r.right() + 5.0, r.bottom() - 8.0),
+        );
+        let h_resp = ui.interact(
+            handle_rect,
+            Id::unique("vrail_resize_handle"),
+            Sense::drag(),
+        );
+        if h_resp.hovered() || h_resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            ui.ctx().layer_painter(egui::LayerId::new(Order::Foreground, Id::unique("vrail_resize_line"))).line_segment(
+                [pos2(r.right().round(), r.top() + 12.0), pos2(r.right().round(), r.bottom() - 12.0)],
+                Stroke::new(2.0, p.accent),
+            );
+        }
+        if h_resp.dragged() {
+            let delta_x = h_resp.drag_delta().x;
+            let next_w = (target_width + delta_x).clamp(160.0, 420.0).round() as u16;
+            actions.push(UiAction::SetSidebarWidth(next_w));
+        }
+    }
 
     if let Some(ctx_menu) = anim.tab_context_menu.clone() {
         show_tab_context_menu(ui.ctx(), state, &p, &ctx_menu, &mut anim.tab_context_menu, actions);

@@ -136,6 +136,7 @@ pub enum UiAction {
     Forward,
     Reload,
     ToggleSidebar,
+    SetSidebarWidth(u16),
     NavigateUrl(String),
     ActivateEssential(usize),
     SwitchWorkspace(WorkspaceId),

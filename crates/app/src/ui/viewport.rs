@@ -148,28 +148,29 @@ pub fn show_viewport(
 
                 if tab.url.is_empty() {
                     if let Some(tex) = shizu_logo_texture(ui.ctx()) {
-                        let size = Vec2::splat(56.0);
-                        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                        let size = Vec2::splat(96.0);
+                        let (raw_rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                        let rect = raw_rect.round();
                         ui.painter().image(
                             tex.id(),
                             rect,
                             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                             Color32::WHITE,
                         );
-                        ui.add_space(12.0);
+                        ui.add_space(16.0);
                     }
                     ui.label(
                         RichText::new("Shizu")
-                            .size(26.0)
+                            .size(28.0)
                             .strong()
                             .color(p.text_primary),
                     );
-                    ui.add_space(18.0);
+                    ui.add_space(20.0);
 
                     // Clean centered New Tab search pill (clicking focuses the URL bar)
                     let pill_w = (ui.available_width() - 64.0).clamp(260.0, 520.0);
                     let (pill_rect, pill_resp) =
-                        ui.allocate_exact_size(Vec2::new(pill_w, 42.0), Sense::click());
+                        ui.allocate_exact_size(Vec2::new(pill_w, 44.0), Sense::click());
                     let pill_bg = if pill_resp.hovered() {
                         p.surface_hover
                     } else {
@@ -177,7 +178,7 @@ pub fn show_viewport(
                     };
                     ui.painter().rect(
                         pill_rect,
-                        CornerRadius::same(21),
+                        CornerRadius::same(22),
                         pill_bg,
                         Stroke::new(1.0, if pill_resp.hovered() { p.border_contrast } else { p.border }),
                         egui::StrokeKind::Inside,
@@ -190,7 +191,7 @@ pub fn show_viewport(
                         p.text_secondary,
                     );
                     ui.painter().text(
-                        pos2((pill_rect.left() + 40.0).round(), pill_rect.center().y.round()),
+                        pos2((pill_rect.left() + 42.0).round(), pill_rect.center().y.round()),
                         Align2::LEFT_CENTER,
                         "Search or enter address",
                         egui::FontId::proportional(13.5),
@@ -199,12 +200,6 @@ pub fn show_viewport(
                     if pill_resp.clicked() {
                         ui.ctx().memory_mut(|m| m.request_focus(Id::unique("compact_url_pill")));
                     }
-                    ui.add_space(12.0);
-                    ui.label(
-                        RichText::new("Press Ctrl+L to focus URL bar")
-                            .size(11.5)
-                            .color(p.text_discarded),
-                    );
 
                     // Subtle bottom-right Customize button (opens gradient/layout popover)
                     let cust_id = Id::unique("newtab_customize_open");

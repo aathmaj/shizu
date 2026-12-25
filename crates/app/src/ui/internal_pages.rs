@@ -480,6 +480,62 @@ fn show_discards(
 ) {
     page_header(ui, p, "TELEMETRY // MEMORY", "Tab Discards & LRU");
 
+    let live_count = state
+        .tabs()
+        .filter(|t| !t.url.is_empty() && t.lifecycle != TabLifecycle::Discarded)
+        .count();
+    let discarded_count = state
+        .tabs()
+        .filter(|t| t.lifecycle == TabLifecycle::Discarded)
+        .count();
+    let total_blocked: u64 = state.tabs().map(|t| t.blocked_count as u64).sum();
+
+    section_card(ui, p, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("LIVE {live_count:02}"))
+                    .size(11.5)
+                    .monospace()
+                    .strong()
+                    .color(p.accent),
+            );
+            ui.add_space(14.0);
+            ui.label(
+                RichText::new(format!("DISCARDED {discarded_count:02}"))
+                    .size(11.5)
+                    .monospace()
+                    .color(p.text_secondary),
+            );
+            ui.add_space(14.0);
+            ui.label(
+                RichText::new(format!("BLOCKED {total_blocked}"))
+                    .size(11.5)
+                    .monospace()
+                    .color(p.text_discarded),
+            );
+        });
+        ui.add_space(8.0);
+        // EVA-UI inspired segmented telemetry bar (pure egui, zero JS/CSS)
+        let segs = 20usize;
+        let max_ref = (live_count + discarded_count).max(6);
+        let filled = ((live_count as f32 / max_ref as f32) * segs as f32).round() as usize;
+        let bar_w = ui.available_width().clamp(180.0, 520.0);
+        let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 12.0), egui::Sense::hover());
+        let gap = 3.0;
+        let seg_w = (bar_w - gap * (segs as f32 - 1.0)) / segs as f32;
+        for i in 0..segs {
+            let x = bar_rect.left() + i as f32 * (seg_w + gap);
+            let sr = egui::Rect::from_min_size(egui::pos2(x, bar_rect.top()), Vec2::new(seg_w, 12.0));
+            let col = if i < filled {
+                p.accent
+            } else {
+                p.surface_elevated
+            };
+            ui.painter().rect_filled(sr, CornerRadius::same(2), col);
+        }
+    });
+    ui.add_space(12.0);
+
     section_card(ui, p, |ui| {
         let mut tabs: Vec<_> = state.tabs().collect();
         tabs.sort_by(|a, b| b.last_accessed_seq.cmp(&a.last_accessed_seq));

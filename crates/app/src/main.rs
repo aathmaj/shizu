@@ -683,6 +683,14 @@ impl BrowserApp {
                 }
                 UiAction::ToggleSidebar => {
                     self.config.sidebar_collapsed = !self.config.sidebar_collapsed;
+                    save_settings(&self.config);
+                }
+                UiAction::SetSidebarWidth(w) => {
+                    let clamped = w.clamp(160, 420);
+                    if self.config.sidebar_width_px != clamped {
+                        self.config.sidebar_width_px = clamped;
+                        save_settings(&self.config);
+                    }
                 }
                 UiAction::NavigateUrl(raw_input) => {
                     let trimmed = raw_input.trim();
