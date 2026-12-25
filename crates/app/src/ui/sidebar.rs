@@ -239,39 +239,85 @@ pub fn show_vertical_tab_rail(
                 return;
             }
 
+            let rail_top_y = ui.cursor().top();
+            let pin_zone_bottom = if !state.essentials().is_empty() {
+                rail_top_y + ESSENTIAL_HEIGHT * 2.0 + 18.0
+            } else {
+                rail_top_y + 44.0
+            };
+
             // 1. Boxed Essentials shortcuts grid — only shown once the user pins at least one shortcut.
             if !state.essentials().is_empty() {
                 show_essentials_grid(ui, state, favicons, favicon_urls, &p, anim, actions);
-                ui.add_space(8.0);
+                ui.add_space(6.0);
             }
 
-            // 2. Quiet borderless workspace header — only shown once the user creates >1 workspace.
+            // While dragging a tab upward into the top zone, show a sleek drop-to-pin target.
+            let dragging_over_pin_zone = anim.dragging_tab.is_some()
+                && ui.input(|i| {
+                    i.pointer
+                        .interact_pos()
+                        .is_some_and(|pt| pt.y >= rail_top_y - 12.0 && pt.y <= pin_zone_bottom)
+                });
+            if dragging_over_pin_zone {
+                let (dz_rect, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 34.0),
+                    Sense::hover(),
+                );
+                ui.painter().rect(
+                    dz_rect,
+                    CornerRadius::same(10),
+                    Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 36),
+                    Stroke::new(1.5, p.accent),
+                    egui::StrokeKind::Inside,
+                );
+                ui.painter().text(
+                    dz_rect.center(),
+                    Align2::CENTER_CENTER,
+                    "Drop to pin shortcut",
+                    FontId::proportional(12.0),
+                    p.text_primary,
+                );
+                ui.add_space(6.0);
+            }
+
+            // 2. Zen-style rounded translucent workspace pill (only shown when >1 workspace exists)
             if state.workspaces().count() > 1 {
-                let ws_display = if state.workspaces().count() == 1 && ws.name == "Personal" {
-                    "Spaces"
-                } else {
-                    ws.name.as_str()
-                };
-                let ws_header = format!("{ws_display} — {}", ws.tab_ids.len());
+                let ws_name = ws.name.as_str();
                 let pop_id = Id::unique("vrail_ws_menu_open");
                 let mut open = ui.ctx().data(|d| d.get_temp::<bool>(pop_id).unwrap_or(false));
                 let (h_rect, h_resp) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), 24.0),
+                    Vec2::new(ui.available_width(), 34.0),
                     Sense::click(),
                 );
-                if h_resp.hovered() || open {
-                    ui.painter().rect_filled(h_rect, CornerRadius::same(CHROME_RADIUS), p.surface_hover);
-                }
-                let dot_c = pos2((h_rect.left() + 10.0).round(), h_rect.center().y.round());
-                ui.painter().circle_filled(dot_c, 3.0, p.accent);
-                ui.painter().text(
-                    pos2((h_rect.left() + 22.0).round(), h_rect.center().y.round()),
-                    Align2::LEFT_CENTER,
-                    &ws_header,
-                    FontId::proportional(11.5),
+                let hov_t = ui.ctx().animate_bool_with_time(
+                    Id::unique("vrail_ws_pill_hov"),
+                    h_resp.hovered() || open,
+                    0.12,
+                );
+                let pill_bg = lerp_color(p.surface_elevated, p.surface_hover, hov_t);
+                ui.painter().rect(
+                    h_rect,
+                    CornerRadius::same(10),
+                    pill_bg,
+                    Stroke::new(1.0, Color32::from_white_alpha(if open { 28 } else { 14 })),
+                    egui::StrokeKind::Inside,
+                );
+                icons::paint_sized(
+                    ui.painter(),
+                    pos2((h_rect.left() + 14.0).round(), h_rect.center().y.round()),
+                    IconKind::Folder,
+                    14.5,
                     if h_resp.hovered() || open { p.text_primary } else { p.text_secondary },
                 );
-                if h_resp.on_hover_text("Switch or create workspace").clicked() {
+                ui.painter().text(
+                    pos2((h_rect.left() + 30.0).round(), h_rect.center().y.round()),
+                    Align2::LEFT_CENTER,
+                    ws_name,
+                    FontId::proportional(12.5),
+                    if h_resp.hovered() || open { p.text_primary } else { p.text_secondary },
+                );
+                if h_resp.on_hover_text("Switch, create, or close workspace").clicked() {
                     open = !open;
                     ui.ctx().data_mut(|d| d.insert_temp(pop_id, open));
                 }
@@ -483,7 +529,7 @@ pub fn show_vertical_tab_rail(
                             anim.tab_groups.retain(|g| g.id != gid);
                         }
 
-                        // Thin divider + "+ New Tab" right above open tabs (divider only when content sits above it)
+                        // Thin divider separating shortcuts/workspaces/groups from open tabs
                         if !state.essentials().is_empty()
                             || state.workspaces().count() > 1
                             || !groups_snap.is_empty()
@@ -492,10 +538,6 @@ pub fn show_vertical_tab_rail(
                             draw_hairline(ui, &p);
                             ui.add_space(4.0);
                         }
-                        if new_tab_button(ui, &p).clicked() {
-                            actions.push(UiAction::NewTab);
-                        }
-                        ui.add_space(4.0);
 
                         // Ungrouped tabs with full smooth drag-to-reorder
                         for (idx, &tab_id) in ws.tab_ids.iter().enumerate() {
@@ -596,7 +638,12 @@ pub fn show_vertical_tab_rail(
                             let inside_rail = pointer_pos.is_some_and(|pt| {
                                 pt.x >= rail_rect.left() - 24.0 && pt.x <= rail_rect.right() + 24.0
                             });
-                            if inside_rail {
+                            if inside_rail && dragging_over_pin_zone {
+                                if ui.input(|i| i.pointer.primary_released()) {
+                                    actions.push(UiAction::PinEssential(drag_id));
+                                    anim.dragging_tab = None;
+                                }
+                            } else if inside_rail {
                                 if let Some((target_idx, line_y, left, right)) = drop_target {
                                     ui.painter().line_segment(
                                         [pos2(left, line_y.round()), pos2(right, line_y.round())],
@@ -620,6 +667,12 @@ pub fn show_vertical_tab_rail(
                                 // Released outside rail — snap back cleanly without dropping the tab.
                                 anim.dragging_tab = None;
                             }
+                        }
+
+                        // "+ New Tab" button anchored neatly at the bottom of the open tabs list
+                        ui.add_space(4.0);
+                        if new_tab_button(ui, &p).clicked() {
+                            actions.push(UiAction::NewTab);
                         }
                     });
             });
