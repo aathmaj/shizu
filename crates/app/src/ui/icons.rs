@@ -141,3 +141,26 @@ pub fn paint_sized(painter: &Painter, center: Pos2, kind: IconKind, size: f32, t
         tint,
     );
 }
+
+/// Paints a smooth rotating circular arc spinner centered at `center` (requests repaint only while loading).
+pub fn paint_spinner(ui: &Ui, center: Pos2, radius: f32, tint: Color32) {
+    let time = ui.ctx().input(|i| i.time) as f32;
+    let start_angle = time * 5.2;
+    let sweep = std::f32::consts::PI * 1.45;
+    let painter = ui.painter();
+
+    // Faint background ring track
+    let track = Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), 48);
+    painter.circle_stroke(center, radius, egui::Stroke::new(1.8, track));
+
+    // Rotating arc
+    let segs = 18usize;
+    let pts: Vec<Pos2> = (0..=segs)
+        .map(|i| {
+            let a = start_angle + (i as f32 / segs as f32) * sweep;
+            egui::pos2(center.x + a.cos() * radius, center.y + a.sin() * radius)
+        })
+        .collect();
+    painter.add(egui::Shape::line(pts, egui::Stroke::new(1.9, tint)));
+    ui.ctx().request_repaint();
+}

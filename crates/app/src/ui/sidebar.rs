@@ -1612,7 +1612,7 @@ fn show_tab_row(
     } else if tab.protection.playing_audio {
         icons::paint(ui, icon_center, IconKind::Volume2, p.accent);
     } else if tab.protection.is_loading {
-        icons::paint(ui, icon_center, IconKind::Loader, p.accent);
+        icons::paint_spinner(ui, icon_center, 6.2, p.accent);
     } else if tab.url.is_empty() {
         if let Some(tex) = crate::ui::viewport::shizu_logo_texture(ui.ctx()) {
             let img_rect = Rect::from_center_size(icon_center, Vec2::splat(16.0));
