@@ -239,11 +239,11 @@ pub fn show_vertical_tab_rail(
                 return;
             }
 
-            // Optional 3x2 Essentials grid + quiet "Workspace — N" header (1:1 Zen rail)
-            if !state.essentials().is_empty() {
-                show_essentials_grid(ui, state, favicons, favicon_urls, &p, anim, actions);
-                ui.add_space(6.0);
-            }
+            // 1. Always-visible 3x2 boxed Essentials shortcuts grid (matches Zen reference)
+            show_essentials_grid(ui, state, favicons, favicon_urls, &p, anim, actions);
+            ui.add_space(10.0);
+
+            // 2. Quiet borderless workspace header row
             {
                 let ws_display = if state.workspaces().count() == 1 && ws.name == "Personal" {
                     "Spaces"
@@ -411,6 +411,15 @@ pub fn show_vertical_tab_rail(
                             anim.tab_groups.retain(|g| g.id != gid);
                         }
 
+                        // Thin divider + "+ New Tab" right above open tabs (matches Zen reference)
+                        ui.add_space(2.0);
+                        draw_hairline(ui, &p);
+                        ui.add_space(4.0);
+                        if new_tab_button(ui, &p).clicked() {
+                            actions.push(UiAction::NewTab);
+                        }
+                        ui.add_space(4.0);
+
                         // Ungrouped tabs with full smooth drag-to-reorder
                         for (idx, &tab_id) in ws.tab_ids.iter().enumerate() {
                             if anim.dragging_tab == Some(tab_id) {
@@ -534,13 +543,6 @@ pub fn show_vertical_tab_rail(
                                 // Released outside rail — snap back cleanly without dropping the tab.
                                 anim.dragging_tab = None;
                             }
-                        }
-
-                        ui.add_space(4.0);
-                        draw_hairline(ui, &p);
-                        ui.add_space(4.0);
-                        if new_tab_button(ui, &p).clicked() {
-                            actions.push(UiAction::NewTab);
                         }
                     });
             });
@@ -1073,107 +1075,139 @@ fn show_essentials_grid(
     actions: &mut Vec<UiAction>,
 ) {
     let slots = state.essentials();
-    if slots.is_empty() {
-        return;
-    }
-
     let avail = ui.available_width();
-    let gap = SPACING_ITEM;
-    let tile_w = ((avail - gap * 2.0) / 3.0).floor().max(24.0);
+    let gap = 6.0;
+    let tile_w = ((avail - gap * 2.0) / 3.0).floor().max(28.0);
+    let tile_h = ESSENTIAL_HEIGHT.max(40.0);
 
-    for (row_idx, row) in slots.chunks(3).enumerate() {
+    for row_idx in 0..2 {
         if row_idx > 0 {
             ui.add_space(gap);
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            for slot in row {
-                let is_active = slot.tab_id.is_some() && slot.tab_id == state.active_tab_id();
-                let is_discarded = slot
-                    .tab_id
-                    .and_then(|id| state.tab(id))
-                    .is_some_and(core::TabState::is_discarded);
+            for col_idx in 0..3 {
+                let slot_idx = row_idx * 3 + col_idx;
+                if let Some(slot) = slots.iter().find(|s| s.index == slot_idx) {
+                    let is_active = slot.tab_id.is_some() && slot.tab_id == state.active_tab_id();
+                    let is_discarded = slot
+                        .tab_id
+                        .and_then(|id| state.tab(id))
+                        .is_some_and(core::TabState::is_discarded);
 
-                let (rect, resp) =
-                    ui.allocate_exact_size(Vec2::new(tile_w, ESSENTIAL_HEIGHT), Sense::click());
+                    let (rect, resp) =
+                        ui.allocate_exact_size(Vec2::new(tile_w, tile_h), Sense::click());
 
-                let hover_t = ui.ctx().animate_bool_with_time(
-                    Id::unique(("ess_hover", slot.index)),
-                    resp.hovered() && !is_active,
-                    0.10,
-                );
-                let active_t = ui.ctx().animate_bool_with_time(
-                    Id::unique(("ess_active", slot.index)),
-                    is_active,
-                    0.12,
-                );
+                    let hover_t = ui.ctx().animate_bool_with_time(
+                        Id::unique(("ess_hover", slot.index)),
+                        resp.hovered() && !is_active,
+                        0.10,
+                    );
+                    let active_t = ui.ctx().animate_bool_with_time(
+                        Id::unique(("ess_active", slot.index)),
+                        is_active,
+                        0.12,
+                    );
 
-                let bg = lerp_color(
-                    lerp_color(p.surface_elevated, p.surface_hover, hover_t),
-                    p.surface_active,
-                    active_t,
-                );
-                let text_color = if is_discarded {
-                    p.text_discarded
-                } else {
-                    p.text_primary
-                };
+                    let bg = lerp_color(
+                        lerp_color(p.surface_elevated, p.surface_hover, hover_t),
+                        p.surface_active,
+                        active_t,
+                    );
+                    let text_color = if is_discarded {
+                        p.text_discarded
+                    } else {
+                        p.text_primary
+                    };
 
-                ui.painter().rect_filled(rect, CornerRadius::same(CHROME_RADIUS), bg);
+                    ui.painter().rect_filled(rect, CornerRadius::same(10), bg);
 
-                let host = extract_host(&slot.url).unwrap_or_default();
-                let fav_url = slot
-                    .tab_id
-                    .and_then(|id| favicon_urls.get(&id).map(String::as_str));
-                if let Some(tex) = favicons.get_or_fetch(ui.ctx(), &host, fav_url) {
-                    let center = pos2(rect.center().x.round(), rect.center().y.round());
-                    if p.is_dark {
-                        ui.painter().rect_filled(
-                            Rect::from_center_size(center, Vec2::splat(22.0)),
-                            CornerRadius::same(4),
-                            Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 18),
+                    let host = extract_host(&slot.url).unwrap_or_default();
+                    let fav_url = slot
+                        .tab_id
+                        .and_then(|id| favicon_urls.get(&id).map(String::as_str));
+                    if let Some(tex) = favicons.get_or_fetch(ui.ctx(), &host, fav_url) {
+                        let center = pos2(rect.center().x.round(), rect.center().y.round());
+                        let icon_rect = Rect::from_center_size(center, Vec2::splat(18.0));
+                        let tint = if is_discarded {
+                            Color32::from_white_alpha(120)
+                        } else {
+                            Color32::WHITE
+                        };
+                        ui.painter().image(
+                            tex.id(),
+                            icon_rect,
+                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                            tint,
+                        );
+                    } else {
+                        let monogram = slot.title.chars().next().unwrap_or('E').to_string();
+                        ui.painter().text(
+                            pos2(rect.center().x.round(), rect.center().y.round()),
+                            Align2::CENTER_CENTER,
+                            monogram,
+                            FontId::proportional(14.0),
+                            text_color,
                         );
                     }
-                    let icon_rect = Rect::from_center_size(center, Vec2::splat(16.0));
-                    let tint = if is_discarded {
-                        Color32::from_white_alpha(120)
-                    } else {
-                        Color32::WHITE
-                    };
-                    ui.painter().image(
-                        tex.id(),
-                        icon_rect,
-                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                        tint,
-                    );
-                } else {
-                    let monogram = slot.title.chars().next().unwrap_or('E').to_string();
-                    ui.painter().text(
-                        pos2(rect.center().x.round(), rect.center().y.round()),
-                        Align2::CENTER_CENTER,
-                        monogram,
-                        FontId::proportional(14.0),
-                        text_color,
-                    );
-                }
 
-                let tip = if slot.url.is_empty() {
-                    slot.title.clone()
+                    let tip = if slot.url.is_empty() {
+                        slot.title.clone()
+                    } else {
+                        format!("{}\n{}", slot.title, slot.url)
+                    };
+                    let tip_resp = resp.on_hover_text(tip);
+                    if tip_resp.clicked() {
+                        actions.push(UiAction::ActivateEssential(slot.index));
+                    } else if tip_resp.secondary_clicked() {
+                        anim.essential_edit = Some(EssentialEditState {
+                            index: slot.index,
+                            title: slot.title.clone(),
+                            url: slot.url.clone(),
+                            screen_pos: tip_resp
+                                .interact_pointer_pos()
+                                .unwrap_or_else(|| rect.right_center()),
+                        });
+                    }
                 } else {
-                    format!("{}\n{}", slot.title, slot.url)
-                };
-                let tip_resp = resp.on_hover_text(tip);
-                if tip_resp.clicked() {
-                    actions.push(UiAction::ActivateEssential(slot.index));
-                } else if tip_resp.secondary_clicked() {
-                    anim.essential_edit = Some(EssentialEditState {
-                        index: slot.index,
-                        title: slot.title.clone(),
-                        url: slot.url.clone(),
-                        screen_pos: tip_resp
-                            .interact_pointer_pos()
-                            .unwrap_or_else(|| rect.right_center()),
-                    });
+                    // Empty boxed shortcut slot (translucent box, subtle '+' on hover, click to configure)
+                    let (rect, resp) =
+                        ui.allocate_exact_size(Vec2::new(tile_w, tile_h), Sense::click());
+                    let hover_t = ui.ctx().animate_bool_with_time(
+                        Id::unique(("ess_empty_hover", slot_idx)),
+                        resp.hovered(),
+                        0.10,
+                    );
+                    let bg = lerp_color(p.surface_elevated, p.surface_hover, hover_t);
+                    ui.painter().rect(
+                        rect,
+                        CornerRadius::same(10),
+                        bg,
+                        Stroke::new(1.0, Color32::from_white_alpha(if resp.hovered() { 26 } else { 12 })),
+                        egui::StrokeKind::Inside,
+                    );
+                    icons::paint_sized(
+                        ui.painter(),
+                        pos2(rect.center().x.round(), rect.center().y.round()),
+                        IconKind::Plus,
+                        13.0,
+                        if resp.hovered() {
+                            p.text_primary
+                        } else {
+                            Color32::from_white_alpha(48)
+                        },
+                    );
+                    let tip_resp = resp.on_hover_text("Add shortcut");
+                    if tip_resp.clicked() || tip_resp.secondary_clicked() {
+                        anim.essential_edit = Some(EssentialEditState {
+                            index: slot_idx,
+                            title: String::new(),
+                            url: String::new(),
+                            screen_pos: tip_resp
+                                .interact_pointer_pos()
+                                .unwrap_or_else(|| rect.right_center()),
+                        });
+                    }
                 }
             }
         });
