@@ -123,6 +123,18 @@ impl Palette {
         }
     }
 
+    /// Returns the effective palette for `config`, applying any loaded Firefox Color theme from `ctx`.
+    #[must_use]
+    pub fn for_ctx(ctx: &egui::Context, config: &crate::config::UiConfig) -> Self {
+        let base = Self::for_mode(config.theme, config.accent).with_blur(config.window_blur);
+        if let Some(fx) = ctx.data(|d| {
+            d.get_temp::<std::sync::Arc<crate::fx_theme::FxTheme>>(egui::Id::unique("active_fx_theme"))
+        }) {
+            return fx.apply_to_palette(base);
+        }
+        base
+    }
+
     /// Returns an opaque variant when `enabled` is `false`, or preserves translucency when `true`.
     #[must_use]
     pub fn with_blur(mut self, enabled: bool) -> Self {

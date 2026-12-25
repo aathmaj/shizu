@@ -41,7 +41,7 @@ pub fn show_viewport(
     context_menu: &mut Option<ContextMenuPopup>,
     actions: &mut Vec<UiAction>,
 ) -> Rect {
-    let p = Palette::for_mode(config.theme, config.accent).with_blur(config.window_blur);
+    let p = Palette::for_ctx(ui.ctx(), config);
 
     let active_tab = state.active_tab_id().and_then(|id| state.tab(id));
     let internal_page = active_tab.and_then(|t| parse_internal_url(&t.url));

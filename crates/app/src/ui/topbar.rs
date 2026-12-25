@@ -11,7 +11,7 @@ use egui::{
 };
 
 use crate::autocomplete::OmniboxState;
-use crate::config::UiConfig;
+use crate::config::{TabLayout, UiConfig};
 use crate::favicons::FaviconCache;
 use crate::storage::{Bookmark, DownloadEntry, DownloadState, HistoryEntry};
 use crate::theme::{
@@ -47,11 +47,22 @@ pub fn show_topbar(
     anim: &mut SidebarAnimState,
     actions: &mut Vec<UiAction>,
 ) {
-    let p = Palette::for_mode(config.theme, config.accent).with_blur(config.window_blur);
+    let p = Palette::for_ctx(ui.ctx(), config);
     let pad = if config.compact_mode { 6 } else { SIDEBAR_PADDING as i8 };
+    let show_horiz_strip = config.tab_layout == TabLayout::HorizontalTopBar;
+    let bar_bg = if show_horiz_strip {
+        p.sidebar_bg
+    } else if ui.ctx().data(|d| {
+        d.get_temp::<std::sync::Arc<crate::fx_theme::FxTheme>>(Id::unique("active_fx_theme"))
+            .is_some()
+    }) {
+        p.sidebar_bg
+    } else {
+        p.sidebar_bg
+    };
 
     let frame = Frame::new()
-        .fill(p.sidebar_bg)
+        .fill(bar_bg)
         .inner_margin(Margin::symmetric(pad, 6))
         .outer_margin(Margin::ZERO)
         .stroke(Stroke::NONE)
@@ -93,8 +104,17 @@ pub fn show_topbar(
                             p.text_secondary
                         },
                     );
-                    if sb_resp.on_hover_text("Switch to vertical sidebar").clicked() {
-                        actions.push(UiAction::ToggleTabLayout);
+                    let sb_tip = if config.tab_layout == TabLayout::TopbarWithVerticalTabs {
+                        "Collapse / expand vertical tabs"
+                    } else {
+                        "Switch to vertical sidebar"
+                    };
+                    if sb_resp.on_hover_text(sb_tip).clicked() {
+                        if config.tab_layout == TabLayout::TopbarWithVerticalTabs {
+                            actions.push(UiAction::ToggleSidebar);
+                        } else {
+                            actions.push(UiAction::ToggleTabLayout);
+                        }
                     }
 
                     if nav_icon_button(ui, &p, "top_back", "Back (Alt+Left)", IconKind::ArrowLeft)
@@ -228,10 +248,11 @@ pub fn show_topbar(
                 },
             );
 
-            ui.add_space(4.0);
-
-            // 2. Slim horizontal tab strip below toolbar
-            show_horizontal_tab_strip(ui, state, &p, favicons, favicon_urls, anim, actions);
+            // 2. Slim horizontal tab strip below toolbar (only in HorizontalTopBar mode)
+            if show_horiz_strip {
+                ui.add_space(4.0);
+                show_horizontal_tab_strip(ui, state, &p, favicons, favicon_urls, anim, actions);
+            }
 
             // 3. Optional Bookmarks Bar
             let is_new_tab = state

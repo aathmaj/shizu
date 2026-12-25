@@ -112,10 +112,12 @@ impl GradientTheme {
 /// Tab bar layout mode.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TabLayout {
-    /// Zen-inspired slim vertical left sidebar (default).
-    #[default]
+    /// Zen-inspired unified vertical left sidebar (no topbar).
     VerticalSidebar,
-    /// Classic Brave Origin horizontal top tab strip + navigation toolbar.
+    /// Full-width pill topbar with slim vertical tab rail underneath.
+    #[default]
+    TopbarWithVerticalTabs,
+    /// Full-width pill topbar with horizontal tab strip underneath.
     HorizontalTopBar,
 }
 
@@ -123,8 +125,9 @@ impl TabLayout {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::VerticalSidebar => "Vertical sidebar",
-            Self::HorizontalTopBar => "Horizontal top bar",
+            Self::VerticalSidebar => "Zen sidebar (vertical)",
+            Self::TopbarWithVerticalTabs => "Top bar + vertical tabs",
+            Self::HorizontalTopBar => "Top bar + horizontal tabs",
         }
     }
 }
@@ -251,6 +254,7 @@ pub struct UiConfig {
     pub theme: ThemeMode,
     pub accent: AccentPreset,
     pub gradient_theme: GradientTheme,
+    pub custom_theme_path: String,
     pub tab_layout: TabLayout,
     pub startup_behavior: StartupBehavior,
     pub startup_url: String,
@@ -296,7 +300,8 @@ impl Default for UiConfig {
             theme: ThemeMode::PureBlack,
             accent: AccentPreset::Default,
             gradient_theme: GradientTheme::WarmDusk,
-            tab_layout: TabLayout::VerticalSidebar,
+            custom_theme_path: String::new(),
+            tab_layout: TabLayout::TopbarWithVerticalTabs,
             startup_behavior: StartupBehavior::RestoreSession,
             startup_url: String::new(),
             show_bookmarks_bar: false,

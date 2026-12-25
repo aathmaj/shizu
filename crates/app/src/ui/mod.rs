@@ -183,6 +183,8 @@ pub enum UiAction {
     SetTheme(ThemeMode),
     SetAccent(AccentPreset),
     SetGradientTheme(GradientTheme),
+    LoadFirefoxTheme(String),
+    ClearFirefoxTheme,
     SetDefaultZoom(i32),
     ToggleCompactMode,
     ToggleWindowBlur,

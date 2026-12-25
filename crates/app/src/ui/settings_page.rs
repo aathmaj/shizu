@@ -540,7 +540,11 @@ fn show_cat_appearance(
                 .selected_text(cur.label())
                 .width(180.0)
                 .show_ui(ui, |ui| {
-                    for opt in [TabLayout::VerticalSidebar, TabLayout::HorizontalTopBar] {
+                    for opt in [
+                        TabLayout::TopbarWithVerticalTabs,
+                        TabLayout::VerticalSidebar,
+                        TabLayout::HorizontalTopBar,
+                    ] {
                         if ui.selectable_value(&mut cur, opt, opt.label()).clicked() {
                             actions.push(UiAction::SetTabLayout(opt));
                         }
@@ -562,6 +566,31 @@ fn show_cat_appearance(
                     }
                 });
         });
+        row_divider(ui, p);
+
+        settings_row(
+            ui,
+            p,
+            "Firefox Color theme",
+            Some(if config.custom_theme_path.is_empty() {
+                "Load a Firefox Color theme.zip or manifest.json"
+            } else {
+                config.custom_theme_path.as_str()
+            }),
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if action_button(ui, p, "Load theme.zip", false).clicked() {
+                        actions.push(UiAction::LoadFirefoxTheme("theme.zip".to_owned()));
+                    }
+                    if !config.custom_theme_path.is_empty()
+                        && action_button(ui, p, "Clear", false).clicked()
+                    {
+                        actions.push(UiAction::ClearFirefoxTheme);
+                    }
+                });
+            },
+        );
         row_divider(ui, p);
 
         settings_row(

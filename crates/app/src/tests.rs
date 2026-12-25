@@ -111,7 +111,7 @@ fn bookmarks_and_favicon_key_sanitization() {
 #[test]
 fn layout_zoom_and_headless_smoke_initialization() {
     let mut cfg = UiConfig::default();
-    assert_eq!(cfg.tab_layout, TabLayout::VerticalSidebar);
+    assert_eq!(cfg.tab_layout, TabLayout::TopbarWithVerticalTabs);
     cfg.tab_layout = TabLayout::HorizontalTopBar;
     assert_eq!(cfg.tab_layout.label(), "Horizontal top bar");
 

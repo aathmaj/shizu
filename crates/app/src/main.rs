@@ -5,6 +5,7 @@ mod cef_host;
 mod autocomplete;
 mod config;
 mod favicons;
+mod fx_theme;
 mod retro_audio;
 mod storage;
 #[cfg(test)]
@@ -53,7 +54,7 @@ use storage::{
 use theme::{apply_theme, load_fonts, paint_zen_gradient, Palette};
 use ui::internal_pages::{parse_internal_url, InternalPageState};
 use ui::invaders::InvadersGame;
-use ui::sidebar::show_sidebar;
+use ui::sidebar::{show_sidebar, show_vertical_tab_rail};
 use ui::topbar::show_topbar;
 use ui::viewport::{
     show_external_protocol_modal, show_js_dialog_modal, show_permission_prompt_popover,
@@ -108,6 +109,7 @@ fn parse_cli_options() -> CliLaunchOptions {
                     opts.tab_layout = match v.to_ascii_lowercase().as_str() {
                         "horizontal" => Some(TabLayout::HorizontalTopBar),
                         "vertical" => Some(TabLayout::VerticalSidebar),
+                        "topbar-vertical" => Some(TabLayout::TopbarWithVerticalTabs),
                         _ => None,
                     };
                 }
@@ -194,6 +196,15 @@ impl BrowserApp {
 
         let cli = parse_cli_options();
         let mut config = load_settings();
+        if config.custom_theme_path.is_empty() {
+            for candidate in ["../theme.zip", "theme.zip"] {
+                if std::path::Path::new(candidate).is_file() {
+                    config.custom_theme_path = candidate.to_owned();
+                    break;
+                }
+            }
+        }
+        apply_fx_theme_to_ctx(&egui_ctx, &config.custom_theme_path);
         if let Some(layout) = cli.tab_layout {
             config.tab_layout = layout;
             if layout == TabLayout::HorizontalTopBar {
@@ -868,7 +879,8 @@ impl BrowserApp {
                 }
                 UiAction::ToggleTabLayout => {
                     self.config.tab_layout = match self.config.tab_layout {
-                        TabLayout::VerticalSidebar => TabLayout::HorizontalTopBar,
+                        TabLayout::VerticalSidebar => TabLayout::TopbarWithVerticalTabs,
+                        TabLayout::TopbarWithVerticalTabs => TabLayout::HorizontalTopBar,
                         TabLayout::HorizontalTopBar => TabLayout::VerticalSidebar,
                     };
                     save_settings(&self.config);
@@ -912,6 +924,26 @@ impl BrowserApp {
                 }
                 UiAction::SetGradientTheme(gradient) => {
                     self.config.gradient_theme = gradient;
+                    save_settings(&self.config);
+                }
+                UiAction::LoadFirefoxTheme(raw_path) => {
+                    let resolved = if std::path::Path::new(&raw_path).is_file() {
+                        raw_path
+                    } else if std::path::Path::new(&format!("../{raw_path}")).is_file() {
+                        format!("../{raw_path}")
+                    } else {
+                        raw_path
+                    };
+                    if apply_fx_theme_to_ctx(&self.egui_ctx, &resolved) {
+                        self.config.custom_theme_path = resolved;
+                        save_settings(&self.config);
+                    }
+                }
+                UiAction::ClearFirefoxTheme => {
+                    self.config.custom_theme_path.clear();
+                    self.egui_ctx.data_mut(|d| {
+                        d.remove::<Arc<fx_theme::FxTheme>>(Id::unique("active_fx_theme"));
+                    });
                     save_settings(&self.config);
                 }
                 UiAction::SetDefaultZoom(pct) => {
@@ -2062,8 +2094,12 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                 #[cfg(not(feature = "cef"))]
                 let tex_id: Option<TextureId> = None;
 
+                let has_fx_theme = self.egui_ctx.data(|d| {
+                    d.get_temp::<Arc<fx_theme::FxTheme>>(Id::unique("active_fx_theme"))
+                        .is_some()
+                });
                 let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
-                    if self.config.theme != config::ThemeMode::Light {
+                    if !has_fx_theme && self.config.theme != config::ThemeMode::Light {
                         let grad_alpha = if self.config.window_blur { 232 } else { 255 };
                         paint_zen_gradient(ui.ctx(), self.config.gradient_theme, grad_alpha);
                     }
@@ -2084,6 +2120,36 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                                 &mut self.omnibox,
                                 &mut self.menu_open,
                                 self.zoom_percent,
+                                &mut self.anim,
+                                &mut actions,
+                            );
+                        }
+                        TabLayout::TopbarWithVerticalTabs => {
+                            show_topbar(
+                                ui,
+                                &self.state,
+                                &self.config,
+                                &self.adblock,
+                                &mut self.favicons,
+                                &self.favicon_urls,
+                                &self.bookmarks,
+                                &self.history,
+                                &self.downloads,
+                                &mut self.url_draft,
+                                &mut self.focus_url,
+                                &mut self.omnibox,
+                                &mut self.menu_open,
+                                self.zoom_percent,
+                                &mut self.anim,
+                                &mut actions,
+                            );
+                            show_vertical_tab_rail(
+                                ui,
+                                &self.state,
+                                &self.config,
+                                &mut self.favicons,
+                                &self.favicon_urls,
+                                &self.downloads,
                                 &mut self.anim,
                                 &mut actions,
                             );
@@ -2130,8 +2196,7 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                         &mut actions,
                     );
 
-                    let modal_palette = Palette::for_mode(self.config.theme, self.config.accent)
-                        .with_blur(self.config.window_blur);
+                    let modal_palette = Palette::for_ctx(ui.ctx(), &self.config);
                     if let Some(prompt) = &self.permission_prompt {
                         let anchor = egui::pos2(
                             (self.viewport_rect.left() + 16.0).round(),
@@ -2167,9 +2232,7 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                     .egui_ctx
                     .tessellate(full_output.shapes, full_output.pixels_per_point);
                 let mut textures_delta = full_output.textures_delta;
-                let clear = Palette::for_mode(self.config.theme, self.config.accent)
-                    .with_blur(self.config.window_blur)
-                    .clear_rgba;
+                let clear = Palette::for_ctx(&self.egui_ctx, &self.config).clear_rgba;
 
                 let mut capture_callbacks = Vec::new();
                 if let (Some(out_path), Some(deadline)) =
@@ -2431,6 +2494,22 @@ fn restore_state_from_snapshot(snap: SessionSnapshot) -> BrowserState {
     }
 
     state
+}
+
+fn apply_fx_theme_to_ctx(ctx: &Context, path: &str) -> bool {
+    if path.trim().is_empty() {
+        return false;
+    }
+    match fx_theme::FxTheme::load_from_path(std::path::Path::new(path)) {
+        Ok(theme) => {
+            ctx.data_mut(|d| d.insert_temp(Id::unique("active_fx_theme"), Arc::new(theme)));
+            true
+        }
+        Err(err) => {
+            eprintln!("theme load error ({path}): {err}");
+            false
+        }
+    }
 }
 
 fn load_shizu_window_icon() -> Option<Icon> {

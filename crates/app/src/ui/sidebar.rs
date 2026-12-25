@@ -44,7 +44,7 @@ pub fn show_sidebar(
     anim: &mut SidebarAnimState,
     actions: &mut Vec<UiAction>,
 ) {
-    let p = Palette::for_mode(config.theme, config.accent).with_blur(config.window_blur);
+    let p = Palette::for_ctx(ui.ctx(), config);
     let target_width = if config.sidebar_collapsed {
         SIDEBAR_COLLAPSED_WIDTH
     } else {
@@ -115,6 +115,182 @@ pub fn show_sidebar(
 
     if anim.essential_edit.is_some() {
         show_essential_edit_popover(ui.ctx(), &p, &mut anim.essential_edit, actions);
+    }
+}
+
+/// Renders the slim vertical tab rail directly underneath the topbar (`TabLayout::TopbarWithVerticalTabs`).
+#[allow(clippy::too_many_arguments)]
+pub fn show_vertical_tab_rail(
+    ui: &mut Ui,
+    state: &BrowserState,
+    config: &UiConfig,
+    favicons: &mut FaviconCache,
+    favicon_urls: &HashMap<TabId, String>,
+    downloads: &[DownloadEntry],
+    anim: &mut SidebarAnimState,
+    actions: &mut Vec<UiAction>,
+) {
+    let p = Palette::for_ctx(ui.ctx(), config);
+    let has_fx = ui.ctx().data(|d| {
+        d.get_temp::<std::sync::Arc<crate::fx_theme::FxTheme>>(Id::unique("active_fx_theme"))
+            .is_some()
+    });
+    let rail_bg = if has_fx { p.viewport_bg } else { p.sidebar_bg };
+    let target_width = if config.sidebar_collapsed {
+        SIDEBAR_COLLAPSED_WIDTH
+    } else {
+        214.0
+    };
+    let width = ui.ctx().animate_value_with_time(
+        Id::unique("vrail_width_anim"),
+        target_width,
+        0.14,
+    );
+    let is_collapsed_visual = width < 100.0;
+
+    let frame = Frame::new()
+        .fill(rail_bg)
+        .inner_margin(Margin::symmetric(8, 6))
+        .outer_margin(Margin::ZERO)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::ZERO);
+
+    egui::Panel::left(Id::unique("vertical_tab_rail"))
+        .resizable(false)
+        .default_size(width)
+        .min_size(width)
+        .max_size(width)
+        .show_separator_line(false)
+        .frame(frame)
+        .show(ui, |ui| {
+            let ws = state.active_workspace();
+            let active_tab = ws.active_tab;
+
+            if is_collapsed_visual {
+                ui.vertical_centered(|ui| {
+                    let scroll_h = (ui.available_height() - FOOTER_HEIGHT - 8.0).max(40.0);
+                    ui.allocate_ui(Vec2::new(ui.available_width(), scroll_h), |ui| {
+                        ScrollArea::vertical()
+                            .id_salt(Id::unique("vrail_collapsed_scroll"))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for &tab_id in &ws.tab_ids {
+                                    if let Some(tab) = state.tab(tab_id) {
+                                        let initial =
+                                            tab.title.chars().next().unwrap_or('T').to_string();
+                                        let btn = compact_tile_button(
+                                            ui,
+                                            &p,
+                                            ("vtab_c", tab_id.0),
+                                            &initial,
+                                            active_tab == Some(tab_id),
+                                            tab.is_discarded(),
+                                        );
+                                        if btn.on_hover_text(&tab.title).clicked() {
+                                            actions.push(UiAction::ActivateTab(tab_id));
+                                        }
+                                        ui.add_space(3.0);
+                                    }
+                                }
+                                if nav_icon_button(ui, &p, "vrail_new_c", "New Tab (Ctrl+T)", IconKind::Plus)
+                                    .clicked()
+                                {
+                                    actions.push(UiAction::NewTab);
+                                }
+                            });
+                    });
+                    if nav_icon_button(ui, &p, "vrail_cfg_c", "Settings", IconKind::Gear).clicked() {
+                        actions.push(UiAction::OpenInternal {
+                            url: "browser://settings",
+                            title: "Settings",
+                        });
+                    }
+                });
+                return;
+            }
+
+            let scroll_h = (ui.available_height() - FOOTER_HEIGHT - 6.0).max(40.0);
+            ui.allocate_ui(Vec2::new(ui.available_width(), scroll_h), |ui| {
+                ScrollArea::vertical()
+                    .id_salt(Id::unique("vrail_tabs_scroll"))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for &tab_id in &ws.tab_ids {
+                            if let Some(tab) = state.tab(tab_id) {
+                                show_tab_row(
+                                    ui,
+                                    &p,
+                                    tab,
+                                    active_tab == Some(tab_id),
+                                    favicons,
+                                    favicon_urls.get(&tab.id).map(String::as_str),
+                                    anim,
+                                    actions,
+                                );
+                                ui.add_space(2.0);
+                            }
+                        }
+                        ui.add_space(2.0);
+                        if new_tab_button(ui, &p).clicked() {
+                            actions.push(UiAction::NewTab);
+                        }
+                    });
+            });
+
+            // Quiet bottom utility strip matching reference (Bookmarks, History, Settings, Downloads)
+            ui.add_space(2.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), FOOTER_HEIGHT - 4.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if nav_icon_button(ui, &p, "vrail_bm", "Bookmarks (Ctrl+Shift+O)", IconKind::Star)
+                        .clicked()
+                    {
+                        actions.push(UiAction::OpenInternal {
+                            url: "browser://bookmarks",
+                            title: "Bookmarks",
+                        });
+                    }
+                    if nav_icon_button(ui, &p, "vrail_hist", "History (Ctrl+H)", IconKind::Clock)
+                        .clicked()
+                    {
+                        actions.push(UiAction::OpenInternal {
+                            url: "browser://history",
+                            title: "History",
+                        });
+                    }
+                    if nav_icon_button(ui, &p, "vrail_settings", "Settings", IconKind::Gear).clicked()
+                    {
+                        actions.push(UiAction::OpenInternal {
+                            url: "browser://settings",
+                            title: "Settings",
+                        });
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let active_dl = downloads.iter().any(|d| d.state == DownloadState::InProgress);
+                        if nav_icon_button_colored(
+                            ui,
+                            &p,
+                            "vrail_dl",
+                            "Downloads (Ctrl+J)",
+                            IconKind::Download,
+                            active_dl,
+                        )
+                        .clicked()
+                        {
+                            actions.push(UiAction::OpenInternal {
+                                url: "browser://downloads",
+                                title: "Downloads",
+                            });
+                        }
+                    });
+                },
+            );
+        });
+
+    if let Some(ctx_menu) = anim.tab_context_menu.clone() {
+        show_tab_context_menu(ui.ctx(), state, &p, &ctx_menu, &mut anim.tab_context_menu, actions);
     }
 }
 
@@ -1029,8 +1205,9 @@ pub(crate) fn show_browser_menu(
                         *menu_open = false;
                     }
                     let layout_label = match tab_layout {
-                        TabLayout::VerticalSidebar => "Switch to Top Bar",
-                        TabLayout::HorizontalTopBar => "Switch to Sidebar",
+                        TabLayout::VerticalSidebar => "Top bar + vertical tabs",
+                        TabLayout::TopbarWithVerticalTabs => "Horizontal tab strip",
+                        TabLayout::HorizontalTopBar => "Zen sidebar (vertical)",
                     };
                     if menu_row(ui, p, layout_label, "").clicked() {
                         actions.push(UiAction::ToggleTabLayout);
