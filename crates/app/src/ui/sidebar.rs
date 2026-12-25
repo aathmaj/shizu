@@ -239,6 +239,27 @@ pub fn show_vertical_tab_rail(
                 return;
             }
 
+            // Optional 3x2 Essentials grid + quiet "Workspace — N" header (1:1 Zen rail)
+            if !state.essentials().is_empty() {
+                show_essentials_grid(ui, state, favicons, favicon_urls, &p, anim, actions);
+                ui.add_space(6.0);
+            }
+            {
+                let ws_header = format!("{} — {}", ws.name, ws.tab_ids.len());
+                ui.horizontal(|ui| {
+                    ui.add_space(6.0);
+                    let dot_c = pos2(ui.cursor().left() + 3.0, ui.cursor().top() + 8.0);
+                    ui.painter().circle_filled(dot_c, 3.0, p.accent);
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(ws_header)
+                            .size(11.5)
+                            .color(p.text_discarded),
+                    );
+                });
+                ui.add_space(4.0);
+            }
+
             let scroll_h = (ui.available_height() - FOOTER_HEIGHT - 6.0).max(40.0);
             ui.allocate_ui(Vec2::new(ui.available_width(), scroll_h), |ui| {
                 ScrollArea::vertical()
@@ -393,7 +414,9 @@ pub fn show_vertical_tab_rail(
                             }
                         }
 
-                        ui.add_space(2.0);
+                        ui.add_space(4.0);
+                        draw_hairline(ui, &p);
+                        ui.add_space(4.0);
                         if new_tab_button(ui, &p).clicked() {
                             actions.push(UiAction::NewTab);
                         }
