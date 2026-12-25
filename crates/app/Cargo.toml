@@ -22,3 +22,8 @@ ureq = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 cef = { workspace = true, optional = true }
 cef-dll-sys = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ash = "0.38"
+libc = "0.2"
+wgpu-hal = { version = "30.0", features = ["vulkan"] }

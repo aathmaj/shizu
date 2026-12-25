@@ -2,6 +2,8 @@
 
 #[cfg(feature = "cef")]
 mod cef_host;
+#[cfg(all(feature = "cef", target_os = "linux"))]
+mod dmabuf;
 mod autocomplete;
 mod config;
 mod favicons;
@@ -25,7 +27,7 @@ use adblock_engine::{extract_host, AdblockEngine};
 use core::{BrowserState, DiscardPolicy, TabId, TabLifecycle, WorkspaceId};
 use egui::{Context, CursorIcon, Id, Rect, TextureId, ViewportId};
 use egui_wgpu::winit::Painter;
-use egui_wgpu::{wgpu, RendererOptions, WgpuConfiguration};
+use egui_wgpu::{wgpu, RendererOptions};
 use egui_winit::winit::application::ApplicationHandler;
 use egui_winit::winit::dpi::LogicalSize;
 use egui_winit::winit::event::{
@@ -196,6 +198,8 @@ struct BrowserApp {
     cef_texture: Option<NativeOsrTexture>,
     #[cfg(feature = "cef")]
     cef_host: Option<CefHost>,
+    #[cfg(feature = "cef")]
+    dmabuf_enabled: bool,
 }
 
 impl BrowserApp {
@@ -255,9 +259,14 @@ impl BrowserApp {
             d.insert_temp(Id::unique("shizu_updater_handle"), updater.clone());
         });
 
+        #[cfg(all(feature = "cef", target_os = "linux"))]
+        let (wgpu_cfg, dmabuf_enabled) = dmabuf::try_create_dmabuf_wgpu_config();
+        #[cfg(not(all(feature = "cef", target_os = "linux")))]
+        let (wgpu_cfg, dmabuf_enabled) = (WgpuConfiguration::default(), false);
+
         let painter = pollster::block_on(Painter::new(
             egui_ctx.clone(),
-            WgpuConfiguration::default(),
+            wgpu_cfg,
             true,
             RendererOptions::default(),
         ));
@@ -319,6 +328,8 @@ impl BrowserApp {
             cef_texture: None,
             #[cfg(feature = "cef")]
             cef_host: None,
+            #[cfg(feature = "cef")]
+            dmabuf_enabled,
         }
     }
 
@@ -329,6 +340,45 @@ impl BrowserApp {
                 render_state.renderer.write().free_texture(&prev.id);
             }
         }
+    }
+
+    #[cfg(all(feature = "cef", target_os = "linux"))]
+    fn upload_dmabuf_frame(&mut self, frame: dmabuf::DmabufFrame) {
+        let Some(render_state) = self.painter.render_state() else {
+            return;
+        };
+        let texture = match dmabuf::import_dmabuf_texture(&render_state.device, &frame) {
+            Ok(t) => t,
+            Err(err) => {
+                eprintln!("[shizu] DMA-BUF import failed: {err}");
+                return;
+            }
+        };
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut renderer = render_state.renderer.write();
+        let id = match &self.cef_texture {
+            Some(prev) => {
+                renderer.update_egui_texture_from_wgpu_texture(
+                    &render_state.device,
+                    &view,
+                    wgpu::FilterMode::Linear,
+                    prev.id,
+                );
+                prev.id
+            }
+            None => renderer.register_native_texture(
+                &render_state.device,
+                &view,
+                wgpu::FilterMode::Linear,
+            ),
+        };
+        self.cef_texture = Some(NativeOsrTexture {
+            _texture: texture,
+            _view: view,
+            id,
+            width: frame.width,
+            height: frame.height,
+        });
     }
 
     #[cfg(feature = "cef")]
@@ -453,11 +503,19 @@ impl BrowserApp {
         let active_id = self.state.active_tab_id();
 
         let mut frame_to_upload = None;
+        #[cfg(target_os = "linux")]
+        let mut dmabuf_to_upload: Option<dmabuf::DmabufFrame> = None;
         let mut offline_trigger: Option<(TabId, String)> = None;
 
         let mut pointer_lock_req: Option<bool> = None;
 
         for upd in updates {
+            #[cfg(target_os = "linux")]
+            if let Some(dmabuf) = upd.dmabuf {
+                if active_id == Some(upd.tab_id) {
+                    dmabuf_to_upload = Some(dmabuf);
+                }
+            }
             if let Some(frame) = upd.frame {
                 if active_id == Some(upd.tab_id) {
                     frame_to_upload = Some(frame);
@@ -579,10 +637,22 @@ impl BrowserApp {
                 self.sync_url_draft();
                 self.clear_cef_texture();
             }
-        } else if let Some(frame) = frame_to_upload {
-            self.upload_osr_frame(&frame);
-            if let (Some(cef), Some(aid)) = (&self.cef_host, active_id) {
-                cef.recycle_frame(aid, frame);
+        } else {
+            #[cfg(target_os = "linux")]
+            if let Some(dmabuf) = dmabuf_to_upload {
+                self.upload_dmabuf_frame(dmabuf);
+            } else if let Some(frame) = frame_to_upload {
+                self.upload_osr_frame(&frame);
+                if let (Some(cef), Some(aid)) = (&self.cef_host, active_id) {
+                    cef.recycle_frame(aid, frame);
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            if let Some(frame) = frame_to_upload {
+                self.upload_osr_frame(&frame);
+                if let (Some(cef), Some(aid)) = (&self.cef_host, active_id) {
+                    cef.recycle_frame(aid, frame);
+                }
             }
         }
 
@@ -2183,6 +2253,7 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                 size.width.saturating_sub(248),
                 size.height,
                 scale,
+                self.dmabuf_enabled,
             ) {
                 Ok(host) => {
                     let detected_fps = window

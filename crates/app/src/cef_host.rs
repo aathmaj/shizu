@@ -92,6 +92,8 @@ enum PendingPermCallback {
 pub struct CefTabUpdate {
     pub tab_id: TabId,
     pub frame: Option<OsrFrame>,
+    #[cfg(target_os = "linux")]
+    pub dmabuf: Option<crate::dmabuf::DmabufFrame>,
     pub title: Option<String>,
     pub url: Option<String>,
     pub is_loading: Option<bool>,
@@ -109,6 +111,8 @@ pub struct CefTabUpdate {
 struct TabBrowser {
     browser: Option<Browser>,
     cached_frame: Option<OsrFrame>,
+    #[cfg(target_os = "linux")]
+    pending_dmabuf: Option<crate::dmabuf::DmabufFrame>,
     frame_dirty: bool,
     pending_title: Option<String>,
     pending_url: Option<String>,
@@ -142,6 +146,7 @@ struct CefShared {
     sampled_grid: Option<[[u8; 3]; 9]>,
     last_sample_at: Option<std::time::Instant>,
     target_fps: i32,
+    dmabuf_enabled: bool,
     next_prompt_id: u64,
     view_width: u32,
     view_height: u32,
@@ -247,7 +252,13 @@ wrap_app! {
                 if cfg.experimental_webgpu {
                     cmd.append_switch(Some(&CefString::from("enable-unsafe-webgpu")));
                     if allow_vulkan {
-                        features.push_str(",Vulkan");
+                        features.push_str(",Vulkan,DefaultANGLEVulkan,VulkanFromANGLE");
+                        cmd.append_switch(Some(&CefString::from("ignore-gpu-blocklist")));
+                        cmd.append_switch(Some(&CefString::from("enable-native-gpu-memory-buffers")));
+                        cmd.append_switch_with_value(
+                            Some(&CefString::from("use-angle")),
+                            Some(&CefString::from("vulkan")),
+                        );
                     }
                 }
                 if cfg.hardware_accel {
@@ -393,6 +404,48 @@ wrap_render_handler! {
                 active
             };
 
+            if is_active {
+                let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        fn on_accelerated_paint(
+            &self,
+            _browser: Option<&mut Browser>,
+            type_: PaintElementType,
+            _dirty_rects: Option<&[Rect]>,
+            info: Option<&AcceleratedPaintInfo>,
+        ) {
+            if type_ != PaintElementType::VIEW {
+                return;
+            }
+            let Some(info) = info else {
+                return;
+            };
+            if info.plane_count < 1 || info.format != ColorType::BGRA_8888 {
+                return;
+            }
+            let plane = &info.planes[0];
+            let w = info.extra.coded_size.width.max(0) as u32;
+            let h = info.extra.coded_size.height.max(0) as u32;
+            let Some(dmabuf) = crate::dmabuf::DmabufFrame::dup_from_raw(
+                plane.fd,
+                w,
+                h,
+                plane.stride,
+                plane.offset,
+                info.modifier,
+            ) else {
+                return;
+            };
+            let is_active = {
+                let mut guard = self.shared.inner.lock().unwrap();
+                if let Some(tb) = guard.tabs.get_mut(&self.tab_id) {
+                    tb.pending_dmabuf = Some(dmabuf);
+                }
+                guard.is_active(self.tab_id)
+            };
             if is_active {
                 let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
             }
@@ -1542,6 +1595,7 @@ impl CefHost {
         width: u32,
         height: u32,
         scale_factor: f32,
+        dmabuf_enabled: bool,
     ) -> Result<Self, String> {
         let profile_dir = persistent_profile_dir();
         if let Err(err) = std::fs::create_dir_all(&profile_dir) {
@@ -1579,6 +1633,7 @@ impl CefHost {
                 view_width: width.max(1),
                 view_height: height.max(1),
                 scale_factor: scale_factor.max(1.0),
+                dmabuf_enabled,
                 ..Default::default()
             })),
             proxy,
@@ -1614,8 +1669,13 @@ impl CefHost {
             OsrJsdialogHandler::new(self.shared.clone()),
         );
 
+        let use_shared_tex = {
+            let g = self.shared.inner.lock().unwrap();
+            i32::from(g.dmabuf_enabled)
+        };
         let window_info = WindowInfo {
             windowless_rendering_enabled: 1,
+            shared_texture_enabled: use_shared_tex,
             runtime_style: RuntimeStyle::ALLOY,
             ..Default::default()
         };
@@ -2113,6 +2173,12 @@ impl CefHost {
             } else {
                 None
             };
+            #[cfg(target_os = "linux")]
+            let dmabuf = if is_active {
+                tb.pending_dmabuf.take()
+            } else {
+                None
+            };
             let cursor = if is_active && tb.cursor_dirty {
                 tb.cursor_dirty = false;
                 Some(tb.cursor)
@@ -2151,6 +2217,8 @@ impl CefHost {
                 out.push(CefTabUpdate {
                     tab_id,
                     frame,
+                    #[cfg(target_os = "linux")]
+                    dmabuf,
                     title,
                     url,
                     is_loading,
