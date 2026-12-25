@@ -92,3 +92,31 @@ fn cosmetic_resources_return_hidden_selectors_for_matching_site() {
         .hidden_css_selectors("https://example.com/home")
         .is_empty());
 }
+
+#[test]
+fn empty_source_url_post_beacons_and_subdomains_are_hardened() {
+    use adblock_engine::extract_host;
+
+    let engine = AdblockEngine::with_default_rules();
+
+    // Missing first-party source URL must NOT silently bypass blocking.
+    assert!(engine
+        .should_block("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js", "", "script")
+        .blocked);
+
+    // Non-GET telemetry beacons (POST) are evaluated properly.
+    assert!(engine
+        .should_block_with_method("https://www.google-analytics.com/g/collect", "https://news.example/", "ping", "POST")
+        .blocked);
+
+    // Query and fragment without trailing slash still parse cleanly.
+    assert_eq!(extract_host("https://example.com?foo=bar"), Some("example.com".to_owned()));
+    assert_eq!(extract_host("https://sub.example.com#sec"), Some("sub.example.com".to_owned()));
+
+    // Allowlisting a parent domain covers its subdomains.
+    engine.set_allowlisted("example.com", true);
+    assert!(engine.is_allowlisted("sub.example.com"));
+    assert!(!engine
+        .should_block("https://ad.doubleclick.net/ad.js", "https://sub.example.com/page", "script")
+        .blocked);
+}

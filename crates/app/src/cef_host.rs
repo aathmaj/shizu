@@ -544,18 +544,26 @@ wrap_load_handler! {
                 frame.execute_java_script(Some(&pl_code), Some(&pl_url), 1);
             }
 
-            let selectors = self.adblock.hidden_css_selectors(&url);
-            if selectors.is_empty() {
+            let cosmetic = self.adblock.url_cosmetic_resources(&url);
+            if !cosmetic.injected_script.is_empty() {
+                let script_url = CefString::from("adblock://scriptlet");
+                let code = CefString::from(cosmetic.injected_script.as_str());
+                frame.execute_java_script(Some(&code), Some(&script_url), 1);
+            }
+            if cosmetic.hide_selectors.is_empty() {
                 return;
             }
 
-            let joined: String = selectors
+            let joined: String = cosmetic
+                .hide_selectors
                 .into_iter()
                 .take(1500)
                 .collect::<Vec<_>>()
                 .join(",");
             let css = format!("{joined}{{display:none!important;}}");
-            let escaped = escape_js_single_quoted(&css);
+            let escaped = escape_js_single_quoted(&css)
+                .replace('\n', "\\n")
+                .replace('\r', "");
             let script = format!(
                 "(function(){{var s=document.getElementById('__adblock_cosmetic');if(!s){{s=document.createElement('style');s.id='__adblock_cosmetic';(document.head||document.documentElement).appendChild(s);}}s.textContent='{escaped}';}})();"
             );
@@ -690,10 +698,29 @@ wrap_resource_request_handler! {
             }
 
             let url = CefString::from(&req.url()).to_string();
-            let source_url = CefString::from(&req.first_party_for_cookies()).to_string();
+            let mut source_url = CefString::from(&req.first_party_for_cookies()).to_string();
+            if !(source_url.starts_with("http://") || source_url.starts_with("https://")) {
+                if let Some(f) = _frame.as_deref() {
+                    let frame_url = CefString::from(&f.url()).to_string();
+                    if frame_url.starts_with("http://") || frame_url.starts_with("https://") {
+                        source_url = frame_url;
+                    }
+                }
+            }
+            if !(source_url.starts_with("http://") || source_url.starts_with("https://")) {
+                let ref_url = CefString::from(&req.referrer_url()).to_string();
+                if ref_url.starts_with("http://") || ref_url.starts_with("https://") {
+                    source_url = ref_url;
+                }
+            }
+            let method = CefString::from(&req.method()).to_string();
             let rtype = resource_type_str(rt);
 
-            if self.adblock.should_block(&url, &source_url, rtype).blocked {
+            if self
+                .adblock
+                .should_block_with_method(&url, &source_url, rtype, &method)
+                .blocked
+            {
                 {
                     let mut guard = self.shared.inner.lock().unwrap();
                     if let Some(tb) = guard.tabs.get_mut(&self.tab_id) {

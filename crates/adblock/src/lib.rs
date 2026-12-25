@@ -16,13 +16,33 @@ use adblock::Engine;
 
 pub const EASYLIST_URL: &str = "https://easylist.to/easylist/easylist.txt";
 pub const EASYPRIVACY_URL: &str = "https://easylist.to/easylist/easyprivacy.txt";
+pub const PETER_LOWE_URL: &str =
+    "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=0&mimetype=plaintext";
 const CACHE_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// Built-in minimal rule set used for Day-3 verification and default initialization.
+/// Built-in minimal rule set used for instant startup fallback before disk cache loads.
 pub const DEFAULT_SAMPLE_RULES: &str = "\
 ||doubleclick.net^
 ||googlesyndication.com^
 ||google-analytics.com^
+||googletagmanager.com^
+||googletagservices.com^
+||googleadservices.com^
+||adservice.google.com^
+||pagead2.googlesyndication.com^
+||adnxs.com^
+||adsrvr.org^
+||amazon-adsystem.com^
+||taboola.com^
+||outbrain.com^
+||criteo.com^
+||criteo.net^
+||scorecardresearch.com^
+||quantserve.com^
+||rubiconproject.com^
+||pubmatic.com^
+||openx.net^
+||facebook.net/en_US/fbevents.js
 ||ads.example.com^
 example.com##.ad-banner
 example.com##+js(abort-on-property-read, adsbygoogle)
@@ -137,7 +157,7 @@ impl AdblockEngine {
         Ok(())
     }
 
-    /// Writes the serialized FlatBuffers cache atomically to `path`.
+    /// Writes the serialized FlatBuffers cache atomically to `path` (`.tmp` then rename).
     pub fn save_cache_to_path(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -145,7 +165,9 @@ impl AdblockEngine {
             }
         }
         let bytes = self.serialize_cache();
-        std::fs::write(path, bytes)
+        let tmp_path = path.with_extension("fb.tmp");
+        std::fs::write(&tmp_path, bytes)?;
+        std::fs::rename(&tmp_path, path)
     }
 
     /// Loads an engine from a FlatBuffers cache file on disk.
@@ -169,15 +191,26 @@ impl AdblockEngine {
         self.enabled.store(enabled, Ordering::Relaxed);
     }
 
-    /// Returns `true` if `host` is currently on the per-site allowlist.
+    /// Returns `true` if `host` (or any parent domain) is currently on the per-site allowlist.
     #[must_use]
     pub fn is_allowlisted(&self, host: &str) -> bool {
         let normalized = normalize_host(host);
         let guard = self
             .allowlisted_hosts
             .read()
-            .expect("allowlist lock poisoned");
-        guard.contains(&normalized)
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.contains(&normalized) {
+            return true;
+        }
+        let mut cursor = normalized.as_str();
+        while let Some(dot) = cursor.find('.') {
+            let parent = &cursor[dot + 1..];
+            if guard.contains(parent) {
+                return true;
+            }
+            cursor = parent;
+        }
+        false
     }
 
     /// Adds or removes `host` from the per-site allowlist.
@@ -222,27 +255,48 @@ impl AdblockEngine {
         }
     }
 
-    /// Evaluates whether a network request should be blocked.
-    ///
-    /// Lock scopes are kept minimal so CEF `OnBeforeResourceLoad` stays non-blocking.
+    /// Evaluates whether a network request should be blocked using HTTP method `GET`.
     #[must_use]
     pub fn should_block(&self, url: &str, source_url: &str, resource_type: &str) -> BlockDecision {
+        self.should_block_with_method(url, source_url, resource_type, "GET")
+    }
+
+    /// Evaluates whether a network request should be blocked.
+    ///
+    /// Falls back to `url` as `source_url` if `source_url` is empty/invalid so subrequests
+    /// without `first_party_for_cookies` are still evaluated instead of silently bypassed.
+    /// Lock scopes are kept minimal so CEF `OnBeforeResourceLoad` stays non-blocking.
+    #[must_use]
+    pub fn should_block_with_method(
+        &self,
+        url: &str,
+        source_url: &str,
+        resource_type: &str,
+        method: &str,
+    ) -> BlockDecision {
         if !self.is_enabled() {
             return BlockDecision::default();
         }
 
-        if let Some(source_host) = extract_host(source_url) {
+        let effective_source = if source_url.starts_with("http://") || source_url.starts_with("https://") {
+            source_url
+        } else {
+            url
+        };
+
+        if let Some(source_host) = extract_host(effective_source) {
             if self.is_allowlisted(&source_host) {
                 return BlockDecision::default();
             }
         }
 
-        let Ok(request) = Request::new(url, source_url, resource_type, "GET") else {
+        let http_method = if method.trim().is_empty() { "GET" } else { method.trim() };
+        let Ok(request) = Request::new(url, effective_source, resource_type, http_method) else {
             return BlockDecision::default();
         };
 
         let result = {
-            let guard = self.engine.read().expect("adblock engine lock poisoned");
+            let guard = self.engine.read().unwrap_or_else(|e| e.into_inner());
             guard.check_network_request(&request)
         };
 
@@ -286,13 +340,13 @@ impl AdblockEngine {
     }
 }
 
-/// Extracts a lowercase hostname (without port) from an HTTP(S) URL.
+/// Extracts a lowercase hostname (without port, query, or fragment) from an HTTP(S) URL.
 #[must_use]
 pub fn extract_host(url: &str) -> Option<String> {
     let after_scheme = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))?;
-    let authority = after_scheme.split('/').next()?;
+    let authority = after_scheme.split(['/', '?', '#']).next()?;
     let host_port = authority.rsplit('@').next().unwrap_or(authority);
     let host = host_port.split(':').next()?.trim();
     if host.is_empty() {
@@ -345,13 +399,11 @@ fn fetch_filter_list(url: &str) -> Option<String> {
 
 fn refresh_lists_into(target: &AdblockEngine, cache_path: &Path) {
     let mut combined = String::new();
-    if let Some(easylist) = fetch_filter_list(EASYLIST_URL) {
-        combined.push_str(&easylist);
-        combined.push('\n');
-    }
-    if let Some(easyprivacy) = fetch_filter_list(EASYPRIVACY_URL) {
-        combined.push_str(&easyprivacy);
-        combined.push('\n');
+    for list_url in [EASYLIST_URL, EASYPRIVACY_URL, PETER_LOWE_URL] {
+        if let Some(body) = fetch_filter_list(list_url) {
+            combined.push_str(&body);
+            combined.push('\n');
+        }
     }
     if combined.is_empty() {
         return;
@@ -364,9 +416,11 @@ fn refresh_lists_into(target: &AdblockEngine, cache_path: &Path) {
             let _ = std::fs::create_dir_all(parent);
         }
     }
-    let _ = std::fs::write(cache_path, &bytes);
-
-    if let Ok(mut guard) = target.engine.write() {
-        *guard = compiled;
+    let tmp_path = cache_path.with_extension("fb.tmp");
+    if std::fs::write(&tmp_path, &bytes).is_ok() {
+        let _ = std::fs::rename(&tmp_path, cache_path);
     }
+
+    let mut guard = target.engine.write().unwrap_or_else(|e| e.into_inner());
+    *guard = compiled;
 }
