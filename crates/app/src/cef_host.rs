@@ -237,7 +237,7 @@ wrap_app! {
                     }
                 }
                 let mut features = String::from(
-                    "AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL",
+                    "AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,OverlayScrollbar",
                 );
                 let allow_vulkan = cfg.experimental_webgpu
                     && (cfg.ozone_platform == crate::config::OzonePlatform::X11
