@@ -59,7 +59,12 @@ pub fn show_sidebar(
 
     let frame = Frame::new()
         .fill(p.sidebar_bg)
-        .inner_margin(Margin::same(SIDEBAR_PADDING as i8))
+        .inner_margin(Margin {
+            left: SIDEBAR_PADDING as i8,
+            right: 2,
+            top: SIDEBAR_PADDING as i8,
+            bottom: SIDEBAR_PADDING as i8,
+        })
         .outer_margin(Margin::ZERO)
         .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::ZERO);

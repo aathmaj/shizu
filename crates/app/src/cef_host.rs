@@ -351,14 +351,16 @@ wrap_render_handler! {
                 let mut guard = self.shared.inner.lock().unwrap();
                 if let Some(tb) = guard.tabs.get_mut(&self.tab_id) {
                     // If a previous frame wasn't drained yet on the same dimensions, merge dirty rects
-                    // so earlier regions are not skipped; if dimensions changed, force full upload.
+                    // up to a small cap so earlier regions aren't skipped without accumulating
+                    // unbounded overlapping rects during sustained WebGL animations.
                     let merged_rects = if tb.frame_dirty {
                         match &tb.cached_frame {
                             Some(prev)
                                 if prev.width == w
                                     && prev.height == h
                                     && !prev.dirty_rects.is_empty()
-                                    && !clamped_rects.is_empty() =>
+                                    && !clamped_rects.is_empty()
+                                    && prev.dirty_rects.len() + clamped_rects.len() <= 8 =>
                             {
                                 let mut combined = prev.dirty_rects.clone();
                                 combined.append(&mut clamped_rects);
@@ -366,6 +368,8 @@ wrap_render_handler! {
                             }
                             _ => Vec::new(),
                         }
+                    } else if clamped_rects.len() > 8 {
+                        Vec::new()
                     } else {
                         clamped_rects
                     };
