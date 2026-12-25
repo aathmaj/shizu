@@ -185,7 +185,12 @@ pub fn show_vertical_tab_rail(
 
     let frame = Frame::new()
         .fill(rail_bg)
-        .inner_margin(Margin::symmetric(8, 6))
+        .inner_margin(Margin {
+            left: 8,
+            right: 0,
+            top: 6,
+            bottom: 6,
+        })
         .outer_margin(Margin::ZERO)
         .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::ZERO);
@@ -1569,7 +1574,7 @@ fn show_tab_row(
         Sense::click(),
     );
 
-    let icon_center = pos2((rect.left() + 12.0).round(), rect.center().y.round());
+    let icon_center = pos2((rect.left() + 16.0).round(), rect.center().y.round());
     let mute_icon_rect = Rect::from_center_size(icon_center, Vec2::splat(18.0));
     let can_toggle_mute = tab.protection.playing_audio || tab.protection.is_muted;
     let mute_resp = if can_toggle_mute {
@@ -1690,7 +1695,7 @@ fn show_tab_row(
         0.10,
     );
     let right_pad = 10.0 + close_fade * 20.0;
-    let title_left = rect.left() + 28.0;
+    let title_left = rect.left() + 31.0;
     let title_right = rect.right() - right_pad;
     let max_title_w = (title_right - title_left).max(20.0);
     let galley = ui.painter().layout_no_wrap(
