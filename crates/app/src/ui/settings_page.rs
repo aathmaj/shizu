@@ -464,13 +464,63 @@ fn nested_checkbox(ui: &mut Ui, p: &Palette, checked: &mut bool, label: &str) ->
             left: 36,
             right: 16,
             top: 4,
-            bottom: 8,
+            bottom: 6,
         })
         .show(ui, |ui| {
-            if ui
-                .checkbox(checked, RichText::new(label).size(12.5).color(p.text_secondary))
-                .changed()
-            {
+            let row_w = ui.available_width().max(120.0);
+            let (row_rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 22.0), Sense::click());
+            let box_rect = Rect::from_center_size(
+                pos2((row_rect.left() + 8.0).round(), row_rect.center().y.round()),
+                Vec2::splat(16.0),
+            );
+            let is_checked = *checked;
+            let fill = if is_checked {
+                p.accent
+            } else if resp.hovered() {
+                p.surface_hover
+            } else {
+                p.surface_elevated
+            };
+            let stroke_col = if is_checked {
+                p.accent
+            } else if resp.hovered() {
+                p.text_secondary
+            } else {
+                p.border_contrast
+            };
+            ui.painter().rect(
+                box_rect,
+                CornerRadius::same(4),
+                fill,
+                Stroke::new(1.0, stroke_col),
+                egui::StrokeKind::Inside,
+            );
+            if is_checked {
+                let c = box_rect.center();
+                let check_stroke = Stroke::new(1.8, Color32::WHITE);
+                ui.painter().line_segment(
+                    [pos2(c.x - 3.6, c.y + 0.1), pos2(c.x - 1.0, c.y + 2.8)],
+                    check_stroke,
+                );
+                ui.painter().line_segment(
+                    [pos2(c.x - 1.0, c.y + 2.8), pos2(c.x + 3.8, c.y - 2.6)],
+                    check_stroke,
+                );
+            }
+            let text_col = if is_checked || resp.hovered() {
+                p.text_primary
+            } else {
+                p.text_secondary
+            };
+            ui.painter().text(
+                pos2(box_rect.right() + 10.0, row_rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                label,
+                egui::FontId::proportional(12.5),
+                text_col,
+            );
+            if resp.clicked() {
+                *checked = !*checked;
                 changed = true;
             }
         });
@@ -605,25 +655,18 @@ fn show_cat_appearance(
                         let selected = config.gradient_theme == g;
                         let [c0, c1, c2] = g.swatch();
                         let (rect, resp) =
-                            ui.allocate_exact_size(Vec2::new(30.0, 22.0), Sense::click());
-                        let mut mesh = egui::Mesh::default();
-                        mesh.colored_vertex(rect.left_top(), Color32::from_rgb(c0[0], c0[1], c0[2]));
-                        mesh.colored_vertex(rect.right_top(), Color32::from_rgb(c1[0], c1[1], c1[2]));
-                        mesh.colored_vertex(rect.right_bottom(), Color32::from_rgb(c2[0], c2[1], c2[2]));
-                        mesh.colored_vertex(rect.left_bottom(), Color32::from_rgb(c1[0], c1[1], c1[2]));
-                        mesh.add_triangle(0, 1, 2);
-                        mesh.add_triangle(0, 2, 3);
-                        ui.painter().add(mesh);
+                            ui.allocate_exact_size(Vec2::new(34.0, 24.0), Sense::click());
+                        paint_rounded_gradient_swatch(ui.painter(), rect, 6.0, c0, c1, c2);
                         let stroke_col = if selected {
                             p.accent
                         } else if resp.hovered() {
-                            p.border_contrast
+                            p.text_secondary
                         } else {
-                            p.border
+                            p.border_contrast
                         };
                         ui.painter().rect_stroke(
                             rect,
-                            CornerRadius::same(5),
+                            CornerRadius::same(6),
                             Stroke::new(if selected { 2.0 } else { 1.0 }, stroke_col),
                             egui::StrokeKind::Inside,
                         );
@@ -771,6 +814,7 @@ fn show_cat_appearance(
         });
     });
 }
+
 
 fn show_cat_shields(
     ui: &mut Ui,
@@ -1223,6 +1267,7 @@ fn show_cat_performance(
     });
 }
 
+
 fn show_cat_system(
     ui: &mut Ui,
     config: &UiConfig,
@@ -1345,4 +1390,64 @@ fn show_cat_about(
             }
         });
     });
+}
+
+/// Paints a rounded-rectangle gradient swatch as a clipped convex polygon fan `egui::Mesh`
+/// so gradient colors stay strictly inside the curved corners.
+fn paint_rounded_gradient_swatch(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    c0: [u8; 3],
+    c1: [u8; 3],
+    c2: [u8; 3],
+) {
+    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
+    let lerp_rgb = |a: [u8; 3], b: [u8; 3], t: f32| -> [u8; 3] {
+        [
+            (a[0] as f32 + (b[0] as f32 - a[0] as f32) * t).round() as u8,
+            (a[1] as f32 + (b[1] as f32 - a[1] as f32) * t).round() as u8,
+            (a[2] as f32 + (b[2] as f32 - a[2] as f32) * t).round() as u8,
+        ]
+    };
+    let color_at = |pt: egui::Pos2| -> Color32 {
+        let u = ((pt.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
+        let v = ((pt.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
+        let t = (u + v) * 0.5;
+        let rgb = if t < 0.5 {
+            lerp_rgb(c0, c1, t * 2.0)
+        } else {
+            lerp_rgb(c1, c2, (t - 0.5) * 2.0)
+        };
+        Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+    };
+
+    let mut mesh = egui::Mesh::default();
+    let center = rect.center();
+    mesh.colored_vertex(center, color_at(center));
+
+    let segs = 5usize;
+    let corners = [
+        (pos2(rect.right() - r, rect.top() + r), -std::f32::consts::FRAC_PI_2, 0.0),
+        (pos2(rect.right() - r, rect.bottom() - r), 0.0, std::f32::consts::FRAC_PI_2),
+        (pos2(rect.left() + r, rect.bottom() - r), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
+        (pos2(rect.left() + r, rect.top() + r), std::f32::consts::PI, 3.0 * std::f32::consts::FRAC_PI_2),
+    ];
+
+    for (cc, a0, a1) in corners {
+        for i in 0..=segs {
+            let t = i as f32 / segs as f32;
+            let a = a0 + (a1 - a0) * t;
+            let pt = pos2(cc.x + r * a.cos(), cc.y + r * a.sin());
+            mesh.colored_vertex(pt, color_at(pt));
+        }
+    }
+
+    let perimeter = (mesh.vertices.len() - 1) as u32;
+    for i in 0..perimeter {
+        let next = if i + 1 == perimeter { 1 } else { i + 2 };
+        mesh.add_triangle(0, i + 1, next);
+    }
+
+    painter.add(mesh);
 }

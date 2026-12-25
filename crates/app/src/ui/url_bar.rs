@@ -95,13 +95,13 @@ pub fn show_url_bar(
     let lock_resp = ui.interact(lock_rect, Id::unique("url_pill_lock"), Sense::click());
 
     let shield_rect = Rect::from_center_size(
-        pos2((pill_rect.right() - 14.0).round(), pill_rect.center().y.round()),
+        pos2((pill_rect.right() - 16.0).round(), pill_rect.center().y.round()),
         Vec2::splat(22.0),
     );
     let shield_resp = ui.interact(shield_rect, Id::unique("url_pill_shield"), Sense::click());
 
     let star_rect = Rect::from_center_size(
-        pos2((pill_rect.right() - 36.0).round(), pill_rect.center().y.round()),
+        pos2((pill_rect.right() - 42.0).round(), pill_rect.center().y.round()),
         Vec2::splat(22.0),
     );
     let star_resp = ui.interact(star_rect, Id::unique("url_pill_star"), Sense::click());
@@ -112,7 +112,7 @@ pub fn show_url_bar(
     let show_copy = !active_url.is_empty() && !has_focus;
 
     let copy_rect = Rect::from_center_size(
-        pos2((pill_rect.right() - 58.0).round(), pill_rect.center().y.round()),
+        pos2((pill_rect.right() - 68.0).round(), pill_rect.center().y.round()),
         Vec2::splat(22.0),
     );
     let copy_resp = if show_copy {
@@ -207,7 +207,7 @@ pub fn show_url_bar(
         } else {
             p.text_discarded
         };
-        icons::paint_sized(ui.painter(), copy_rect.center(), IconKind::Copy, 14.0, copy_col);
+        icons::paint_sized(ui.painter(), copy_rect.center(), IconKind::Copy, 15.0, copy_col);
         if cr.on_hover_text("Copy URL").clicked() {
             ui.ctx().copy_text(active_url.to_owned());
         }
@@ -256,7 +256,7 @@ pub fn show_url_bar(
         actions.push(UiAction::ToggleSiteBlocking);
     }
 
-    let right_pad = if show_copy { 72.0 } else { 50.0 };
+    let right_pad = if show_copy { 84.0 } else { 58.0 };
     let text_rect = Rect::from_min_max(
         pos2(pill_rect.left() + 28.0, pill_rect.top() + 6.0),
         pos2(pill_rect.right() - right_pad, pill_rect.bottom() - 6.0),

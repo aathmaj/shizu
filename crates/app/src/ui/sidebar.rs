@@ -237,56 +237,85 @@ pub fn show_vertical_tab_rail(
                     });
             });
 
-            // Quiet bottom utility strip matching reference (Bookmarks, History, Settings, Downloads)
+            // Evenly spaced 4-column bottom utility strip (Bookmarks, History, Settings, Downloads)
             ui.add_space(2.0);
-            ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), FOOTER_HEIGHT - 4.0),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if nav_icon_button(ui, &p, "vrail_bm", "Bookmarks (Ctrl+Shift+O)", IconKind::Star)
-                        .clicked()
-                    {
-                        actions.push(UiAction::OpenInternal {
-                            url: "browser://bookmarks",
-                            title: "Bookmarks",
-                        });
-                    }
-                    if nav_icon_button(ui, &p, "vrail_hist", "History (Ctrl+H)", IconKind::Clock)
-                        .clicked()
-                    {
-                        actions.push(UiAction::OpenInternal {
-                            url: "browser://history",
-                            title: "History",
-                        });
-                    }
-                    if nav_icon_button(ui, &p, "vrail_settings", "Settings", IconKind::Gear).clicked()
-                    {
-                        actions.push(UiAction::OpenInternal {
-                            url: "browser://settings",
-                            title: "Settings",
-                        });
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let active_dl = downloads.iter().any(|d| d.state == DownloadState::InProgress);
-                        if nav_icon_button_colored(
-                            ui,
-                            &p,
-                            "vrail_dl",
-                            "Downloads (Ctrl+J)",
-                            IconKind::Download,
-                            active_dl,
-                        )
-                        .clicked()
-                        {
-                            actions.push(UiAction::OpenInternal {
-                                url: "browser://downloads",
-                                title: "Downloads",
-                            });
-                        }
-                    });
-                },
-            );
+            let footer_w = ui.available_width();
+            let footer_h = FOOTER_HEIGHT - 4.0;
+            let (footer_rect, _) = ui.allocate_exact_size(Vec2::new(footer_w, footer_h), Sense::hover());
+            let active_dl = downloads.iter().any(|d| d.state == DownloadState::InProgress);
+            let items: [(&str, &str, IconKind, bool, UiAction); 4] = [
+                (
+                    "vrail_bm",
+                    "Bookmarks (Ctrl+Shift+O)",
+                    IconKind::Star,
+                    false,
+                    UiAction::OpenInternal {
+                        url: "browser://bookmarks",
+                        title: "Bookmarks",
+                    },
+                ),
+                (
+                    "vrail_hist",
+                    "History (Ctrl+H)",
+                    IconKind::Clock,
+                    false,
+                    UiAction::OpenInternal {
+                        url: "browser://history",
+                        title: "History",
+                    },
+                ),
+                (
+                    "vrail_settings",
+                    "Settings",
+                    IconKind::Gear,
+                    false,
+                    UiAction::OpenInternal {
+                        url: "browser://settings",
+                        title: "Settings",
+                    },
+                ),
+                (
+                    "vrail_dl",
+                    if active_dl {
+                        "Downloads (in progress)"
+                    } else {
+                        "Downloads (Ctrl+J)"
+                    },
+                    IconKind::Download,
+                    active_dl,
+                    UiAction::OpenInternal {
+                        url: "browser://downloads",
+                        title: "Downloads",
+                    },
+                ),
+            ];
+            let cell_w = footer_w / items.len() as f32;
+            for (idx, (id, tip, kind, highlight, action)) in items.into_iter().enumerate() {
+                let cx = footer_rect.left() + cell_w * (idx as f32 + 0.5);
+                let btn_rect = Rect::from_center_size(
+                    pos2(cx.round(), footer_rect.center().y.round()),
+                    Vec2::splat(28.0),
+                );
+                let resp = ui.interact(btn_rect, Id::unique(id), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(
+                        btn_rect,
+                        CornerRadius::same(CHROME_RADIUS),
+                        p.surface_hover,
+                    );
+                }
+                let tint = if highlight {
+                    p.accent
+                } else if resp.hovered() {
+                    p.text_primary
+                } else {
+                    p.text_secondary
+                };
+                icons::paint(ui, btn_rect.center(), kind, tint);
+                if resp.on_hover_text(tip).clicked() {
+                    actions.push(action);
+                }
+            }
         });
 
     if let Some(ctx_menu) = anim.tab_context_menu.clone() {
