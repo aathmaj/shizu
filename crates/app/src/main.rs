@@ -196,14 +196,6 @@ impl BrowserApp {
 
         let cli = parse_cli_options();
         let mut config = load_settings();
-        if config.custom_theme_path.is_empty() {
-            for candidate in ["../theme.zip", "theme.zip"] {
-                if std::path::Path::new(candidate).is_file() {
-                    config.custom_theme_path = candidate.to_owned();
-                    break;
-                }
-            }
-        }
         apply_fx_theme_to_ctx(&egui_ctx, &config.custom_theme_path);
         if let Some(layout) = cli.tab_layout {
             config.tab_layout = layout;
