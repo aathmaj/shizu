@@ -291,6 +291,7 @@ pub enum UiAction {
     DeleteProfile(String),
     SwitchProfile(String),
     ClearHistory,
+    RemoveHistoryEntries(Vec<usize>),
     ClearDownloads,
     FindQueryChanged,
     FindNext,

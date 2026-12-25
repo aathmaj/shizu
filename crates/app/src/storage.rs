@@ -19,11 +19,13 @@ const fn default_pinned_to_bar() -> bool {
     true
 }
 
-/// A session history entry.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A browsing history entry persisted to `history.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryEntry {
     pub title: String,
     pub url: String,
+    #[serde(default)]
+    pub timestamp_unix: u64,
 }
 
 /// Download lifecycle status.
@@ -114,6 +116,78 @@ pub fn format_date_header(unix_secs: u64) -> String {
         _ => "Unknown",
     };
     format!("{month_name} {d}, {year}")
+}
+
+/// Formats a UNIX timestamp into `"Today - Friday, December 25, 2026"` or `"Wednesday, December 23, 2026"`.
+#[must_use]
+pub fn format_history_date_header(unix_secs: u64) -> String {
+    if unix_secs == 0 {
+        return "Recent".to_owned();
+    }
+    let days = (unix_secs / 86_400) as i64;
+    let today_days = (now_unix_secs() / 86_400) as i64;
+    // 1970-01-01 was Thursday (4 with Sun=0)
+    let weekday = match (days + 4).rem_euclid(7) {
+        0 => "Sunday",
+        1 => "Monday",
+        2 => "Tuesday",
+        3 => "Wednesday",
+        4 => "Thursday",
+        5 => "Friday",
+        _ => "Saturday",
+    };
+    let date_part = format_date_header(unix_secs);
+    if days == today_days {
+        format!("Today - {weekday}, {date_part}")
+    } else if days + 1 == today_days {
+        format!("Yesterday - {weekday}, {date_part}")
+    } else {
+        format!("{weekday}, {date_part}")
+    }
+}
+
+/// Formats the time-of-day portion of a UNIX timestamp as `"6:36 PM"` (UTC-relative if no TZ crate).
+#[must_use]
+pub fn format_time_12h(unix_secs: u64) -> String {
+    if unix_secs == 0 {
+        return String::new();
+    }
+    let secs_in_day = unix_secs % 86_400;
+    let hour24 = secs_in_day / 3_600;
+    let min = (secs_in_day % 3_600) / 60;
+    let (hour12, suffix) = match hour24 {
+        0 => (12, "AM"),
+        1..=11 => (hour24, "AM"),
+        12 => (12, "PM"),
+        _ => (hour24 - 12, "PM"),
+    };
+    format!("{hour12}:{min:02} {suffix}")
+}
+
+/// Loads persisted history entries from `<profile_data_dir>/history.json`.
+#[must_use]
+pub fn load_history() -> Vec<HistoryEntry> {
+    let path = profile_data_dir().join("history.json");
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+/// Persists history entries (capped at the most recent 1000) to `<profile_data_dir>/history.json`.
+pub fn save_history(history: &[HistoryEntry]) {
+    let dir = profile_data_dir();
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let slice = if history.len() > 1000 {
+        &history[history.len() - 1000..]
+    } else {
+        history
+    };
+    if let Ok(json) = serde_json::to_string_pretty(slice) {
+        let _ = std::fs::write(dir.join("history.json"), json);
+    }
 }
 
 /// A browser profile entry stored in `profiles.json`.

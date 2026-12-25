@@ -47,10 +47,10 @@ use config::{SearchEngine, StartupBehavior, TabLayout, UiConfig};
 use favicons::FaviconCache;
 use retro_audio::RetroAudio;
 use storage::{
-    load_bookmarks, load_downloads, load_profiles, load_session, load_settings,
-    sanitize_profile_id, save_bookmarks, save_downloads, save_profiles, save_session,
-    save_settings, Bookmark, DownloadEntry, HistoryEntry, ProfileInfo, SessionEssential,
-    SessionSnapshot, SessionTab, SessionWorkspace,
+    load_bookmarks, load_downloads, load_history, load_profiles, load_session, load_settings,
+    now_unix_secs, sanitize_profile_id, save_bookmarks, save_downloads, save_history,
+    save_profiles, save_session, save_settings, Bookmark, DownloadEntry, HistoryEntry,
+    ProfileInfo, SessionEssential, SessionSnapshot, SessionTab, SessionWorkspace,
 };
 use theme::{apply_theme, load_fonts, paint_zen_gradient_with_custom, Palette};
 use ui::internal_pages::{parse_internal_url, InternalPageState};
@@ -276,7 +276,7 @@ impl BrowserApp {
             anim: SidebarAnimState::default(),
             next_repaint_at: None,
             bookmarks,
-            history: Vec::new(),
+            history: load_history(),
             downloads: load_downloads(),
             recently_closed: Vec::new(),
             page_state: InternalPageState::default(),
@@ -638,7 +638,9 @@ impl BrowserApp {
         self.history.push(HistoryEntry {
             title: title.to_owned(),
             url: url.to_owned(),
+            timestamp_unix: now_unix_secs(),
         });
+        save_history(&self.history);
     }
 
     fn open_or_focus_internal(&mut self, url: &str, title: &str) {
@@ -1219,6 +1221,17 @@ impl BrowserApp {
                 }
                 UiAction::ClearHistory => {
                     self.history.clear();
+                    save_history(&self.history);
+                }
+                UiAction::RemoveHistoryEntries(mut indices) => {
+                    indices.sort_unstable();
+                    indices.dedup();
+                    for idx in indices.into_iter().rev() {
+                        if idx < self.history.len() {
+                            self.history.remove(idx);
+                        }
+                    }
+                    save_history(&self.history);
                 }
                 UiAction::ClearDownloads => {
                     self.downloads.clear();

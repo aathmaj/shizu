@@ -80,6 +80,7 @@ fn omnibox_url_normalization_local_ranking_and_ddg_parsing() {
     let history = vec![HistoryEntry {
         title: "Crates.io".to_owned(),
         url: "https://crates.io".to_owned(),
+        timestamp_unix: 0,
     }];
 
     let local = build_local_suggestions("rust", &state, &bookmarks, &history);
