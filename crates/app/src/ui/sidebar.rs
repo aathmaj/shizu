@@ -1556,18 +1556,41 @@ fn show_tab_row(
     );
 
     let is_being_dragged = anim.dragging_tab == Some(tab.id);
+    let active_pill_fill = if p.is_dark {
+        Color32::from_white_alpha(32)
+    } else {
+        Color32::from_black_alpha(18)
+    };
+    let hover_pill_fill = if p.is_dark {
+        Color32::from_white_alpha(14)
+    } else {
+        Color32::from_black_alpha(9)
+    };
     let bg = if is_being_dragged {
         lerp_color(Color32::TRANSPARENT, p.surface_elevated, 0.35)
     } else {
         lerp_color(
-            lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t),
-            p.surface_active,
+            lerp_color(Color32::TRANSPARENT, hover_pill_fill, hover_t),
+            active_pill_fill,
             active_t,
         )
     };
 
     ui.painter()
         .rect_filled(rect, CornerRadius::same(CHROME_RADIUS), bg);
+    if active_t > 0.01 && !is_being_dragged {
+        let rim = if p.is_dark {
+            Color32::from_white_alpha((active_t * 36.0).round() as u8)
+        } else {
+            Color32::from_black_alpha((active_t * 22.0).round() as u8)
+        };
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(CHROME_RADIUS),
+            Stroke::new(1.0, rim),
+            egui::StrokeKind::Inside,
+        );
+    }
 
     let is_discarded = tab.lifecycle == TabLifecycle::Discarded;
     let title_color = if is_discarded {
