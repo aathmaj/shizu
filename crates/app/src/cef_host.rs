@@ -603,20 +603,81 @@ fn inject_adblock_and_shims(adblock: &Arc<AdblockEngine>, frame: &mut Frame, url
         return;
     }
 
-    // Inject YouTube ad-slot CSS hiding & lightweight ad-skipper early (on_load_start + on_load_end).
+    // Inject YouTube JSON ad-pruner (strips adPlacements/playerAds/adSlots before player sees them),
+    // outer-card :has() CSS collapsing (prevents empty grid holes), and fast skip fallback.
     if (url.contains("youtube.com/") || url.contains("youtu.be/"))
         && !adblock.is_allowlisted("youtube.com")
     {
         let yt_script = r#"(function(){
 if(window.__shizuYtAdblock)return;window.__shizuYtAdblock=1;
+function pruneAds(obj){
+  if(!obj||typeof obj!=='object')return obj;
+  try{
+    if('adPlacements' in obj)delete obj.adPlacements;
+    if('playerAds' in obj)delete obj.playerAds;
+    if('adSlots' in obj)delete obj.adSlots;
+    if('adBreakHeartbeatParams' in obj)delete obj.adBreakHeartbeatParams;
+    if(obj.playerResponse&&typeof obj.playerResponse==='object')pruneAds(obj.playerResponse);
+  }catch(_){}
+  return obj;
+}
+try{
+  let _initResp=pruneAds(window.ytInitialPlayerResponse);
+  Object.defineProperty(window,'ytInitialPlayerResponse',{
+    configurable:true,
+    get:function(){return _initResp;},
+    set:function(v){_initResp=pruneAds(v);}
+  });
+}catch(_){}
+try{
+  const origFetch=window.fetch;
+  if(typeof origFetch==='function'){
+    window.fetch=function(input,init){
+      const urlStr=typeof input==='string'?input:(input&&input.url?input.url:'');
+      const p=origFetch.apply(this,arguments);
+      if(urlStr.indexOf('/youtubei/v1/player')!==-1||urlStr.indexOf('/youtubei/v1/next')!==-1){
+        return p.then(function(resp){
+          const clone=resp.clone();
+          return clone.json().then(function(data){
+            pruneAds(data);
+            return new Response(JSON.stringify(data),{status:resp.status,statusText:resp.statusText,headers:resp.headers});
+          }).catch(function(){return resp;});
+        });
+      }
+      return p;
+    };
+  }
+}catch(_){}
 function injectCss(){
   if(document.getElementById('__shizu_yt_css'))return;
   var st=document.createElement('style');st.id='__shizu_yt_css';
-  st.textContent='ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-banner-promo-renderer,ytd-statement-banner-renderer,#player-ads,#masthead-ad,.ytp-ad-overlay-container,.ytp-ad-message-container,ytd-promoted-sparkles-web-renderer,ytd-display-ad-renderer,tp-yt-paper-dialog:has(ytd-enforcement-message-view-model){display:none!important;}';
+  st.textContent=[
+    'ytd-rich-item-renderer:has(ytd-ad-slot-renderer)',
+    'ytd-rich-item-renderer:has(ytd-display-ad-renderer)',
+    'ytd-rich-item-renderer:has(ytd-promoted-sparkles-web-renderer)',
+    'ytd-rich-item-renderer:has(ytd-in-feed-ad-layout-renderer)',
+    'ytd-rich-section-renderer:has(ytd-ad-slot-renderer)',
+    'ytd-rich-section-renderer:has(ytd-banner-promo-renderer)',
+    'ytd-rich-section-renderer:has(ytd-statement-banner-renderer)',
+    'ytd-video-renderer:has(ytd-ad-slot-renderer)',
+    'ytd-compact-video-renderer:has(ytd-ad-slot-renderer)',
+    'ytd-ad-slot-renderer',
+    'ytd-in-feed-ad-layout-renderer',
+    'ytd-banner-promo-renderer',
+    'ytd-statement-banner-renderer',
+    '#player-ads',
+    '#masthead-ad',
+    '.ytp-ad-overlay-container',
+    '.ytp-ad-message-container',
+    'ytd-promoted-sparkles-web-renderer',
+    'ytd-display-ad-renderer',
+    'tp-yt-paper-dialog:has(ytd-enforcement-message-view-model)'
+  ].join(',')+'{display:none!important;}';
   (document.head||document.documentElement).appendChild(st);
 }
 function skip(){
   injectCss();
+  if(window.ytInitialPlayerResponse)pruneAds(window.ytInitialPlayerResponse);
   var p=document.querySelector('.html5-video-player');
   if(!p)return;
   var skipBtn=document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern');
@@ -637,7 +698,7 @@ injectCss();
 if(document.documentElement){
   new MutationObserver(skip).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});
 }
-setInterval(skip,350);
+setInterval(skip,180);
 })();"#;
         let yt_code = CefString::from(yt_script);
         let yt_url = CefString::from("adblock://youtube");
