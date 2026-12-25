@@ -540,10 +540,14 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 
-/// Loads `Departure Mono Nerd Font` / `Departure Mono` as the primary UI & mono font,
-/// with clean system sans/mono fallbacks if not installed on the host.
+/// Loads the OS default UI sans-serif and monospace fonts first (via GNOME `gsettings` / `fc-match`),
+/// safely skipping variable CFF2 `.otf` fonts unsupported by `egui`, with static `.ttf` fallbacks.
 pub fn load_fonts(ctx: &egui::Context) {
-    let departure_bytes = find_departure_mono_bytes();
+    let os_sans = read_gnome_interface_font("font-name")
+        .or_else(|| read_fc_match_font("sans-serif"));
+
+    let os_mono = read_gnome_interface_font("monospace-font-name")
+        .or_else(|| read_fc_match_font("monospace"));
 
     let fallback_sans = read_first_existing(&[
         "crates/app/assets/fonts/Inter-Regular.ttf",
@@ -560,8 +564,7 @@ pub fn load_fonts(ctx: &egui::Context) {
         "/usr/share/fonts/inter/InterVariable.ttf",
         "C:\\Windows\\Fonts\\segoeui.ttf",
         "C:\\Windows\\Fonts\\arial.ttf",
-    ])
-    .or_else(|| read_fc_match_font("sans-serif"));
+    ]);
 
     let fallback_mono = read_first_existing(&[
         "crates/app/assets/fonts/JetBrainsMono-Regular.ttf",
@@ -573,14 +576,11 @@ pub fn load_fonts(ctx: &egui::Context) {
         "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
         "/usr/share/fonts/google-noto-vf/NotoSansMono[wght].ttf",
-        "/usr/share/fonts/ibm-plex-mono-fonts/IBMPlexMono-Regular.otf",
-        "/usr/share/fonts/adobe-source-code-pro-fonts/SourceCodePro-Regular.otf",
         "C:\\Windows\\Fonts\\consola.ttf",
-    ])
-    .or_else(|| read_fc_match_font("monospace"));
+    ]);
 
-    let primary_sans = fallback_sans.or_else(|| departure_bytes.clone());
-    let primary_mono = departure_bytes.or(fallback_mono);
+    let primary_sans = os_sans.or(fallback_sans).or_else(find_departure_mono_bytes);
+    let primary_mono = os_mono.or(fallback_mono).or_else(find_departure_mono_bytes);
 
     load_font_bytes(ctx, primary_sans, primary_mono);
 }
@@ -695,6 +695,47 @@ fn read_first_existing(paths: &[&str]) -> Option<Vec<u8>> {
     paths.iter().find_map(|p| std::fs::read(p).ok())
 }
 
+/// Returns `true` if `bytes` is a variable CFF2 OpenType font (`OTTO` + `fvar`),
+/// which `egui 0.38.1` renders as `.notdef` tofu boxes.
+fn is_unsupported_variable_cff2(bytes: &[u8]) -> bool {
+    bytes.len() >= 12
+        && &bytes[0..4] == b"OTTO"
+        && bytes.windows(4).take(64).any(|w| w == b"fvar")
+}
+
+#[cfg(unix)]
+fn read_gnome_interface_font(key: &str) -> Option<Vec<u8>> {
+    let output = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", key])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8(output.stdout).ok()?;
+    let trimmed = raw.trim().trim_matches('\'');
+    // Strip trailing point size (e.g. "Noto Sans 11" -> "Noto Sans")
+    let family = trimmed
+        .rsplit_once(' ')
+        .and_then(|(name, size)| {
+            if size.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                Some(name.trim())
+            } else {
+                None
+            }
+        })
+        .unwrap_or(trimmed);
+    if family.is_empty() {
+        return None;
+    }
+    read_fc_match_font(family)
+}
+
+#[cfg(not(unix))]
+fn read_gnome_interface_font(_key: &str) -> Option<Vec<u8>> {
+    None
+}
+
 #[cfg(unix)]
 fn read_fc_match_font(pattern: &str) -> Option<Vec<u8>> {
     let output = std::process::Command::new("fc-match")
@@ -709,7 +750,11 @@ fn read_fc_match_font(pattern: &str) -> Option<Vec<u8>> {
     if trimmed.is_empty() {
         return None;
     }
-    std::fs::read(trimmed).ok()
+    let bytes = std::fs::read(trimmed).ok()?;
+    if is_unsupported_variable_cff2(&bytes) {
+        return None;
+    }
+    Some(bytes)
 }
 
 #[cfg(not(unix))]
