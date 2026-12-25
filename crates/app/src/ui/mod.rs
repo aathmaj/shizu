@@ -60,6 +60,16 @@ pub struct BookmarkEditState {
     pub screen_pos: Option<Pos2>,
 }
 
+/// Zen-style colored collapsible tab group.
+#[derive(Clone, Debug)]
+pub struct TabGroup {
+    pub id: u64,
+    pub name: String,
+    pub color: [u8; 3],
+    pub collapsed: bool,
+    pub tab_ids: Vec<TabId>,
+}
+
 /// Finite UI animation & sidebar interaction state (settles to `ControlFlow::Wait` at rest).
 #[derive(Default, Debug)]
 pub struct SidebarAnimState {
@@ -72,6 +82,8 @@ pub struct SidebarAnimState {
     pub site_info_open: bool,
     pub site_info_anchor: Option<egui::Rect>,
     pub essential_edit: Option<EssentialEditState>,
+    pub tab_groups: Vec<TabGroup>,
+    pub next_group_id: u64,
 }
 
 impl SidebarAnimState {

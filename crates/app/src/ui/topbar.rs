@@ -299,7 +299,7 @@ pub fn show_topbar(
             state,
             &p,
             &ctx_menu,
-            &mut anim.tab_context_menu,
+            anim,
             actions,
         );
     }

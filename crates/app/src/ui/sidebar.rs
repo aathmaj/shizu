@@ -136,7 +136,7 @@ pub fn show_sidebar(
     }
 
     if let Some(ctx_menu) = anim.tab_context_menu.clone() {
-        show_tab_context_menu(ui.ctx(), state, &p, &ctx_menu, &mut anim.tab_context_menu, actions);
+        show_tab_context_menu(ui.ctx(), state, &p, &ctx_menu, anim, actions);
     }
 
     if anim.essential_edit.is_some() {
@@ -245,9 +245,100 @@ pub fn show_vertical_tab_rail(
                     .id_salt(Id::unique("vrail_tabs_scroll"))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for &tab_id in &ws.tab_ids {
+                        let pointer_y = ui.input(|i| i.pointer.interact_pos().map(|pt| pt.y));
+                        let mut drop_target: Option<(usize, f32, f32, f32)> = None;
+                        let mut drag_from_idx: Option<usize> = None;
+
+                        // Prune closed tabs from groups
+                        anim.tab_groups.retain_mut(|g| {
+                            g.tab_ids.retain(|id| ws.tab_ids.contains(id));
+                            !g.tab_ids.is_empty()
+                        });
+
+                        // Render colored collapsible tab groups first
+                        let groups_snap = anim.tab_groups.clone();
+                        let mut grouped_ids = std::collections::HashSet::new();
+                        let mut toggle_group_id: Option<u64> = None;
+                        let mut ungroup_id: Option<u64> = None;
+                        for g in &groups_snap {
+                            let gc = Color32::from_rgb(g.color[0], g.color[1], g.color[2]);
+                            let pill_label = format!("{} ({})", g.name, g.tab_ids.len());
+                            let (h_rect, h_resp) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 24.0),
+                                Sense::click(),
+                            );
+                            let pill_w = (pill_label.len() as f32 * 7.0 + 20.0)
+                                .clamp(72.0, h_rect.width());
+                            let pill_rect = Rect::from_min_size(
+                                pos2(h_rect.left() + 2.0, h_rect.center().y - 10.0),
+                                Vec2::new(pill_w, 20.0),
+                            );
+                            ui.painter()
+                                .rect_filled(pill_rect, CornerRadius::same(10), gc);
+                            ui.painter().text(
+                                pos2(pill_rect.left() + 10.0, pill_rect.center().y),
+                                Align2::LEFT_CENTER,
+                                &pill_label,
+                                FontId::proportional(11.5),
+                                Color32::from_rgb(0x18, 0x16, 0x1C),
+                            );
+                            let h_resp = h_resp.on_hover_text(
+                                "Click to collapse/expand · Right-click to ungroup",
+                            );
+                            if h_resp.clicked() {
+                                toggle_group_id = Some(g.id);
+                            } else if h_resp.secondary_clicked() {
+                                ungroup_id = Some(g.id);
+                            }
+                            ui.add_space(2.0);
+                            for &tid in &g.tab_ids {
+                                grouped_ids.insert(tid);
+                                if g.collapsed {
+                                    continue;
+                                }
+                                if let Some(tab) = state.tab(tid) {
+                                    let row_start = ui.cursor().min;
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(10.0);
+                                        let row_rect = show_tab_row(
+                                            ui,
+                                            &p,
+                                            tab,
+                                            active_tab == Some(tid),
+                                            favicons,
+                                            favicon_urls.get(&tid).map(String::as_str),
+                                            anim,
+                                            actions,
+                                        );
+                                        ui.painter().line_segment(
+                                            [pos2(row_start.x + 4.0, row_rect.top()), pos2(row_start.x + 4.0, row_rect.bottom())],
+                                            Stroke::new(2.0, gc),
+                                        );
+                                    });
+                                    ui.add_space(2.0);
+                                }
+                            }
+                            ui.add_space(4.0);
+                        }
+                        if let Some(gid) = toggle_group_id {
+                            if let Some(g) = anim.tab_groups.iter_mut().find(|g| g.id == gid) {
+                                g.collapsed = !g.collapsed;
+                            }
+                        }
+                        if let Some(gid) = ungroup_id {
+                            anim.tab_groups.retain(|g| g.id != gid);
+                        }
+
+                        // Ungrouped tabs with full smooth drag-to-reorder
+                        for (idx, &tab_id) in ws.tab_ids.iter().enumerate() {
+                            if anim.dragging_tab == Some(tab_id) {
+                                drag_from_idx = Some(idx);
+                            }
+                            if grouped_ids.contains(&tab_id) {
+                                continue;
+                            }
                             if let Some(tab) = state.tab(tab_id) {
-                                show_tab_row(
+                                let row_rect = show_tab_row(
                                     ui,
                                     &p,
                                     tab,
@@ -257,9 +348,51 @@ pub fn show_vertical_tab_rail(
                                     anim,
                                     actions,
                                 );
+                                if anim.dragging_tab.is_some() {
+                                    if let Some(py) = pointer_y {
+                                        if py >= row_rect.top() - SPACING_ITEM
+                                            && py <= row_rect.bottom() + SPACING_ITEM
+                                        {
+                                            let (target_idx, line_y) = if py < row_rect.center().y {
+                                                (idx, row_rect.top() - 1.5)
+                                            } else {
+                                                (idx + 1, row_rect.bottom() + 1.5)
+                                            };
+                                            drop_target = Some((
+                                                target_idx,
+                                                line_y,
+                                                row_rect.left(),
+                                                row_rect.right(),
+                                            ));
+                                        }
+                                    }
+                                }
                                 ui.add_space(2.0);
                             }
                         }
+
+                        if let Some(drag_id) = anim.dragging_tab {
+                            if let Some((target_idx, line_y, left, right)) = drop_target {
+                                ui.painter().line_segment(
+                                    [pos2(left, line_y.round()), pos2(right, line_y.round())],
+                                    Stroke::new(2.0, p.accent),
+                                );
+                                if ui.input(|i| i.pointer.primary_released()) {
+                                    let adjusted = match drag_from_idx {
+                                        Some(from) if target_idx > from => target_idx - 1,
+                                        _ => target_idx,
+                                    };
+                                    actions.push(UiAction::ReorderTab {
+                                        tab_id: drag_id,
+                                        target_index: adjusted,
+                                    });
+                                    anim.dragging_tab = None;
+                                }
+                            } else if ui.input(|i| i.pointer.primary_released()) {
+                                anim.dragging_tab = None;
+                            }
+                        }
+
                         ui.add_space(2.0);
                         if new_tab_button(ui, &p).clicked() {
                             actions.push(UiAction::NewTab);
@@ -375,7 +508,7 @@ pub fn show_vertical_tab_rail(
     }
 
     if let Some(ctx_menu) = anim.tab_context_menu.clone() {
-        show_tab_context_menu(ui.ctx(), state, &p, &ctx_menu, &mut anim.tab_context_menu, actions);
+        show_tab_context_menu(ui.ctx(), state, &p, &ctx_menu, anim, actions);
     }
 }
 
@@ -1571,38 +1704,73 @@ pub(crate) fn show_tab_context_menu(
     state: &BrowserState,
     p: &Palette,
     menu: &TabContextMenu,
-    slot: &mut Option<TabContextMenu>,
+    anim: &mut SidebarAnimState,
     actions: &mut Vec<UiAction>,
 ) {
+    let slot = &mut anim.tab_context_menu;
     let Some(tab) = state.tab(menu.tab_id) else {
         *slot = None;
         return;
     };
 
     let screen = ctx.content_rect();
-    let menu_w = 196.0;
+    let menu_w = 204.0;
     let menu_pos = pos2(
         menu.screen_pos.x.min((screen.right() - menu_w - 8.0).max(8.0)),
-        menu.screen_pos.y.min((screen.bottom() - 200.0).max(8.0)),
+        menu.screen_pos.y.min((screen.bottom() - 240.0).max(8.0)),
     );
 
     let is_pinned = state.is_pinned_essential(tab.id);
     let is_protected = tab.protection.is_user_protected;
     let is_muted = tab.protection.is_muted;
     let is_discarded = tab.is_discarded();
+    let in_group = anim.tab_groups.iter().any(|g| g.tab_ids.contains(&tab.id));
 
     let area_resp = Area::new(Id::unique("tab_row_context_menu"))
         .order(Order::Foreground)
         .fixed_pos(menu_pos)
         .show(ctx, |ui| {
             Frame::new()
-                .fill(p.surface_elevated)
+                .fill(p.popover_bg)
                 .stroke(Stroke::new(1.0, p.border_contrast))
                 .corner_radius(CornerRadius::same(CHROME_RADIUS))
                 .inner_margin(Margin::same(6))
                 .show(ui, |ui| {
                     ui.set_width(menu_w);
                     ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
+
+                    if menu_row(ui, p, "Add to new group", "").clicked() {
+                        const GROUP_COLORS: [[u8; 3]; 6] = [
+                            [0xF4, 0x9B, 0x9B], // Coral
+                            [0x8C, 0xC4, 0xFF], // Sky
+                            [0xB8, 0xE9, 0x86], // Lime
+                            [0xFF, 0xD2, 0x7F], // Amber
+                            [0xC4, 0xA7, 0xFF], // Lavender
+                            [0x80, 0xE5, 0xC3], // Mint
+                        ];
+                        let gid = anim.next_group_id + 1;
+                        anim.next_group_id = gid;
+                        let color = GROUP_COLORS[((gid - 1) as usize) % GROUP_COLORS.len()];
+                        for g in &mut anim.tab_groups {
+                            g.tab_ids.retain(|id| *id != tab.id);
+                        }
+                        anim.tab_groups.push(crate::ui::TabGroup {
+                            id: gid,
+                            name: format!("Group {gid}"),
+                            color,
+                            collapsed: false,
+                            tab_ids: vec![tab.id],
+                        });
+                        *slot = None;
+                    }
+                    if in_group && menu_row(ui, p, "Remove from group", "").clicked() {
+                        for g in &mut anim.tab_groups {
+                            g.tab_ids.retain(|id| *id != tab.id);
+                        }
+                        anim.tab_groups.retain(|g| !g.tab_ids.is_empty());
+                        *slot = None;
+                    }
+                    draw_hairline(ui, p);
 
                     let pin_label = if is_pinned {
                         "Unpin from Essentials"
