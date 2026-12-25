@@ -75,7 +75,10 @@ pub fn show_viewport(
         if !has_opaque_page && !is_fullscreen {
             let card_rect = ui.max_rect();
             let scrim = if p.is_dark {
-                Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 26)
+                let alpha = if internal_page.is_some() { 76 } else { 32 };
+                Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, alpha)
+            } else if internal_page.is_some() {
+                Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 14)
             } else {
                 p.viewport_bg
             };

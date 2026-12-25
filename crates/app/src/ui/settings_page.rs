@@ -1843,205 +1843,246 @@ fn show_custom_gradient_maker(
 
     ui.add_space(12.0);
 
-    let pad_w = ui.available_width().clamp(220.0, 320.0);
-    let pad_h = 186.0;
-    let (pad_rect, pad_resp) = ui.allocate_exact_size(Vec2::new(pad_w, pad_h), Sense::click_and_drag());
+    let total_w = ui.available_width();
+    let pad_w = (total_w * 0.54).clamp(220.0, 340.0);
+    let pad_h = 178.0;
 
-    // Rounded pad backdrop
-    ui.painter().rect(
-        pad_rect,
-        CornerRadius::same(12),
-        Color32::from_rgba_unmultiplied(18, 20, 26, 220),
-        Stroke::new(
-            1.0,
-            if cg.enabled { p.border_contrast } else { p.border },
-        ),
-        egui::StrokeKind::Inside,
-    );
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 20.0;
 
-    // Dotted grid pattern inside the pad (matches reference screenshot)
-    let step = 12.0;
-    let dot_col = Color32::from_white_alpha(26);
-    let mut gy = pad_rect.top() + 10.0;
-    while gy < pad_rect.bottom() - 8.0 {
-        let mut gx = pad_rect.left() + 10.0;
-        while gx < pad_rect.right() - 8.0 {
-            ui.painter().circle_filled(pos2(gx, gy), 0.9, dot_col);
-            gx += step;
+        // Left column: 2D dotted color-wheel pad
+        let (pad_rect, pad_resp) =
+            ui.allocate_exact_size(Vec2::new(pad_w, pad_h), Sense::click_and_drag());
+
+        ui.painter().rect(
+            pad_rect,
+            CornerRadius::same(12),
+            Color32::from_rgba_unmultiplied(18, 20, 26, 220),
+            Stroke::new(
+                1.0,
+                if cg.enabled { p.border_contrast } else { p.border },
+            ),
+            egui::StrokeKind::Inside,
+        );
+
+        let step = 12.0;
+        let dot_col = Color32::from_white_alpha(26);
+        let mut gy = pad_rect.top() + 10.0;
+        while gy < pad_rect.bottom() - 8.0 {
+            let mut gx = pad_rect.left() + 10.0;
+            while gx < pad_rect.right() - 8.0 {
+                ui.painter().circle_filled(pos2(gx, gy), 0.9, dot_col);
+                gx += step;
+            }
+            gy += step;
         }
-        gy += step;
-    }
 
-    // Track which dot is actively being dragged
-    let drag_id = Id::unique("zen_grad_active_dot");
-    let mut active_dot: Option<usize> = ui.ctx().data(|d| d.get_temp(drag_id));
+        let drag_id = Id::unique("zen_grad_active_dot");
+        let mut active_dot: Option<usize> = ui.ctx().data(|d| d.get_temp(drag_id));
 
-    if pad_resp.drag_started() {
-        if let Some(pos) = pad_resp.interact_pointer_pos() {
-            let mut best: Option<(usize, f32)> = None;
-            for (i, &[ix, iy]) in cg.dots.iter().enumerate() {
-                let dpos = pos2(
-                    pad_rect.left() + (ix as f32 / 1000.0) * pad_rect.width(),
-                    pad_rect.top() + (iy as f32 / 1000.0) * pad_rect.height(),
-                );
-                let dist = pos.distance(dpos);
-                if dist < 24.0 && best.is_none_or(|(_, bd)| dist < bd) {
-                    best = Some((i, dist));
+        if pad_resp.drag_started() {
+            if let Some(pos) = pad_resp.interact_pointer_pos() {
+                let mut best: Option<(usize, f32)> = None;
+                for (i, &[ix, iy]) in cg.dots.iter().enumerate() {
+                    let dpos = pos2(
+                        pad_rect.left() + (ix as f32 / 1000.0) * pad_rect.width(),
+                        pad_rect.top() + (iy as f32 / 1000.0) * pad_rect.height(),
+                    );
+                    let dist = pos.distance(dpos);
+                    if dist < 24.0 && best.is_none_or(|(_, bd)| dist < bd) {
+                        best = Some((i, dist));
+                    }
+                }
+                active_dot = best.map(|(i, _)| i);
+                ui.ctx().data_mut(|d| {
+                    if let Some(idx) = active_dot {
+                        d.insert_temp(drag_id, idx);
+                    } else {
+                        d.remove::<usize>(drag_id);
+                    }
+                });
+            }
+        }
+        if pad_resp.dragged() {
+            if let (Some(idx), Some(pos)) = (active_dot, pad_resp.interact_pointer_pos()) {
+                if let Some(slot) = cg.dots.get_mut(idx) {
+                    let nu = ((pos.x - pad_rect.left()) / pad_rect.width()).clamp(0.04, 0.96);
+                    let nv = ((pos.y - pad_rect.top()) / pad_rect.height()).clamp(0.06, 0.94);
+                    *slot = [(nu * 1000.0).round() as u16, (nv * 1000.0).round() as u16];
+                    cg.enabled = true;
+                    changed = true;
                 }
             }
-            active_dot = best.map(|(i, _)| i);
-            ui.ctx().data_mut(|d| {
-                if let Some(idx) = active_dot {
-                    d.insert_temp(drag_id, idx);
-                } else {
-                    d.remove::<usize>(drag_id);
+        }
+        if pad_resp.drag_stopped() {
+            ui.ctx().data_mut(|d| d.remove::<usize>(drag_id));
+        }
+
+        let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+        for (i, &[ix, iy]) in cg.dots.iter().enumerate() {
+            let u = (ix as f32 / 1000.0).clamp(0.0, 1.0);
+            let v = (iy as f32 / 1000.0).clamp(0.0, 1.0);
+            let center = pos2(
+                pad_rect.left() + u * pad_rect.width(),
+                pad_rect.top() + v * pad_rect.height(),
+            );
+            let base_r = if i == 0 { 13.0 } else { 9.0 };
+            let is_hovered = pointer_pos.is_some_and(|pp| pp.distance(center) <= base_r + 7.0);
+            let hov_t = ui.ctx().animate_bool_with_time(
+                Id::unique(("grad_dot_hov", i)),
+                is_hovered || active_dot == Some(i),
+                0.12,
+            );
+            let radius = base_r + hov_t * 2.5;
+            let col = crate::theme::dot_preview_color(u, v);
+            ui.painter()
+                .circle_filled(center, radius + 2.5, Color32::WHITE);
+            ui.painter().circle_filled(center, radius, col);
+        }
+
+        // Right column: balanced stacked controls filling the remaining card width
+        let ctrl_w = (ui.available_width()).max(160.0);
+        ui.vertical(|ui| {
+            ui.set_width(ctrl_w);
+            ui.add_space(4.0);
+
+            // Dot management buttons row
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if action_button(ui, p, "+ Add dot", false).clicked() && cg.dots.len() < 6 {
+                    let n = cg.dots.len() as f32;
+                    let angle = n * 1.45;
+                    let nu = (0.5 + angle.cos() * 0.32).clamp(0.10, 0.90);
+                    let nv = (0.5 + angle.sin() * 0.32).clamp(0.12, 0.88);
+                    cg.dots
+                        .push([(nu * 1000.0).round() as u16, (nv * 1000.0).round() as u16]);
+                    cg.enabled = true;
+                    changed = true;
+                }
+                if action_button(ui, p, "− Remove", false).clicked() && cg.dots.len() > 1 {
+                    cg.dots.pop();
+                    cg.enabled = true;
+                    changed = true;
+                }
+                if action_button(ui, p, "Reset", false).clicked() {
+                    cg = crate::config::CustomGradient::default();
+                    cg.enabled = true;
+                    changed = true;
                 }
             });
-        }
-    }
-    if pad_resp.dragged() {
-        if let (Some(idx), Some(pos)) = (active_dot, pad_resp.interact_pointer_pos()) {
-            if let Some(slot) = cg.dots.get_mut(idx) {
-                let nu = ((pos.x - pad_rect.left()) / pad_rect.width()).clamp(0.04, 0.96);
-                let nv = ((pos.y - pad_rect.top()) / pad_rect.height()).clamp(0.06, 0.94);
-                *slot = [(nu * 1000.0).round() as u16, (nv * 1000.0).round() as u16];
-                cg.enabled = true;
-                changed = true;
+
+            ui.add_space(16.0);
+
+            // Wave intensity slider (full width of right column)
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Intensity")
+                        .size(12.0)
+                        .color(p.text_secondary),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{}%", cg.intensity_pct))
+                            .size(11.5)
+                            .monospace()
+                            .color(p.text_primary),
+                    );
+                });
+            });
+            ui.add_space(4.0);
+            let wave_w = ctrl_w;
+            let wave_h = 38.0;
+            let (wr, wresp) =
+                ui.allocate_exact_size(Vec2::new(wave_w, wave_h), Sense::click_and_drag());
+            if wresp.clicked() || wresp.dragged() {
+                if let Some(pos) = wresp.interact_pointer_pos() {
+                    let frac = ((pos.x - wr.left() - 10.0) / (wr.width() - 20.0)).clamp(0.0, 1.0);
+                    cg.intensity_pct = (frac * 100.0).round() as u8;
+                    cg.enabled = true;
+                    changed = true;
+                }
             }
-        }
-    }
-    if pad_resp.drag_stopped() {
-        ui.ctx().data_mut(|d| d.remove::<usize>(drag_id));
-    }
-
-    // Draw the draggable color dots (primary dot is larger with thicker white ring + hover scale animation)
-    let pointer_pos = ui.input(|i| i.pointer.hover_pos());
-    for (i, &[ix, iy]) in cg.dots.iter().enumerate() {
-        let u = (ix as f32 / 1000.0).clamp(0.0, 1.0);
-        let v = (iy as f32 / 1000.0).clamp(0.0, 1.0);
-        let center = pos2(
-            pad_rect.left() + u * pad_rect.width(),
-            pad_rect.top() + v * pad_rect.height(),
-        );
-        let base_r = if i == 0 { 13.0 } else { 9.0 };
-        let is_hovered = pointer_pos.is_some_and(|pp| pp.distance(center) <= base_r + 7.0);
-        let hov_t = ui.ctx().animate_bool_with_time(
-            Id::unique(("grad_dot_hov", i)),
-            is_hovered || active_dot == Some(i),
-            0.12,
-        );
-        let radius = base_r + hov_t * 2.5;
-        let col = crate::theme::dot_preview_color(u, v);
-        ui.painter()
-            .circle_filled(center, radius + 2.5, Color32::WHITE);
-        ui.painter().circle_filled(center, radius, col);
-    }
-
-    ui.add_space(10.0);
-
-    // Dot management buttons row (+, -, Randomize, Off)
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        if action_button(ui, p, "+ Add dot", false).clicked() && cg.dots.len() < 6 {
-            let n = cg.dots.len() as f32;
-            let angle = n * 1.45;
-            let nu = (0.5 + angle.cos() * 0.32).clamp(0.10, 0.90);
-            let nv = (0.5 + angle.sin() * 0.32).clamp(0.12, 0.88);
-            cg.dots.push([(nu * 1000.0).round() as u16, (nv * 1000.0).round() as u16]);
-            cg.enabled = true;
-            changed = true;
-        }
-        if action_button(ui, p, "− Remove", false).clicked() && cg.dots.len() > 1 {
-            cg.dots.pop();
-            cg.enabled = true;
-            changed = true;
-        }
-        if action_button(ui, p, "Reset", false).clicked() {
-            cg = crate::config::CustomGradient::default();
-            cg.enabled = true;
-            changed = true;
-        }
-    });
-
-    ui.add_space(12.0);
-
-    // Bottom controls: Sinusoidal wave intensity slider + circular rotation angle dial
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 18.0;
-
-        // Wave intensity slider
-        let wave_w = (pad_w - 86.0).clamp(130.0, 220.0);
-        let wave_h = 44.0;
-        let (wr, wresp) = ui.allocate_exact_size(Vec2::new(wave_w, wave_h), Sense::click_and_drag());
-        if wresp.clicked() || wresp.dragged() {
-            if let Some(pos) = wresp.interact_pointer_pos() {
-                let frac = ((pos.x - wr.left() - 10.0) / (wr.width() - 20.0)).clamp(0.0, 1.0);
-                cg.intensity_pct = (frac * 100.0).round() as u8;
-                cg.enabled = true;
-                changed = true;
+            let thumb_x =
+                wr.left() + 10.0 + (cg.intensity_pct as f32 / 100.0) * (wr.width() - 20.0);
+            let segs = 64usize;
+            let cy = wr.center().y;
+            let amp = 8.5;
+            let mut active_pts = Vec::new();
+            let mut rest_pts = Vec::new();
+            for i in 0..=segs {
+                let t = i as f32 / segs as f32;
+                let x = wr.left() + 6.0 + t * (wr.width() - 12.0);
+                let y = cy + (t * std::f32::consts::PI * 10.0).sin() * amp;
+                let pt = pos2(x, y);
+                if x <= thumb_x {
+                    active_pts.push(pt);
+                } else {
+                    rest_pts.push(pt);
+                }
             }
-        }
-        let thumb_x = wr.left() + 10.0 + (cg.intensity_pct as f32 / 100.0) * (wr.width() - 20.0);
-        let segs = 64usize;
-        let cy = wr.center().y;
-        let amp = 9.0;
-        let mut active_pts = Vec::new();
-        let mut rest_pts = Vec::new();
-        for i in 0..=segs {
-            let t = i as f32 / segs as f32;
-            let x = wr.left() + 6.0 + t * (wr.width() - 12.0);
-            let y = cy + (t * std::f32::consts::PI * 10.0).sin() * amp;
-            let pt = pos2(x, y);
-            if x <= thumb_x {
-                active_pts.push(pt);
-            } else {
-                rest_pts.push(pt);
+            if active_pts.len() >= 2 {
+                ui.painter().add(egui::Shape::line(
+                    active_pts,
+                    Stroke::new(2.4, Color32::from_white_alpha(190)),
+                ));
             }
-        }
-        if active_pts.len() >= 2 {
-            ui.painter().add(egui::Shape::line(
-                active_pts,
-                Stroke::new(2.4, Color32::from_white_alpha(190)),
-            ));
-        }
-        if rest_pts.len() >= 2 {
-            ui.painter().add(egui::Shape::line(
-                rest_pts,
-                Stroke::new(2.2, Color32::from_white_alpha(65)),
-            ));
-        }
-        let thumb_rect = Rect::from_center_size(pos2(thumb_x, cy), Vec2::new(14.0, 34.0));
-        ui.painter()
-            .rect_filled(thumb_rect, CornerRadius::same(7), Color32::WHITE);
+            if rest_pts.len() >= 2 {
+                ui.painter().add(egui::Shape::line(
+                    rest_pts,
+                    Stroke::new(2.2, Color32::from_white_alpha(65)),
+                ));
+            }
+            let thumb_rect = Rect::from_center_size(pos2(thumb_x, cy), Vec2::new(13.0, 30.0));
+            ui.painter()
+                .rect_filled(thumb_rect, CornerRadius::same(7), Color32::WHITE);
 
-        // Circular angle dial (e.g. 212°)
-        let dial_size = 54.0;
-        let (dr, dresp) =
-            ui.allocate_exact_size(Vec2::splat(dial_size), Sense::click_and_drag());
-        let dc = dr.center();
-        let r = 23.0;
-        if dresp.clicked() || dresp.dragged() {
-            if let Some(pos) = dresp.interact_pointer_pos() {
-                let deg = (pos.y - dc.y).atan2(pos.x - dc.x).to_degrees();
-                cg.angle_deg = (deg.rem_euclid(360.0)).round() as u16 % 360;
-                cg.enabled = true;
-                changed = true;
-            }
-        }
-        ui.painter()
-            .circle_stroke(dc, r, Stroke::new(2.5, Color32::from_white_alpha(70)));
-        ui.painter().text(
-            dc,
-            egui::Align2::CENTER_CENTER,
-            format!("{}°", cg.angle_deg),
-            egui::FontId::proportional(11.5),
-            p.text_secondary,
-        );
-        let rad = (cg.angle_deg as f32).to_radians();
-        let p_in = pos2(dc.x + (r - 5.0) * rad.cos(), dc.y + (r - 5.0) * rad.sin());
-        let p_out = pos2(dc.x + (r + 5.0) * rad.cos(), dc.y + (r + 5.0) * rad.sin());
-        ui.painter()
-            .line_segment([p_in, p_out], Stroke::new(3.5, Color32::WHITE));
+            ui.add_space(12.0);
+
+            // Bottom row: Circular angle dial + concise summary
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                let dial_size = 54.0;
+                let (dr, dresp) =
+                    ui.allocate_exact_size(Vec2::splat(dial_size), Sense::click_and_drag());
+                let dc = dr.center();
+                let r = 23.0;
+                if dresp.clicked() || dresp.dragged() {
+                    if let Some(pos) = dresp.interact_pointer_pos() {
+                        let deg = (pos.y - dc.y).atan2(pos.x - dc.x).to_degrees();
+                        cg.angle_deg = (deg.rem_euclid(360.0)).round() as u16 % 360;
+                        cg.enabled = true;
+                        changed = true;
+                    }
+                }
+                ui.painter()
+                    .circle_stroke(dc, r, Stroke::new(2.5, Color32::from_white_alpha(70)));
+                ui.painter().text(
+                    dc,
+                    egui::Align2::CENTER_CENTER,
+                    format!("{}°", cg.angle_deg),
+                    egui::FontId::proportional(11.5),
+                    p.text_secondary,
+                );
+                let rad = (cg.angle_deg as f32).to_radians();
+                let p_in = pos2(dc.x + (r - 5.0) * rad.cos(), dc.y + (r - 5.0) * rad.sin());
+                let p_out = pos2(dc.x + (r + 5.0) * rad.cos(), dc.y + (r + 5.0) * rad.sin());
+                ui.painter()
+                    .line_segment([p_in, p_out], Stroke::new(3.5, Color32::WHITE));
+
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(format!("{} color dots", cg.dots.len()))
+                            .size(12.5)
+                            .color(p.text_primary),
+                    );
+                    ui.label(
+                        RichText::new("Drag dial to rotate gradient angle")
+                            .size(11.5)
+                            .color(p.text_secondary),
+                    );
+                });
+            });
+        });
     });
 
     if changed {
