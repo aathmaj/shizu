@@ -47,9 +47,10 @@ use config::{SearchEngine, StartupBehavior, TabLayout, UiConfig};
 use favicons::FaviconCache;
 use retro_audio::RetroAudio;
 use storage::{
-    load_bookmarks, load_session, load_settings, save_bookmarks, save_session, save_settings,
-    Bookmark, DownloadEntry, HistoryEntry, SessionEssential, SessionSnapshot, SessionTab,
-    SessionWorkspace,
+    load_bookmarks, load_downloads, load_profiles, load_session, load_settings,
+    sanitize_profile_id, save_bookmarks, save_downloads, save_profiles, save_session,
+    save_settings, Bookmark, DownloadEntry, HistoryEntry, ProfileInfo, SessionEssential,
+    SessionSnapshot, SessionTab, SessionWorkspace,
 };
 use theme::{apply_theme, load_fonts, paint_zen_gradient, Palette};
 use ui::internal_pages::{parse_internal_url, InternalPageState};
@@ -276,7 +277,7 @@ impl BrowserApp {
             next_repaint_at: None,
             bookmarks,
             history: Vec::new(),
-            downloads: Vec::new(),
+            downloads: load_downloads(),
             recently_closed: Vec::new(),
             page_state: InternalPageState::default(),
             invaders: InvadersGame::default(),
@@ -604,12 +605,17 @@ impl BrowserApp {
                     self.external_protocol_url = Some(ext_url);
                 }
             }
+            let mut dl_dirty = false;
             for dl in cef.take_downloads() {
                 if let Some(existing) = self.downloads.iter_mut().find(|d| d.id == dl.id) {
                     *existing = dl;
                 } else {
                     self.downloads.insert(0, dl);
                 }
+                dl_dirty = true;
+            }
+            if dl_dirty {
+                save_downloads(&self.downloads);
             }
         }
         for url in popup_urls {
@@ -1090,6 +1096,7 @@ impl BrowserApp {
                     }
                     if downloads {
                         self.downloads.clear();
+                        save_downloads(&self.downloads);
                     }
                     if favicons {
                         self.favicons.clear_cache();
@@ -1178,6 +1185,7 @@ impl BrowserApp {
                 }
                 UiAction::ClearDownloads => {
                     self.downloads.clear();
+                    save_downloads(&self.downloads);
                 }
                 UiAction::FindQueryChanged => {
                     if self.find_bar.query.is_empty() {
@@ -1411,6 +1419,7 @@ impl BrowserApp {
                 }
                 UiAction::RemoveDownload(id) => {
                     self.downloads.retain(|d| d.id != id);
+                    save_downloads(&self.downloads);
                 }
                 UiAction::DownloadPause(id) => {
                     #[cfg(feature = "cef")]
@@ -1501,12 +1510,60 @@ impl BrowserApp {
                         cef.open_devtools(tab_id);
                     }
                 }
+                UiAction::OpenDownloadFile(path) => {
+                    #[cfg(target_os = "linux")]
+                    let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
+                    #[cfg(target_os = "windows")]
+                    let _ = std::process::Command::new("explorer").arg(&path).spawn();
+                }
                 UiAction::OpenDownloadFolder(path) => {
                     let dir = path.parent().unwrap_or(&path);
                     #[cfg(target_os = "linux")]
                     let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
                     #[cfg(target_os = "windows")]
                     let _ = std::process::Command::new("explorer").arg(dir).spawn();
+                }
+                UiAction::CreateProfile { name, color_hex } => {
+                    let trimmed = name.trim();
+                    if !trimmed.is_empty() {
+                        let mut reg = load_profiles();
+                        let id = sanitize_profile_id(trimmed, &reg.profiles);
+                        reg.profiles.push(ProfileInfo {
+                            id,
+                            name: trimmed.to_owned(),
+                            color_hex,
+                        });
+                        save_profiles(&reg);
+                    }
+                }
+                UiAction::RenameProfile { id, name } => {
+                    let trimmed = name.trim();
+                    if !trimmed.is_empty() {
+                        let mut reg = load_profiles();
+                        if let Some(p) = reg.profiles.iter_mut().find(|pr| pr.id == id) {
+                            p.name = trimmed.to_owned();
+                            save_profiles(&reg);
+                        }
+                    }
+                }
+                UiAction::DeleteProfile(id) => {
+                    if id != "default" {
+                        let mut reg = load_profiles();
+                        if reg.profiles.len() > 1 {
+                            reg.profiles.retain(|pr| pr.id != id);
+                            if reg.active_profile_id == id {
+                                reg.active_profile_id = reg.profiles[0].id.clone();
+                            }
+                            save_profiles(&reg);
+                        }
+                    }
+                }
+                UiAction::SwitchProfile(id) => {
+                    let mut reg = load_profiles();
+                    if reg.profiles.iter().any(|pr| pr.id == id) {
+                        reg.active_profile_id = id;
+                        save_profiles(&reg);
+                    }
                 }
             }
         }

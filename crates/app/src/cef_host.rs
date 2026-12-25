@@ -1073,6 +1073,7 @@ wrap_download_handler! {
                     speed_bps: item.current_speed(),
                     is_paused: false,
                     state: DownloadState::InProgress,
+                    timestamp_unix: crate::storage::now_unix_secs(),
                 };
                 self.shared.inner.lock().unwrap().pending_downloads.push(entry);
                 let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
@@ -1132,6 +1133,7 @@ wrap_download_handler! {
                 speed_bps: item.current_speed(),
                 is_paused,
                 state,
+                timestamp_unix: crate::storage::now_unix_secs(),
             };
             {
                 let mut guard = self.shared.inner.lock().unwrap();
@@ -2139,16 +2141,7 @@ pub fn winit_key_to_vk(key: &Key) -> i32 {
 }
 
 fn persistent_profile_dir() -> PathBuf {
-    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(xdg).join("browser-cef-profile");
-    }
-    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(home).join(".local/share/browser-cef-profile");
-    }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-        return PathBuf::from(local).join("browser-cef-profile");
-    }
-    std::env::temp_dir().join("browser-cef-profile")
+    crate::storage::cef_profile_dir()
 }
 
 fn map_cef_cursor(kind: CursorType) -> CursorIcon {

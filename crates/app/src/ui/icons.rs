@@ -39,6 +39,22 @@ pub enum IconKind {
     ExternalLink,
     Info,
     Cpu,
+    Link,
+    User,
+    UserCircle,
+    Users,
+    File,
+    FileZip,
+    FileText,
+    FileCode,
+    FileAudio,
+    FileVideo,
+    FileImage,
+    Pause,
+    Play,
+    Check,
+    Terminal,
+    Pencil,
 }
 
 impl IconKind {
@@ -76,6 +92,22 @@ impl IconKind {
             Self::ExternalLink => "\u{e5de}", // arrow-square-out
             Self::Info => "\u{e2ce}",         // info
             Self::Cpu => "\u{e610}",          // cpu
+            Self::Link => "\u{e2e2}",         // link
+            Self::User => "\u{e4c2}",         // user
+            Self::UserCircle => "\u{e4c4}",   // user-circle
+            Self::Users => "\u{e4d4}",        // users
+            Self::File => "\u{e230}",         // file
+            Self::FileZip => "\u{e266}",      // file-zip
+            Self::FileText => "\u{e25e}",     // file-text
+            Self::FileCode => "\u{e23a}",     // file-code
+            Self::FileAudio => "\u{e234}",    // file-audio
+            Self::FileVideo => "\u{e262}",    // file-video
+            Self::FileImage => "\u{e246}",    // file-image
+            Self::Pause => "\u{e39e}",        // pause
+            Self::Play => "\u{e3d0}",         // play
+            Self::Check => "\u{e182}",        // check
+            Self::Terminal => "\u{e480}",     // terminal
+            Self::Pencil => "\u{e3ae}",       // pencil
         }
     }
 }

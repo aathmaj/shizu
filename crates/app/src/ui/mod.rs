@@ -265,7 +265,18 @@ pub enum UiAction {
     },
     ContextSaveImage(String),
     ContextInspect,
+    OpenDownloadFile(PathBuf),
     OpenDownloadFolder(PathBuf),
+    CreateProfile {
+        name: String,
+        color_hex: String,
+    },
+    RenameProfile {
+        id: String,
+        name: String,
+    },
+    DeleteProfile(String),
+    SwitchProfile(String),
     ClearHistory,
     ClearDownloads,
     FindQueryChanged,

@@ -11,7 +11,9 @@ use crate::config::{
     AccentPreset, BookmarksBarMode, GradientTheme, OzonePlatform, SearchEngine, StartupBehavior,
     TabLayout, ThemeMode, UiConfig,
 };
-use crate::storage::downloads_dir;
+use crate::storage::{
+    active_profile_id, downloads_dir, load_profiles, parse_hex_color, PROFILE_COLOR_SWATCHES,
+};
 use crate::theme::{lerp_color, Palette};
 use crate::ui::icons::{self, IconKind};
 use crate::ui::internal_pages::InternalPageState;
@@ -21,6 +23,7 @@ use crate::ui::UiAction;
 pub enum SettingsCategory {
     #[default]
     GetStarted,
+    Profiles,
     Appearance,
     Shields,
     Privacy,
@@ -36,6 +39,7 @@ pub enum SettingsCategory {
 impl SettingsCategory {
     pub const ALL: &[Self] = &[
         Self::GetStarted,
+        Self::Profiles,
         Self::Appearance,
         Self::Shields,
         Self::Privacy,
@@ -51,6 +55,7 @@ impl SettingsCategory {
     pub const fn label(self) -> &'static str {
         match self {
             Self::GetStarted => "Get started",
+            Self::Profiles => "Profiles",
             Self::Appearance => "Appearance",
             Self::Shields => "Shields",
             Self::Privacy => "Privacy & security",
@@ -67,6 +72,7 @@ impl SettingsCategory {
     const fn icon(self) -> IconKind {
         match self {
             Self::GetStarted => IconKind::Globe,
+            Self::Profiles => IconKind::Users,
             Self::Appearance => IconKind::Sliders,
             Self::Shields => IconKind::Shield,
             Self::Privacy => IconKind::Lock,
@@ -275,17 +281,25 @@ fn show_search_bar(ui: &mut Ui, p: &Palette, page_state: &mut InternalPageState)
         p.text_secondary,
     );
     let edit_rect = Rect::from_min_max(
-        pos2(rect.left() + 32.0, rect.top() + 6.0),
-        pos2(rect.right() - 12.0, rect.bottom() - 6.0),
+        pos2(rect.left() + 32.0, rect.top()),
+        pos2(rect.right() - 12.0, rect.bottom()),
     );
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect));
-    child.add(
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(edit_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    let resp = child.add(
         TextEdit::singleline(&mut page_state.settings_search)
             .frame(Frame::NONE)
             .font(egui::FontId::proportional(13.5))
+            .align(egui::Align2::LEFT_CENTER)
             .hint_text("Search settings")
             .desired_width(f32::INFINITY),
     );
+    if resp.hovered() || resp.has_focus() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+    }
 }
 
 fn show_search_results(
@@ -301,6 +315,7 @@ fn show_search_results(
     for &cat in SettingsCategory::ALL {
         let hay = match cat {
             SettingsCategory::GetStarted => "get started startup restore session home url",
+            SettingsCategory::Profiles => "profiles account switch create rename delete separate cookies data",
             SettingsCategory::Appearance => "appearance layout sidebar topbar theme dark light accent bookmarks home autocomplete history tabs zoom compact full url wide address bar",
             SettingsCategory::Shields => "shields adblock tracker cosmetic allowlist filter lists cache",
             SettingsCategory::Privacy => "privacy security https do not track clear browsing data history cookies",
@@ -353,6 +368,7 @@ fn show_selected_category(
 
     match cat {
         SettingsCategory::GetStarted => show_cat_get_started(ui, config, p, page_state, actions),
+        SettingsCategory::Profiles => show_cat_profiles(ui, p, page_state, actions),
         SettingsCategory::Appearance => show_cat_appearance(ui, config, p, actions),
         SettingsCategory::Shields => show_cat_shields(ui, config, adblock, p, page_state, actions),
         SettingsCategory::Privacy => show_cat_privacy(ui, config, p, page_state, actions),
@@ -526,6 +542,281 @@ fn nested_checkbox(ui: &mut Ui, p: &Palette, checked: &mut bool, label: &str) ->
             }
         });
     changed
+}
+
+fn show_cat_profiles(
+    ui: &mut Ui,
+    p: &Palette,
+    page_state: &mut InternalPageState,
+    actions: &mut Vec<UiAction>,
+) {
+    let reg = load_profiles();
+    let running_id = active_profile_id();
+    let running_prof = reg.profiles.iter().find(|pr| pr.id == running_id);
+    let pending_restart = reg.active_profile_id != running_id;
+
+    // Active profile summary card
+    settings_card(ui, p, |ui| {
+        Frame::new()
+            .inner_margin(Margin::symmetric(16, 14))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let color = running_prof
+                        .map(|pr| parse_hex_color(&pr.color_hex))
+                        .unwrap_or(p.accent);
+                    let initial = running_prof
+                        .and_then(|pr| pr.name.chars().next())
+                        .unwrap_or('D')
+                        .to_ascii_uppercase()
+                        .to_string();
+                    let (avatar_r, _) =
+                        ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+                    ui.painter().circle_filled(avatar_r.center(), 19.0, color);
+                    ui.painter().text(
+                        avatar_r.center(),
+                        egui::Align2::CENTER_CENTER,
+                        initial,
+                        egui::FontId::proportional(16.0),
+                        Color32::WHITE,
+                    );
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        let name = running_prof
+                            .map(|pr| pr.name.as_str())
+                            .unwrap_or("Default");
+                        ui.label(
+                            RichText::new(name)
+                                .size(15.0)
+                                .strong()
+                                .color(p.text_primary),
+                        );
+                        ui.label(
+                            RichText::new(format!("Active profile · id: {running_id}"))
+                                .size(12.0)
+                                .color(p.text_secondary),
+                        );
+                    });
+                });
+                if pending_restart {
+                    ui.add_space(10.0);
+                    let target_name = reg
+                        .profiles
+                        .iter()
+                        .find(|pr| pr.id == reg.active_profile_id)
+                        .map(|pr| pr.name.as_str())
+                        .unwrap_or(reg.active_profile_id.as_str());
+                    ui.label(
+                        RichText::new(format!(
+                            "Restart Shizu to switch to \"{target_name}\"."
+                        ))
+                        .size(12.0)
+                        .color(p.accent),
+                    );
+                }
+            });
+    });
+
+    ui.add_space(16.0);
+    ui.label(
+        RichText::new("All profiles")
+            .size(13.5)
+            .strong()
+            .color(p.text_primary),
+    );
+    ui.add_space(8.0);
+
+    // List all profiles
+    settings_card(ui, p, |ui| {
+        let total = reg.profiles.len();
+        for (idx, prof) in reg.profiles.iter().enumerate() {
+            if idx > 0 {
+                row_divider(ui, p);
+            }
+            let is_running = prof.id == running_id;
+            let is_next = prof.id == reg.active_profile_id;
+            let color = parse_hex_color(&prof.color_hex);
+            let is_renaming = page_state.profile_rename_id.as_deref() == Some(prof.id.as_str());
+
+            Frame::new()
+                .inner_margin(Margin::symmetric(16, 10))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let initial = prof
+                            .name
+                            .chars()
+                            .next()
+                            .unwrap_or('P')
+                            .to_ascii_uppercase()
+                            .to_string();
+                        let (av_r, _) =
+                            ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                        ui.painter().circle_filled(av_r.center(), 14.0, color);
+                        ui.painter().text(
+                            av_r.center(),
+                            egui::Align2::CENTER_CENTER,
+                            initial,
+                            egui::FontId::proportional(12.5),
+                            Color32::WHITE,
+                        );
+                        ui.add_space(10.0);
+
+                        if is_renaming {
+                            ui.add(
+                                TextEdit::singleline(&mut page_state.profile_rename_draft)
+                                    .desired_width(180.0),
+                            );
+                        } else {
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(&prof.name)
+                                            .size(13.5)
+                                            .color(p.text_primary),
+                                    );
+                                    if is_running {
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            RichText::new("Active")
+                                                .size(11.0)
+                                                .color(p.accent),
+                                        );
+                                    } else if is_next {
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            RichText::new("Next launch")
+                                                .size(11.0)
+                                                .color(p.accent),
+                                        );
+                                    }
+                                });
+                                ui.label(
+                                    RichText::new(if prof.id == "default" {
+                                        "Isolated cookies, history, bookmarks & settings (default path)"
+                                    } else {
+                                        "Isolated cookies, history, bookmarks & settings"
+                                    })
+                                    .size(11.5)
+                                    .color(p.text_secondary),
+                                );
+                            });
+                        }
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if is_renaming {
+                                if action_button(ui, p, "Cancel", false).clicked() {
+                                    page_state.profile_rename_id = None;
+                                    page_state.profile_rename_draft.clear();
+                                }
+                                if action_button(ui, p, "Save", false).clicked() {
+                                    let trimmed = page_state.profile_rename_draft.trim().to_owned();
+                                    if !trimmed.is_empty() {
+                                        actions.push(UiAction::RenameProfile {
+                                            id: prof.id.clone(),
+                                            name: trimmed,
+                                        });
+                                    }
+                                    page_state.profile_rename_id = None;
+                                    page_state.profile_rename_draft.clear();
+                                }
+                            } else {
+                                if prof.id != "default" && total > 1 && !is_running {
+                                    if action_button(ui, p, "Delete", true).clicked() {
+                                        actions.push(UiAction::DeleteProfile(prof.id.clone()));
+                                    }
+                                }
+                                if action_button(ui, p, "Rename", false).clicked() {
+                                    page_state.profile_rename_id = Some(prof.id.clone());
+                                    page_state.profile_rename_draft = prof.name.clone();
+                                }
+                                if !is_next && action_button(ui, p, "Switch", false).clicked() {
+                                    actions.push(UiAction::SwitchProfile(prof.id.clone()));
+                                    page_state.profile_status = format!(
+                                        "Switched active profile to \"{}\". Restart Shizu to load it.",
+                                        prof.name
+                                    );
+                                }
+                            }
+                        });
+                    });
+                });
+        }
+    });
+
+    ui.add_space(16.0);
+    ui.label(
+        RichText::new("Create profile")
+            .size(13.5)
+            .strong()
+            .color(p.text_primary),
+    );
+    ui.add_space(8.0);
+
+    // Create profile card
+    settings_card(ui, p, |ui| {
+        Frame::new()
+            .inner_margin(Margin::symmetric(16, 14))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let resp = ui.add(
+                        TextEdit::singleline(&mut page_state.new_profile_name)
+                            .hint_text("Profile name (e.g. Work, Personal)")
+                            .desired_width(220.0),
+                    );
+                    if resp.hovered() || resp.has_focus() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                    }
+                    ui.add_space(10.0);
+                    for (i, hex) in PROFILE_COLOR_SWATCHES.iter().enumerate() {
+                        let col = parse_hex_color(hex);
+                        let selected = page_state.new_profile_color_idx == i;
+                        let (sw_r, sw_resp) =
+                            ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                        ui.painter().circle_filled(sw_r.center(), 8.5, col);
+                        if selected {
+                            ui.painter().circle_stroke(
+                                sw_r.center(),
+                                10.5,
+                                Stroke::new(1.5, p.text_primary),
+                            );
+                        } else if sw_resp.hovered() {
+                            ui.painter().circle_stroke(
+                                sw_r.center(),
+                                10.0,
+                                Stroke::new(1.0, p.text_secondary),
+                            );
+                        }
+                        if sw_resp.clicked() {
+                            page_state.new_profile_color_idx = i;
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let can_create = !page_state.new_profile_name.trim().is_empty();
+                        if action_button(ui, p, "Create", false).clicked() && can_create {
+                            let name = page_state.new_profile_name.trim().to_owned();
+                            let color_hex = PROFILE_COLOR_SWATCHES
+                                .get(page_state.new_profile_color_idx)
+                                .copied()
+                                .unwrap_or("#5E9BFF")
+                                .to_owned();
+                            actions.push(UiAction::CreateProfile { name, color_hex });
+                            page_state.new_profile_name.clear();
+                            page_state.profile_status =
+                                "Profile created. Click Switch to use it on next launch."
+                                    .to_owned();
+                        }
+                    });
+                });
+                if !page_state.profile_status.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(&page_state.profile_status)
+                            .size(12.0)
+                            .color(p.accent),
+                    );
+                }
+            });
+    });
 }
 
 fn show_cat_get_started(

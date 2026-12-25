@@ -1,6 +1,8 @@
-//! Persistent user profile data (bookmarks, high score, session history/downloads).
+//! Persistent user profile data (bookmarks, high score, session history/downloads, profiles).
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -26,15 +28,15 @@ pub struct HistoryEntry {
 
 /// Download lifecycle status.
 #[allow(dead_code)]
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DownloadState {
     InProgress,
     Completed,
     Canceled,
 }
 
-/// A session download entry tracked from `cef::DownloadHandler`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A session download entry tracked from `cef::DownloadHandler` and persisted to `downloads.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadEntry {
     pub id: u32,
     pub filename: String,
@@ -45,6 +47,8 @@ pub struct DownloadEntry {
     pub speed_bps: i64,
     pub is_paused: bool,
     pub state: DownloadState,
+    #[serde(default)]
+    pub timestamp_unix: u64,
 }
 
 impl DownloadEntry {
@@ -57,7 +61,105 @@ impl DownloadEntry {
             ((self.received_bytes as f32 / self.total_bytes as f32) * 100.0).clamp(0.0, 100.0)
         }
     }
+
+    /// Returns true if a completed download's file is no longer present on disk.
+    #[must_use]
+    pub fn is_deleted(&self) -> bool {
+        self.state == DownloadState::Completed
+            && !self.path.as_os_str().is_empty()
+            && !self.path.exists()
+    }
 }
+
+/// Current UNIX timestamp in seconds.
+#[must_use]
+pub fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Formats a UNIX timestamp into a human-readable date header (e.g. `"December 25, 2026"`).
+#[must_use]
+pub fn format_date_header(unix_secs: u64) -> String {
+    if unix_secs == 0 {
+        return "Recent".to_owned();
+    }
+    let days = (unix_secs / 86_400) as i64;
+    // Howard Hinnant's civil_from_days algorithm (Gregorian calendar).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    let month_name = match m {
+        1 => "January",
+        2 => "February",
+        3 => "March",
+        4 => "April",
+        5 => "May",
+        6 => "June",
+        7 => "July",
+        8 => "August",
+        9 => "September",
+        10 => "October",
+        11 => "November",
+        12 => "December",
+        _ => "Unknown",
+    };
+    format!("{month_name} {d}, {year}")
+}
+
+/// A browser profile entry stored in `profiles.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileInfo {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_profile_color")]
+    pub color_hex: String,
+}
+
+fn default_profile_color() -> String {
+    "#5E9BFF".to_owned()
+}
+
+/// Registry of browser profiles stored at `<base_data_dir>/profiles.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileRegistry {
+    pub active_profile_id: String,
+    pub profiles: Vec<ProfileInfo>,
+}
+
+impl Default for ProfileRegistry {
+    fn default() -> Self {
+        Self {
+            active_profile_id: "default".to_owned(),
+            profiles: vec![ProfileInfo {
+                id: "default".to_owned(),
+                name: "Default".to_owned(),
+                color_hex: default_profile_color(),
+            }],
+        }
+    }
+}
+
+/// Palette swatches offered when creating a profile.
+pub const PROFILE_COLOR_SWATCHES: &[&str] = &[
+    "#5E9BFF", // Blue
+    "#FF9A1F", // Amber
+    "#F06A8A", // Rose
+    "#52C48A", // Mint
+    "#B07CFF", // Violet
+    "#E6A85C", // Warm Gold
+];
+
+static ACTIVE_PROFILE_ID: OnceLock<String> = OnceLock::new();
 
 /// Resolves `$XDG_DOWNLOAD_DIR` or `$HOME/Downloads`.
 #[allow(dead_code)]
@@ -102,9 +204,9 @@ pub fn unique_download_path(dir: &std::path::Path, suggested_name: &str) -> Path
     dir.join(format!("{stem}-overflow"))
 }
 
-/// Returns `$XDG_DATA_HOME/browser-profile` (or `~/.local/share/browser-profile`).
+/// Base profile directory (`$XDG_DATA_HOME/browser-profile` or `~/.local/share/browser-profile`).
 #[must_use]
-pub fn profile_data_dir() -> PathBuf {
+pub fn base_profile_data_dir() -> PathBuf {
     if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(xdg).join("browser-profile");
     }
@@ -115,6 +217,155 @@ pub fn profile_data_dir() -> PathBuf {
         return PathBuf::from(local).join("browser-profile");
     }
     std::env::temp_dir().join("browser-profile")
+}
+
+/// Base CEF cache directory (`$XDG_DATA_HOME/browser-cef-profile`).
+#[must_use]
+pub fn base_cef_profile_dir() -> PathBuf {
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(xdg).join("browser-cef-profile");
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home).join(".local/share/browser-cef-profile");
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        return PathBuf::from(local).join("browser-cef-profile");
+    }
+    std::env::temp_dir().join("browser-cef-profile")
+}
+
+/// Loads the profile registry from `<base_profile_data_dir>/profiles.json`.
+#[must_use]
+pub fn load_profiles() -> ProfileRegistry {
+    let path = base_profile_data_dir().join("profiles.json");
+    let mut reg: ProfileRegistry = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    if reg.profiles.is_empty() {
+        reg = ProfileRegistry::default();
+    }
+    if !reg.profiles.iter().any(|p| p.id == reg.active_profile_id) {
+        reg.active_profile_id = reg.profiles[0].id.clone();
+    }
+    reg
+}
+
+/// Persists the profile registry to `<base_profile_data_dir>/profiles.json`.
+pub fn save_profiles(registry: &ProfileRegistry) {
+    let dir = base_profile_data_dir();
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    if let Ok(json) = serde_json::to_string_pretty(registry) {
+        let _ = std::fs::write(dir.join("profiles.json"), json);
+    }
+}
+
+/// Returns the active profile ID locked for this process lifetime.
+#[must_use]
+pub fn active_profile_id() -> &'static str {
+    ACTIVE_PROFILE_ID.get_or_init(|| load_profiles().active_profile_id)
+}
+
+/// Generates a filesystem-safe unique profile ID from a display name.
+#[must_use]
+pub fn sanitize_profile_id(name: &str, existing: &[ProfileInfo]) -> String {
+    let base: String = name
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_owned();
+    let base = if base.is_empty() {
+        "profile".to_owned()
+    } else {
+        base.chars().take(32).collect()
+    };
+    if !existing.iter().any(|p| p.id == base) {
+        return base;
+    }
+    for i in 2..1000 {
+        let candidate = format!("{base}-{i}");
+        if !existing.iter().any(|p| p.id == candidate) {
+            return candidate;
+        }
+    }
+    format!("{base}-{}", now_unix_secs())
+}
+
+/// Returns the data directory for the active profile.
+/// The `"default"` profile stays at `base_profile_data_dir()` to preserve existing user data.
+#[must_use]
+pub fn profile_data_dir() -> PathBuf {
+    let id = active_profile_id();
+    if id == "default" {
+        base_profile_data_dir()
+    } else {
+        base_profile_data_dir().join("profiles").join(id)
+    }
+}
+
+/// Returns the CEF cache directory for the active profile.
+/// The `"default"` profile stays at `base_cef_profile_dir()` to preserve existing cookies/logins.
+#[allow(dead_code)]
+#[must_use]
+pub fn cef_profile_dir() -> PathBuf {
+    let id = active_profile_id();
+    if id == "default" {
+        base_cef_profile_dir()
+    } else {
+        let base = base_cef_profile_dir();
+        let parent = base.parent().unwrap_or_else(|| std::path::Path::new("."));
+        parent.join(format!("browser-cef-profile-{id}"))
+    }
+}
+
+/// Parses a `#RRGGBB` hex string into an `egui::Color32`.
+#[must_use]
+pub fn parse_hex_color(hex: &str) -> egui::Color32 {
+    let h = hex.trim().trim_start_matches('#');
+    if h.len() == 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&h[0..2], 16),
+            u8::from_str_radix(&h[2..4], 16),
+            u8::from_str_radix(&h[4..6], 16),
+        ) {
+            return egui::Color32::from_rgb(r, g, b);
+        }
+    }
+    egui::Color32::from_rgb(0x5E, 0x9B, 0xFF)
+}
+
+/// Loads downloads history from `<profile_data_dir>/downloads.json`.
+#[must_use]
+pub fn load_downloads() -> Vec<DownloadEntry> {
+    let path = profile_data_dir().join("downloads.json");
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<DownloadEntry> = serde_json::from_str(&raw).unwrap_or_default();
+    // Any transfer that was still in progress when the app exited becomes canceled.
+    for entry in &mut entries {
+        if entry.state == DownloadState::InProgress {
+            entry.state = DownloadState::Canceled;
+            entry.is_paused = false;
+            entry.speed_bps = 0;
+        }
+    }
+    entries
+}
+
+/// Persists downloads history to `<profile_data_dir>/downloads.json`.
+pub fn save_downloads(downloads: &[DownloadEntry]) {
+    let dir = profile_data_dir();
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    if let Ok(json) = serde_json::to_string_pretty(downloads) {
+        let _ = std::fs::write(dir.join("downloads.json"), json);
+    }
 }
 
 /// Loads `UiConfig` from `$XDG_DATA_HOME/browser-profile/settings.json`.
@@ -212,4 +463,49 @@ pub fn save_high_score(score: u32) {
         return;
     }
     let _ = std::fs::write(dir.join("invaders_highscore.txt"), score.to_string());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_header_formats_known_timestamps() {
+        assert_eq!(format_date_header(0), "Recent");
+        // 2026-11-14 12:00:00 UTC
+        assert_eq!(format_date_header(1_794_657_600), "November 14, 2026");
+        // 2026-10-19 00:00:00 UTC
+        assert_eq!(format_date_header(1_792_368_000), "October 19, 2026");
+    }
+
+    #[test]
+    fn sanitize_profile_id_deduplicates_and_cleans() {
+        let existing = vec![
+            ProfileInfo {
+                id: "work".to_owned(),
+                name: "Work".to_owned(),
+                color_hex: "#5E9BFF".to_owned(),
+            },
+            ProfileInfo {
+                id: "work-2".to_owned(),
+                name: "Work 2".to_owned(),
+                color_hex: "#FF9A1F".to_owned(),
+            },
+        ];
+        assert_eq!(sanitize_profile_id("Work", &existing), "work-3");
+        assert_eq!(sanitize_profile_id("My Profile!", &existing), "my-profile");
+        assert_eq!(sanitize_profile_id("   ", &existing), "profile");
+    }
+
+    #[test]
+    fn parse_hex_color_parses_rgb_and_falls_back() {
+        assert_eq!(
+            parse_hex_color("#FF9A1F"),
+            egui::Color32::from_rgb(0xFF, 0x9A, 0x1F)
+        );
+        assert_eq!(
+            parse_hex_color("invalid"),
+            egui::Color32::from_rgb(0x5E, 0x9B, 0xFF)
+        );
+    }
 }

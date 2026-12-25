@@ -152,14 +152,7 @@ impl FaviconCache {
 }
 
 fn favicons_dir() -> PathBuf {
-    let base = if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-        PathBuf::from(xdg)
-    } else if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        PathBuf::from(home).join(".local/share")
-    } else {
-        std::env::temp_dir()
-    };
-    base.join("browser-profile").join("favicons")
+    crate::storage::profile_data_dir().join("favicons")
 }
 
 pub fn sanitize_host(host: &str) -> String {
