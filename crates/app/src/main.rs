@@ -350,7 +350,7 @@ impl BrowserApp {
                     renderer.update_egui_texture_from_wgpu_texture(
                         &render_state.device,
                         &view,
-                        wgpu::FilterMode::Linear,
+                        wgpu::FilterMode::Nearest,
                         prev.id,
                     );
                     prev.id
@@ -358,7 +358,7 @@ impl BrowserApp {
                 None => renderer.register_native_texture(
                     &render_state.device,
                     &view,
-                    wgpu::FilterMode::Linear,
+                    wgpu::FilterMode::Nearest,
                 ),
             };
             self.cef_texture = Some(NativeOsrTexture {
@@ -2090,84 +2090,86 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                     d.get_temp::<Arc<fx_theme::FxTheme>>(Id::unique("active_fx_theme"))
                         .is_some()
                 });
+                let is_fullscreen = window.fullscreen().is_some();
                 let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
                     if !has_fx_theme && self.config.theme != config::ThemeMode::Light {
                         let grad_alpha = if self.config.window_blur { 232 } else { 255 };
                         paint_zen_gradient(ui.ctx(), self.config.gradient_theme, grad_alpha);
                     }
-                    match self.config.tab_layout {
-                        TabLayout::VerticalSidebar => {
-                            show_sidebar(
-                                ui,
-                                &self.state,
-                                &self.config,
-                                &self.adblock,
-                                &mut self.favicons,
-                                &self.favicon_urls,
-                                &self.bookmarks,
-                                &self.history,
-                                &self.downloads,
-                                &mut self.url_draft,
-                                &mut self.focus_url,
-                                &mut self.omnibox,
-                                &mut self.menu_open,
-                                self.zoom_percent,
-                                &mut self.anim,
-                                &mut actions,
-                            );
-                        }
-                        TabLayout::TopbarWithVerticalTabs => {
-                            show_topbar(
-                                ui,
-                                &self.state,
-                                &self.config,
-                                &self.adblock,
-                                &mut self.favicons,
-                                &self.favicon_urls,
-                                &self.bookmarks,
-                                &self.history,
-                                &self.downloads,
-                                &mut self.url_draft,
-                                &mut self.focus_url,
-                                &mut self.omnibox,
-                                &mut self.menu_open,
-                                self.zoom_percent,
-                                &mut self.anim,
-                                &mut actions,
-                            );
-                            show_vertical_tab_rail(
-                                ui,
-                                &self.state,
-                                &self.config,
-                                &mut self.favicons,
-                                &self.favicon_urls,
-                                &self.downloads,
-                                &mut self.anim,
-                                &mut actions,
-                            );
-                        }
-                        TabLayout::HorizontalTopBar => {
-                            show_topbar(
-                                ui,
-                                &self.state,
-                                &self.config,
-                                &self.adblock,
-                                &mut self.favicons,
-                                &self.favicon_urls,
-                                &self.bookmarks,
-                                &self.history,
-                                &self.downloads,
-                                &mut self.url_draft,
-                                &mut self.focus_url,
-                                &mut self.omnibox,
-                                &mut self.menu_open,
-                                self.zoom_percent,
-                                &mut self.anim,
-                                &mut actions,
-                            );
+                    if !is_fullscreen {
+                        match self.config.tab_layout {
+                            TabLayout::VerticalSidebar => {
+                                show_sidebar(
+                                    ui,
+                                    &self.state,
+                                    &self.config,
+                                    &self.adblock,
+                                    &mut self.favicons,
+                                    &self.favicon_urls,
+                                    &self.bookmarks,
+                                    &self.history,
+                                    &self.downloads,
+                                    &mut self.url_draft,
+                                    &mut self.focus_url,
+                                    &mut self.omnibox,
+                                    &mut self.menu_open,
+                                    self.zoom_percent,
+                                    &mut self.anim,
+                                    &mut actions,
+                                );
+                            }
+                            TabLayout::TopbarWithVerticalTabs => {
+                                show_topbar(
+                                    ui,
+                                    &self.state,
+                                    &self.config,
+                                    &self.adblock,
+                                    &mut self.favicons,
+                                    &self.favicon_urls,
+                                    &self.bookmarks,
+                                    &self.history,
+                                    &self.downloads,
+                                    &mut self.url_draft,
+                                    &mut self.focus_url,
+                                    &mut self.omnibox,
+                                    &mut self.menu_open,
+                                    self.zoom_percent,
+                                    &mut self.anim,
+                                    &mut actions,
+                                );
+                                show_vertical_tab_rail(
+                                    ui,
+                                    &self.state,
+                                    &self.config,
+                                    &mut self.favicons,
+                                    &self.favicon_urls,
+                                    &self.downloads,
+                                    &mut self.anim,
+                                    &mut actions,
+                                );
+                            }
+                            TabLayout::HorizontalTopBar => {
+                                show_topbar(
+                                    ui,
+                                    &self.state,
+                                    &self.config,
+                                    &self.adblock,
+                                    &mut self.favicons,
+                                    &self.favicon_urls,
+                                    &self.bookmarks,
+                                    &self.history,
+                                    &self.downloads,
+                                    &mut self.url_draft,
+                                    &mut self.focus_url,
+                                    &mut self.omnibox,
+                                    &mut self.menu_open,
+                                    self.zoom_percent,
+                                    &mut self.anim,
+                                    &mut actions,
+                                );
+                            }
                         }
                     }
-                    let is_fullscreen = window.fullscreen().is_some();
                     self.viewport_rect = show_viewport(
                         ui,
                         &self.state,

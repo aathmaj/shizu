@@ -113,7 +113,7 @@ fn layout_zoom_and_headless_smoke_initialization() {
     let mut cfg = UiConfig::default();
     assert_eq!(cfg.tab_layout, TabLayout::TopbarWithVerticalTabs);
     cfg.tab_layout = TabLayout::HorizontalTopBar;
-    assert_eq!(cfg.tab_layout.label(), "Horizontal top bar");
+    assert_eq!(cfg.tab_layout.label(), "Top bar + horizontal tabs");
 
     assert!((UiConfig::percent_to_cef_zoom(100) - 0.0).abs() < 1e-6);
     assert!(UiConfig::percent_to_cef_zoom(120) > 0.9);
@@ -197,4 +197,46 @@ fn bookmark_favicon_host_isolation() {
     ));
     assert_ne!(sanitize_host("github.com"), sanitize_host("duckduckgo.com"));
     assert_ne!(sanitize_host("youtube.com"), sanitize_host("duckduckgo.com"));
+}
+
+#[test]
+fn fx_theme_css_color_and_manifest_parsing() {
+    use crate::fx_theme::{parse_css_color, FxTheme};
+    assert_eq!(parse_css_color("rgb(26, 21, 37)"), Some([26, 21, 37, 255]));
+    assert_eq!(parse_css_color("rgba(22, 8, 33, 0.5)"), Some([22, 8, 33, 128]));
+    assert_eq!(parse_css_color("#1a1525"), Some([0x1a, 0x15, 0x25, 255]));
+    assert_eq!(parse_css_color("#fff"), Some([255, 255, 255, 255]));
+
+    let sample = r#"{
+        "name": "test",
+        "theme": {
+            "colors": {
+                "frame": "rgb(22, 8, 33)",
+                "toolbar": "rgb(26, 21, 37)",
+                "toolbar_field": "rgb(49, 41, 64)"
+            }
+        }
+    }"#;
+    let theme = FxTheme::parse_manifest_json(sample).unwrap();
+    assert_eq!(theme.name, "test");
+    assert!(theme.is_dark());
+    assert_eq!(theme.frame, Some([22, 8, 33, 255]));
+    assert_eq!(theme.toolbar_field, Some([49, 41, 64, 255]));
+}
+
+#[test]
+fn url_display_and_internal_tab_icons() {
+    use crate::ui::icons::IconKind;
+    use crate::ui::sidebar::internal_tab_icon;
+    use crate::ui::url_bar::format_display_url;
+
+    assert_eq!(format_display_url("https://www.google.com/webhp?hl=en"), "www.google.com");
+    assert_eq!(format_display_url("https://github.com/org/repo"), "github.com");
+    assert_eq!(format_display_url("browser://settings"), "browser://settings");
+
+    assert_eq!(internal_tab_icon(""), IconKind::Plus);
+    assert_eq!(internal_tab_icon("browser://settings"), IconKind::Gear);
+    assert_eq!(internal_tab_icon("browser://bookmarks"), IconKind::Star);
+    assert_eq!(internal_tab_icon("browser://history"), IconKind::Clock);
+    assert_eq!(internal_tab_icon("browser://downloads"), IconKind::Download);
 }

@@ -21,8 +21,8 @@ use crate::theme::{
 use crate::ui::icons::{self, IconKind};
 use crate::ui::internal_pages::parse_internal_url;
 use crate::ui::sidebar::{
-    morphing_menu_button, nav_icon_button, nav_icon_button_colored, reload_icon_button,
-    show_browser_menu, show_tab_context_menu, show_window_controls,
+    internal_tab_icon, morphing_menu_button, nav_icon_button, nav_icon_button_colored,
+    reload_icon_button, show_browser_menu, show_tab_context_menu, show_window_controls,
 };
 use crate::ui::url_bar::{show_bookmarks_bar, show_url_bar};
 use crate::ui::{ClosingTabAnim, SidebarAnimState, TabContextMenu, UiAction};
@@ -145,20 +145,25 @@ pub fn show_topbar(
                         actions.push(UiAction::NavigateUrl(target));
                     }
 
-                    // Center the rounded URL pill with draggable margins on either side.
+                    // Center the rounded URL pill strictly on the window's horizontal center.
                     let active_dl = downloads.iter().any(|d| d.state == DownloadState::InProgress);
                     let right_reserve = if is_fullscreen { 66.0 } else { 154.0 };
-                    let left_used = (ui.cursor().left() - row_rect.left()).max(0.0);
-                    let middle_w = (row_rect.width() - left_used - right_reserve - 16.0).max(160.0);
+                    let left_end = ui.cursor().left();
+                    let right_start = (row_rect.right() - right_reserve).max(left_end + 8.0);
+                    let max_url_w = (right_start - left_end - 16.0).max(160.0);
                     let url_w = if config.wide_address_bar {
-                        middle_w
+                        max_url_w
                     } else {
-                        middle_w.min(620.0)
+                        max_url_w.min(620.0)
                     };
-                    let lead_gap = ((middle_w - url_w) * 0.5).max(8.0);
+                    let desired_left = (row_rect.center().x - url_w * 0.5).round();
+                    let clamped_left = desired_left
+                        .max(left_end + 8.0)
+                        .min((right_start - url_w - 8.0).max(left_end + 8.0));
+                    let lead_gap = (clamped_left - left_end).max(0.0);
                     if lead_gap > 4.0 {
                         let drag_rect = Rect::from_min_size(
-                            pos2(ui.cursor().left(), row_rect.top()),
+                            pos2(left_end, row_rect.top()),
                             Vec2::new(lead_gap, row_rect.height()),
                         );
                         let drag_resp = ui.interact(
@@ -384,8 +389,9 @@ fn show_horizontal_tab_strip(
 
                             let icon_center = pos2((rect.left() + 14.0).round(), rect.center().y.round());
                             let is_discarded = tab.lifecycle == TabLifecycle::Discarded;
+                            let fallback_icon = internal_tab_icon(&tab.url);
                             if is_discarded {
-                                icons::paint(ui, icon_center, IconKind::Globe, p.text_discarded);
+                                icons::paint_sized(ui.painter(), icon_center, fallback_icon, 14.0, p.text_discarded);
                             } else if tab.protection.is_muted {
                                 icons::paint(ui, icon_center, IconKind::VolumeOff, p.text_secondary);
                             } else if tab.protection.playing_audio {
@@ -406,10 +412,10 @@ fn show_horizontal_tab_strip(
                                         Color32::WHITE,
                                     );
                                 } else {
-                                    icons::paint(ui, icon_center, IconKind::Globe, p.text_secondary);
+                                    icons::paint(ui, icon_center, fallback_icon, p.text_secondary);
                                 }
                             } else {
-                                icons::paint(ui, icon_center, IconKind::Globe, p.text_secondary);
+                                icons::paint_sized(ui.painter(), icon_center, fallback_icon, 14.0, p.text_secondary);
                             }
 
                             let title_color = if is_discarded {

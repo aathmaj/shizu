@@ -111,8 +111,9 @@ pub fn show_viewport(
 
         if let (Some(tex_id), Some(tab)) = (cef_texture, active_tab) {
             if !tab.url.is_empty() && !tab.is_discarded() {
-                let (rect, resp) =
+                let (raw_rect, resp) =
                     ui.allocate_exact_size(avail_rect.size(), Sense::click_and_drag());
+                let rect = raw_rect.round();
                 ui.put(
                     rect,
                     egui::Image::new((tex_id, rect.size())).corner_radius(card_radius),
@@ -147,7 +148,7 @@ pub fn show_viewport(
 
                 if tab.url.is_empty() {
                     if let Some(tex) = shizu_logo_texture(ui.ctx()) {
-                        let size = Vec2::splat(52.0);
+                        let size = Vec2::splat(56.0);
                         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                         ui.painter().image(
                             tex.id(),
@@ -159,16 +160,128 @@ pub fn show_viewport(
                     }
                     ui.label(
                         RichText::new("Shizu")
-                            .size(22.0)
+                            .size(26.0)
                             .strong()
                             .color(p.text_primary),
                     );
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new("Press Ctrl+L to search or enter a URL")
-                            .size(13.0)
-                            .color(p.text_secondary),
+                    ui.add_space(18.0);
+
+                    // Clean centered New Tab search pill (clicking focuses the URL bar)
+                    let pill_w = (ui.available_width() - 64.0).clamp(260.0, 520.0);
+                    let (pill_rect, pill_resp) =
+                        ui.allocate_exact_size(Vec2::new(pill_w, 42.0), Sense::click());
+                    let pill_bg = if pill_resp.hovered() {
+                        p.surface_hover
+                    } else {
+                        p.surface_elevated
+                    };
+                    ui.painter().rect(
+                        pill_rect,
+                        CornerRadius::same(21),
+                        pill_bg,
+                        Stroke::new(1.0, if pill_resp.hovered() { p.border_contrast } else { p.border }),
+                        egui::StrokeKind::Inside,
                     );
+                    crate::ui::icons::paint_sized(
+                        ui.painter(),
+                        pos2((pill_rect.left() + 20.0).round(), pill_rect.center().y.round()),
+                        crate::ui::icons::IconKind::Search,
+                        16.0,
+                        p.text_secondary,
+                    );
+                    ui.painter().text(
+                        pos2((pill_rect.left() + 40.0).round(), pill_rect.center().y.round()),
+                        Align2::LEFT_CENTER,
+                        "Search or enter address",
+                        egui::FontId::proportional(13.5),
+                        p.text_secondary,
+                    );
+                    if pill_resp.clicked() {
+                        ui.ctx().memory_mut(|m| m.request_focus(Id::unique("compact_url_pill")));
+                    }
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new("Press Ctrl+L to focus URL bar")
+                            .size(11.5)
+                            .color(p.text_discarded),
+                    );
+
+                    // Subtle bottom-right Customize button (opens gradient/layout popover)
+                    let cust_id = Id::unique("newtab_customize_open");
+                    let mut cust_open = ui.ctx().data(|d| d.get_temp::<bool>(cust_id).unwrap_or(false));
+                    let card_rect = ui.ctx().content_rect();
+                    let btn_rect = Rect::from_center_size(
+                        pos2(card_rect.right() - 32.0, card_rect.bottom() - 32.0),
+                        Vec2::splat(34.0),
+                    );
+                    let btn_resp = ui.interact(btn_rect, Id::unique("newtab_cust_btn"), Sense::click());
+                    ui.painter().circle_filled(
+                        btn_rect.center(),
+                        16.0,
+                        if btn_resp.hovered() || cust_open { p.surface_active } else { p.surface_elevated },
+                    );
+                    crate::ui::icons::paint_sized(
+                        ui.painter(),
+                        btn_rect.center(),
+                        crate::ui::icons::IconKind::Sliders,
+                        15.0,
+                        if btn_resp.hovered() || cust_open { p.text_primary } else { p.text_secondary },
+                    );
+                    if btn_resp.on_hover_text("Customize New Tab").clicked() {
+                        cust_open = !cust_open;
+                        ui.ctx().data_mut(|d| d.insert_temp(cust_id, cust_open));
+                    }
+                    if cust_open {
+                        Area::new(Id::unique("newtab_cust_panel"))
+                            .order(Order::Foreground)
+                            .fixed_pos(pos2(btn_rect.right(), btn_rect.top() - 8.0))
+                            .pivot(Align2::RIGHT_BOTTOM)
+                            .show(ui.ctx(), |ui| {
+                                Frame::new()
+                                    .fill(p.popover_bg)
+                                    .stroke(Stroke::new(1.0, p.border_contrast))
+                                    .corner_radius(CornerRadius::same(MODAL_RADIUS))
+                                    .inner_margin(Margin::same(14))
+                                    .show(ui, |ui| {
+                                        ui.set_width(210.0);
+                                        ui.label(RichText::new("Appearance").size(13.0).strong().color(p.text_primary));
+                                        ui.add_space(8.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                                            for &g in crate::config::GradientTheme::ALL {
+                                                let [c0, _, c2] = g.swatch();
+                                                let (sr, sresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                                                ui.painter().circle_filled(
+                                                    sr.center(),
+                                                    10.0,
+                                                    Color32::from_rgb(
+                                                        ((c0[0] as u16 + c2[0] as u16) / 2) as u8,
+                                                        ((c0[1] as u16 + c2[1] as u16) / 2) as u8,
+                                                        ((c0[2] as u16 + c2[2] as u16) / 2) as u8,
+                                                    ),
+                                                );
+                                                if config.gradient_theme == g {
+                                                    ui.painter().circle_stroke(sr.center(), 10.5, Stroke::new(1.8, p.accent));
+                                                }
+                                                if sresp.on_hover_text(g.label()).clicked() {
+                                                    actions.push(UiAction::SetGradientTheme(g));
+                                                }
+                                            }
+                                        });
+                                        ui.add_space(10.0);
+                                        if ui.add(
+                                            Button::new(RichText::new("Manage more settings").size(12.0).color(p.accent))
+                                                .fill(Color32::TRANSPARENT),
+                                        ).clicked() {
+                                            ui.ctx().data_mut(|d| d.insert_temp(cust_id, false));
+                                            actions.push(UiAction::OpenInternal {
+                                                url: "browser://settings",
+                                                title: "Settings",
+                                            });
+                                        }
+                                    });
+                            });
+                    }
                     return;
                 }
 

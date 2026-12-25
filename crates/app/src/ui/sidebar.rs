@@ -1016,8 +1016,14 @@ fn show_tab_row(
         lerp_color(p.text_secondary, p.text_primary, active_t.max(hover_t * 0.6))
     };
 
+    let fallback_icon = internal_tab_icon(&tab.url);
+    let fallback_color = if is_discarded {
+        p.text_discarded
+    } else {
+        lerp_color(p.text_secondary, p.text_primary, active_t)
+    };
     if is_discarded {
-        icons::paint_sized(ui.painter(), icon_center, IconKind::Globe, 14.0, p.text_discarded);
+        icons::paint_sized(ui.painter(), icon_center, fallback_icon, 14.0, fallback_color);
     } else if tab.protection.is_muted {
         icons::paint(ui, icon_center, IconKind::VolumeOff, p.text_secondary);
     } else if tab.protection.playing_audio {
@@ -1035,10 +1041,10 @@ fn show_tab_row(
                 Color32::WHITE,
             );
         } else {
-            icons::paint(ui, icon_center, IconKind::Globe, p.text_secondary);
+            icons::paint(ui, icon_center, fallback_icon, fallback_color);
         }
     } else {
-        icons::paint(ui, icon_center, IconKind::Globe, p.text_secondary);
+        icons::paint_sized(ui.painter(), icon_center, fallback_icon, 14.0, fallback_color);
     }
 
     let title_left = rect.left() + 28.0;
@@ -1724,6 +1730,25 @@ fn show_traffic_light_dots(ui: &mut Ui, p: &Palette, actions: &mut Vec<UiAction>
                 WindowControlKind::Maximize => actions.push(UiAction::ToggleMaximizeWindow),
             }
         }
+    }
+}
+
+/// Returns a distinct Phosphor icon for blank New Tab and `browser://*` internal pages.
+#[must_use]
+pub(crate) fn internal_tab_icon(url: &str) -> IconKind {
+    if url.trim().is_empty() {
+        return IconKind::Plus;
+    }
+    match parse_internal_url(url) {
+        Some(crate::ui::internal_pages::InternalPage::Settings) => IconKind::Gear,
+        Some(crate::ui::internal_pages::InternalPage::Bookmarks) => IconKind::Star,
+        Some(crate::ui::internal_pages::InternalPage::History) => IconKind::Clock,
+        Some(crate::ui::internal_pages::InternalPage::Downloads) => IconKind::Download,
+        Some(crate::ui::internal_pages::InternalPage::Discards) => IconKind::Cpu,
+        Some(crate::ui::internal_pages::InternalPage::Gpu) => IconKind::Cpu,
+        Some(crate::ui::internal_pages::InternalPage::About) => IconKind::Info,
+        Some(crate::ui::internal_pages::InternalPage::Invaders) => IconKind::Cpu,
+        None => IconKind::Globe,
     }
 }
 
