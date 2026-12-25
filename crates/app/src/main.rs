@@ -763,7 +763,26 @@ impl BrowserApp {
                 }
                 UiAction::NewTab => {
                     let ws = self.state.active_workspace_id();
-                    self.state.open_tab(ws, "New Tab", "", true);
+                    // Reuse an already-open blank New Tab instead of stacking duplicates.
+                    let active_is_blank = self
+                        .state
+                        .active_tab_id()
+                        .and_then(|id| self.state.tab(id))
+                        .is_some_and(|t| t.url.is_empty());
+                    if !active_is_blank {
+                        let existing_blank = self
+                            .state
+                            .active_workspace()
+                            .tab_ids
+                            .iter()
+                            .copied()
+                            .find(|id| self.state.tab(*id).is_some_and(|t| t.url.is_empty()));
+                        if let Some(blank_id) = existing_blank {
+                            self.state.activate_tab(blank_id);
+                        } else {
+                            self.state.open_tab(ws, "New Tab", "", true);
+                        }
+                    }
                     self.sync_url_draft();
                     self.activate_cef_for_current_tab();
                     self.focus_url_bar();

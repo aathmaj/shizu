@@ -455,17 +455,27 @@ pub fn show_vertical_tab_rail(
 
                         if let Some(drag_id) = anim.dragging_tab {
                             ui.ctx().request_repaint();
-                            if let Some(py) = pointer_y {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                            let pointer_pos = ui.input(|i| i.pointer.interact_pos());
+                            let rail_rect = ui.max_rect();
+                            if let Some(pt) = pointer_pos {
                                 if let Some(dtab) = state.tab(drag_id) {
-                                    let rail_w = ui.available_width();
-                                    let ghost_rect = Rect::from_min_size(
-                                        pos2(ui.max_rect().left(), (py - TAB_ROW_HEIGHT * 0.5).round()),
-                                        Vec2::new(rail_w, TAB_ROW_HEIGHT),
+                                    let ghost_w = (rail_rect.width()).clamp(150.0, 220.0);
+                                    let ghost_rect = Rect::from_center_size(
+                                        pos2(pt.x.round(), pt.y.round()),
+                                        Vec2::new(ghost_w, TAB_ROW_HEIGHT),
                                     );
                                     let fg = ui.ctx().layer_painter(egui::LayerId::new(
                                         Order::Tooltip,
                                         Id::unique("vrail_drag_ghost"),
                                     ));
+                                    // Soft lifted drop shadow under the floating tab card
+                                    let shadow_rect = ghost_rect.translate(Vec2::new(0.0, 4.0));
+                                    fg.rect_filled(
+                                        shadow_rect,
+                                        CornerRadius::same(CHROME_RADIUS),
+                                        Color32::from_rgba_unmultiplied(0, 0, 0, 90),
+                                    );
                                     fg.rect(
                                         ghost_rect,
                                         CornerRadius::same(CHROME_RADIUS),
@@ -481,32 +491,47 @@ pub fn show_vertical_tab_rail(
                                         14.0,
                                         p.text_primary,
                                     );
-                                    fg.text(
-                                        pos2(ghost_rect.left() + 28.0, ghost_rect.center().y),
-                                        Align2::LEFT_CENTER,
-                                        &dtab.title,
+                                    let title_clip = Rect::from_min_size(
+                                        pos2(ghost_rect.left() + 28.0, ghost_rect.top()),
+                                        Vec2::new((ghost_rect.width() - 36.0).max(20.0), ghost_rect.height()),
+                                    );
+                                    let galley = fg.layout_no_wrap(
+                                        dtab.title.clone(),
                                         FontId::proportional(13.0),
                                         p.text_primary,
                                     );
+                                    let tpos = pos2(
+                                        ghost_rect.left() + 28.0,
+                                        (ghost_rect.center().y - galley.size().y * 0.5).round(),
+                                    );
+                                    fg.with_clip_rect(title_clip).galley(tpos, galley, p.text_primary);
                                 }
                             }
-                            if let Some((target_idx, line_y, left, right)) = drop_target {
-                                ui.painter().line_segment(
-                                    [pos2(left, line_y.round()), pos2(right, line_y.round())],
-                                    Stroke::new(2.0, p.accent),
-                                );
-                                if ui.input(|i| i.pointer.primary_released()) {
-                                    let adjusted = match drag_from_idx {
-                                        Some(from) if target_idx > from => target_idx - 1,
-                                        _ => target_idx,
-                                    };
-                                    actions.push(UiAction::ReorderTab {
-                                        tab_id: drag_id,
-                                        target_index: adjusted,
-                                    });
+                            let inside_rail = pointer_pos.is_some_and(|pt| {
+                                pt.x >= rail_rect.left() - 24.0 && pt.x <= rail_rect.right() + 24.0
+                            });
+                            if inside_rail {
+                                if let Some((target_idx, line_y, left, right)) = drop_target {
+                                    ui.painter().line_segment(
+                                        [pos2(left, line_y.round()), pos2(right, line_y.round())],
+                                        Stroke::new(2.0, p.accent),
+                                    );
+                                    if ui.input(|i| i.pointer.primary_released()) {
+                                        let adjusted = match drag_from_idx {
+                                            Some(from) if target_idx > from => target_idx - 1,
+                                            _ => target_idx,
+                                        };
+                                        actions.push(UiAction::ReorderTab {
+                                            tab_id: drag_id,
+                                            target_index: adjusted,
+                                        });
+                                        anim.dragging_tab = None;
+                                    }
+                                } else if ui.input(|i| i.pointer.primary_released()) {
                                     anim.dragging_tab = None;
                                 }
                             } else if ui.input(|i| i.pointer.primary_released()) {
+                                // Released outside rail — snap back cleanly without dropping the tab.
                                 anim.dragging_tab = None;
                             }
                         }
