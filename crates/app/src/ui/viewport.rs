@@ -173,15 +173,8 @@ pub fn show_viewport(
                             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                             Color32::WHITE,
                         );
-                        ui.add_space(16.0);
+                        ui.add_space(20.0);
                     }
-                    ui.label(
-                        RichText::new("Shizu")
-                            .size(28.0)
-                            .strong()
-                            .color(p.text_primary),
-                    );
-                    ui.add_space(20.0);
 
                     // Clean centered New Tab search pill (clicking focuses the URL bar)
                     let pill_w = (ui.available_width() - 64.0).clamp(260.0, 520.0);
