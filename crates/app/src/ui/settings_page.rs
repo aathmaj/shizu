@@ -191,7 +191,7 @@ pub fn show_settings_page(
                                 ui.add_space(2.0);
                             }
 
-                            let remaining = (ui.available_height() - 28.0).max(16.0);
+                            let remaining = (ui.available_height() - 16.0).max(12.0);
                             ui.add_space(remaining);
                             ui.label(
                                 RichText::new("v0.1.0 · CEF 158.0.7")
