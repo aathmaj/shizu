@@ -72,12 +72,6 @@ pub fn show_sidebar(
         .show_separator_line(false)
         .frame(frame)
         .show(ui, |ui| {
-            let rect = ui.max_rect();
-            ui.painter().line_segment(
-                [pos2(rect.right().round(), rect.top()), pos2(rect.right().round(), rect.bottom())],
-                Stroke::new(1.0, p.border),
-            );
-
             if is_collapsed_visual {
                 show_collapsed_sidebar(ui, state, &p, menu_open, anim, actions);
             } else {
@@ -143,35 +137,24 @@ fn show_expanded_sidebar(
     anim: &mut SidebarAnimState,
     actions: &mut Vec<UiAction>,
 ) {
-    // 1. Tight unified top chrome row (nav controls + drag region + sidebar/menu + window controls)
+    // 1. Slim Zen-style top row: muted window-control dots left, nav icons right, drag gap between
     let is_fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), NAV_ROW_HEIGHT),
         Layout::left_to_right(Align::Center),
         |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().item_spacing.x = 6.0;
             let row_rect = ui.max_rect();
-            if nav_icon_button(ui, p, "back", "Back (Alt+Left)", IconKind::ArrowLeft).clicked() {
-                actions.push(UiAction::Back);
-            }
-            if nav_icon_button(ui, p, "fwd", "Forward (Alt+Right)", IconKind::ArrowRight).clicked() {
-                actions.push(UiAction::Forward);
-            }
-            let active_loading = state
-                .active_tab_id()
-                .and_then(|id| state.tab(id))
-                .is_some_and(|t| t.protection.is_loading);
-            if reload_icon_button(ui, p, "reload", active_loading).clicked() {
-                actions.push(UiAction::Reload);
+            if !is_fullscreen {
+                show_traffic_light_dots(ui, p, actions);
             }
 
-            // Quiet drag handle on the empty middle band (clear of button hitboxes).
-            let left_buttons_end = ui.cursor().left();
-            let right_reserve = if is_fullscreen { 54.0 } else { 126.0 };
-            let drag_right = (row_rect.right() - right_reserve).max(left_buttons_end);
-            if drag_right > left_buttons_end + 4.0 {
+            let left_end = ui.cursor().left();
+            let right_reserve = 114.0;
+            let drag_right = (row_rect.right() - right_reserve).max(left_end);
+            if drag_right > left_end + 4.0 {
                 let drag_rect = Rect::from_min_max(
-                    pos2(left_buttons_end, row_rect.top()),
+                    pos2(left_end, row_rect.top()),
                     pos2(drag_right, row_rect.bottom()),
                 );
                 let drag_resp = ui.interact(
@@ -189,14 +172,21 @@ fn show_expanded_sidebar(
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 1.0;
-                if !is_fullscreen {
-                    show_window_controls(ui, p, actions);
+                let active_loading = state
+                    .active_tab_id()
+                    .and_then(|id| state.tab(id))
+                    .is_some_and(|t| t.protection.is_loading);
+                if reload_icon_button(ui, p, "reload", active_loading).clicked() {
+                    actions.push(UiAction::Reload);
                 }
-                if morphing_menu_button(ui, p, "browser_menu", *menu_open).clicked() {
-                    *menu_open = !*menu_open;
-                    if *menu_open {
-                        anim.menu_opened_at = Some(Instant::now());
-                    }
+                if nav_icon_button(ui, p, "fwd", "Forward (Alt+Right)", IconKind::ArrowRight)
+                    .clicked()
+                {
+                    actions.push(UiAction::Forward);
+                }
+                if nav_icon_button(ui, p, "back", "Back (Alt+Left)", IconKind::ArrowLeft).clicked()
+                {
+                    actions.push(UiAction::Back);
                 }
                 if nav_icon_button(
                     ui,
@@ -247,17 +237,12 @@ fn show_expanded_sidebar(
 
     ui.add_space(SPACING_SECTION);
 
-    // 4. Clean evenly-spaced workspace switcher + "+ New Tab"
+    // 4. Quiet workspace header (tabs come next, "+ New Tab" right below tabs like Zen)
     show_workspace_switcher(ui, state, p, actions);
-    ui.add_space(SPACING_SECTION);
-    if new_tab_button(ui, p).clicked() {
-        actions.push(UiAction::NewTab);
-    }
+    ui.add_space(4.0);
 
-    ui.add_space(SPACING_SECTION);
-
-    // 5. Scrollable vertical tab rows + drag-to-reorder + closing shrink/fade animations
-    let scroll_height = (ui.available_height() - FOOTER_HEIGHT - 8.0).max(40.0);
+    // 5. Scrollable vertical tab rows + "+ New Tab" below tabs + closing shrink/fade animations
+    let scroll_height = (ui.available_height() - FOOTER_HEIGHT - 6.0).max(40.0);
     ui.allocate_ui(Vec2::new(ui.available_width(), scroll_height), |ui| {
         ScrollArea::vertical()
             .id_salt(Id::unique("tab_list_scroll"))
@@ -333,14 +318,17 @@ fn show_expanded_sidebar(
                     show_closing_tab_fade(ui, p, closing);
                     ui.add_space(2.0);
                 }
+
+                ui.add_space(2.0);
+                if new_tab_button(ui, p).clicked() {
+                    actions.push(UiAction::NewTab);
+                }
             });
     });
 
-    // 6. Bottom utility strip pinned to bottom of sidebar
-    ui.add_space(4.0);
-    draw_hairline(ui, p);
+    // 6. Quiet bottom utility strip pinned to bottom of sidebar (no harsh horizontal line)
     ui.add_space(2.0);
-    show_sidebar_footer(ui, state, downloads, p, actions);
+    show_sidebar_footer(ui, state, downloads, p, menu_open, anim, actions);
 }
 
 fn show_sidebar_footer(
@@ -348,6 +336,8 @@ fn show_sidebar_footer(
     state: &BrowserState,
     downloads: &[DownloadEntry],
     p: &Palette,
+    menu_open: &mut bool,
+    anim: &mut SidebarAnimState,
     actions: &mut Vec<UiAction>,
 ) {
     let active_dl = downloads.iter().any(|d| d.state == DownloadState::InProgress);
@@ -364,6 +354,12 @@ fn show_sidebar_footer(
                     url: "browser://settings",
                     title: "Settings",
                 });
+            }
+            if morphing_menu_button(ui, p, "browser_menu", *menu_open).clicked() {
+                *menu_open = !*menu_open;
+                if *menu_open {
+                    anim.menu_opened_at = Some(Instant::now());
+                }
             }
 
             // Center workspace indicator dots
@@ -1485,6 +1481,44 @@ enum WindowControlKind {
     Minimize,
     Maximize,
     Close,
+}
+
+/// Renders muted Zen-style traffic-light window dots on the top-left of the sidebar.
+/// Subtle dark circles at rest; warm color tint + glyph appears cleanly on hover.
+fn show_traffic_light_dots(ui: &mut Ui, p: &Palette, actions: &mut Vec<UiAction>) {
+    let dots = [
+        (WindowControlKind::Close, "Close", Color32::from_rgb(0xE0, 0x62, 0x5A), IconKind::Close),
+        (WindowControlKind::Minimize, "Minimize", Color32::from_rgb(0xDF, 0xA8, 0x4A), IconKind::Minimize),
+        (WindowControlKind::Maximize, "Maximize / Restore", Color32::from_rgb(0x5E, 0xB8, 0x6A), IconKind::Maximize),
+    ];
+    let group_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(48.0, 20.0));
+    let group_hovered = ui
+        .input(|i| i.pointer.hover_pos().is_some_and(|pt| group_rect.contains(pt)));
+    for (kind, tip, hover_col, glyph) in dots {
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(12.0, 12.0), Sense::click());
+        let bg = if group_hovered || resp.hovered() {
+            hover_col
+        } else {
+            Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, if p.is_dark { 28 } else { 42 })
+        };
+        ui.painter().circle_filled(rect.center(), 5.5, bg);
+        if resp.hovered() {
+            icons::paint_sized(
+                ui.painter(),
+                rect.center(),
+                glyph,
+                7.5,
+                Color32::from_rgb(0x1E, 0x1A, 0x18),
+            );
+        }
+        if resp.on_hover_text(tip).clicked() {
+            match kind {
+                WindowControlKind::Close => actions.push(UiAction::Quit),
+                WindowControlKind::Minimize => actions.push(UiAction::MinimizeWindow),
+                WindowControlKind::Maximize => actions.push(UiAction::ToggleMaximizeWindow),
+            }
+        }
+    }
 }
 
 /// Renders compact in-window Close / Maximize / Minimize buttons (expects a right-to-left layout).

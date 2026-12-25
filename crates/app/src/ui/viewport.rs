@@ -64,7 +64,7 @@ pub fn show_viewport(
             .stroke(Stroke::NONE)
     } else {
         Frame::new()
-            .fill(p.viewport_bg)
+            .fill(Color32::TRANSPARENT)
             .inner_margin(Margin::same(card_inset))
             .outer_margin(Margin::ZERO)
             .stroke(Stroke::NONE)
@@ -72,6 +72,21 @@ pub fn show_viewport(
     };
 
     let resp = CentralPanel::default().frame(frame).show(ui, |ui| {
+        if !has_opaque_page && !is_fullscreen {
+            let card_rect = ui.max_rect();
+            let scrim = if p.is_dark {
+                Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 26)
+            } else {
+                p.viewport_bg
+            };
+            ui.painter().rect(
+                card_rect,
+                card_radius,
+                scrim,
+                Stroke::new(1.0, p.border),
+                egui::StrokeKind::Inside,
+            );
+        }
         if let Some(page) = internal_page {
             show_internal_page(
                 ui,

@@ -8,8 +8,8 @@ use egui::{
 };
 
 use crate::config::{
-    AccentPreset, BookmarksBarMode, OzonePlatform, SearchEngine, StartupBehavior, TabLayout,
-    ThemeMode, UiConfig,
+    AccentPreset, BookmarksBarMode, GradientTheme, OzonePlatform, SearchEngine, StartupBehavior,
+    TabLayout, ThemeMode, UiConfig,
 };
 use crate::storage::downloads_dir;
 use crate::theme::{lerp_color, Palette};
@@ -562,6 +562,49 @@ fn show_cat_appearance(
                     }
                 });
         });
+        row_divider(ui, p);
+
+        settings_row(
+            ui,
+            p,
+            "Gradient theme",
+            Some("Zen-style multi-stop background wash (zero blur cost)"),
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    for &g in GradientTheme::ALL {
+                        let selected = config.gradient_theme == g;
+                        let [c0, c1, c2] = g.swatch();
+                        let (rect, resp) =
+                            ui.allocate_exact_size(Vec2::new(30.0, 22.0), Sense::click());
+                        let mut mesh = egui::Mesh::default();
+                        mesh.colored_vertex(rect.left_top(), Color32::from_rgb(c0[0], c0[1], c0[2]));
+                        mesh.colored_vertex(rect.right_top(), Color32::from_rgb(c1[0], c1[1], c1[2]));
+                        mesh.colored_vertex(rect.right_bottom(), Color32::from_rgb(c2[0], c2[1], c2[2]));
+                        mesh.colored_vertex(rect.left_bottom(), Color32::from_rgb(c1[0], c1[1], c1[2]));
+                        mesh.add_triangle(0, 1, 2);
+                        mesh.add_triangle(0, 2, 3);
+                        ui.painter().add(mesh);
+                        let stroke_col = if selected {
+                            p.accent
+                        } else if resp.hovered() {
+                            p.border_contrast
+                        } else {
+                            p.border
+                        };
+                        ui.painter().rect_stroke(
+                            rect,
+                            CornerRadius::same(5),
+                            Stroke::new(if selected { 2.0 } else { 1.0 }, stroke_col),
+                            egui::StrokeKind::Inside,
+                        );
+                        if resp.on_hover_text(g.label()).clicked() {
+                            actions.push(UiAction::SetGradientTheme(g));
+                        }
+                    }
+                });
+            },
+        );
         row_divider(ui, p);
 
         settings_row(ui, p, "Accent color", None, |ui| {

@@ -50,6 +50,65 @@ pub enum AccentPreset {
     EvaAmber,
 }
 
+/// Zen-style multi-stop background gradient theme rendered via GPU vertex mesh (zero blur cost).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GradientTheme {
+    /// Warm dusk sepia/amber wash inspired by Zen dark themes.
+    #[default]
+    WarmDusk,
+    /// Soft dusty lavender-slate inspired by Zen muted themes.
+    SlateLavender,
+    /// Cool arctic blue-slate.
+    NordFrost,
+    /// Muted sage-forest green.
+    Moss,
+    /// Deep velvet rosewood.
+    Rosewood,
+    /// Subtle neutral charcoal gradient.
+    Obsidian,
+    /// Flat solid background with no gradient.
+    None,
+}
+
+impl GradientTheme {
+    pub const ALL: &'static [Self] = &[
+        Self::WarmDusk,
+        Self::SlateLavender,
+        Self::NordFrost,
+        Self::Moss,
+        Self::Rosewood,
+        Self::Obsidian,
+        Self::None,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::WarmDusk => "Warm Dusk",
+            Self::SlateLavender => "Slate Lavender",
+            Self::NordFrost => "Nord Frost",
+            Self::Moss => "Moss",
+            Self::Rosewood => "Rosewood",
+            Self::Obsidian => "Obsidian",
+            Self::None => "None (solid)",
+        }
+    }
+
+    /// 3-stop preview colors `[top_left, center, bottom_right]` for Settings swatch chips.
+    #[must_use]
+    pub const fn swatch(self) -> [[u8; 3]; 3] {
+        match self {
+            Self::WarmDusk => [[0x5A, 0x4F, 0x56], [0x6E, 0x45, 0x32], [0x2A, 0x22, 0x24]],
+            Self::SlateLavender => [[0x7F, 0x76, 0x90], [0x6D, 0x67, 0x7E], [0x4E, 0x49, 0x5E]],
+            Self::NordFrost => [[0x42, 0x50, 0x66], [0x2E, 0x39, 0x4A], [0x1C, 0x23, 0x2E]],
+            Self::Moss => [[0x42, 0x52, 0x49], [0x2D, 0x3B, 0x34], [0x1C, 0x25, 0x21]],
+            Self::Rosewood => [[0x62, 0x42, 0x4E], [0x47, 0x2E, 0x39], [0x29, 0x1C, 0x22]],
+            Self::Obsidian => [[0x24, 0x25, 0x2D], [0x18, 0x19, 0x1F], [0x10, 0x11, 0x15]],
+            Self::None => [[0x14, 0x14, 0x18], [0x14, 0x14, 0x18], [0x14, 0x14, 0x18]],
+        }
+    }
+}
+
 /// Tab bar layout mode.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TabLayout {
@@ -191,6 +250,7 @@ pub enum PermissionDecision {
 pub struct UiConfig {
     pub theme: ThemeMode,
     pub accent: AccentPreset,
+    pub gradient_theme: GradientTheme,
     pub tab_layout: TabLayout,
     pub startup_behavior: StartupBehavior,
     pub startup_url: String,
@@ -235,6 +295,7 @@ impl Default for UiConfig {
         Self {
             theme: ThemeMode::PureBlack,
             accent: AccentPreset::Default,
+            gradient_theme: GradientTheme::WarmDusk,
             tab_layout: TabLayout::VerticalSidebar,
             startup_behavior: StartupBehavior::RestoreSession,
             startup_url: String::new(),

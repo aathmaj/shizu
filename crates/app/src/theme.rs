@@ -5,38 +5,38 @@ use std::sync::Arc;
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke, Visuals};
 
-use crate::config::{AccentPreset, ThemeMode};
+use crate::config::{AccentPreset, GradientTheme, ThemeMode};
 
 /// Base 4px layout grid unit.
 pub const BASE_GRID: f32 = 4.0;
 /// 4px uniform gap between Essentials tiles and tab rows.
 pub const SPACING_ITEM: f32 = 4.0;
 /// 8px uniform vertical gap between major sidebar sections.
-pub const SPACING_SECTION: f32 = 8.0;
-/// 6px corner rounding on tabs, toolbar buttons, and inputs.
-pub const CHROME_RADIUS: u8 = 6;
-/// 8px corner rounding on modals, popovers, settings cards, and URL bar.
-pub const MODAL_RADIUS: u8 = 8;
+pub const SPACING_SECTION: f32 = 10.0;
+/// 8px corner rounding on tabs, toolbar buttons, and inputs.
+pub const CHROME_RADIUS: u8 = 8;
+/// 10px corner rounding on modals, popovers, settings cards, and URL bar.
+pub const MODAL_RADIUS: u8 = 10;
 /// 10px corner rounding on the floating live viewport card (0px in fullscreen).
 pub const VIEWPORT_CARD_RADIUS: u8 = 10;
 /// 0px sharp corners for fullscreen edge-to-edge mode.
 #[allow(dead_code)]
 pub const VIEWPORT_RADIUS: u8 = 0;
 
-pub const SIDEBAR_EXPANDED_WIDTH: f32 = 252.0;
+pub const SIDEBAR_EXPANDED_WIDTH: f32 = 236.0;
 pub const SIDEBAR_COLLAPSED_WIDTH: f32 = 54.0;
 pub const SIDEBAR_PADDING: f32 = 10.0;
 
-pub const NAV_ROW_HEIGHT: f32 = 30.0;
+pub const NAV_ROW_HEIGHT: f32 = 28.0;
 pub const TAB_STRIP_HEIGHT: f32 = 34.0;
 pub const NAV_TOOLBAR_HEIGHT: f32 = 38.0;
-pub const URL_PILL_HEIGHT: f32 = 32.0;
+pub const URL_PILL_HEIGHT: f32 = 34.0;
 pub const BOOKMARKS_BAR_HEIGHT: f32 = 28.0;
 #[allow(dead_code)]
 pub const ICON_BUTTON_SIZE: f32 = 26.0;
-pub const ESSENTIAL_HEIGHT: f32 = 38.0;
-pub const TAB_ROW_HEIGHT: f32 = 32.0;
-pub const FOOTER_HEIGHT: f32 = 34.0;
+pub const ESSENTIAL_HEIGHT: f32 = 42.0;
+pub const TAB_ROW_HEIGHT: f32 = 34.0;
+pub const FOOTER_HEIGHT: f32 = 36.0;
 
 /// Color palette for a given `ThemeMode` (translucent ~75% alpha dark chrome for compositor blur).
 #[derive(Copy, Clone, Debug)]
@@ -71,40 +71,35 @@ impl Palette {
         match mode {
             ThemeMode::PureBlack => Self {
                 is_dark: true,
-                clear_rgba: [0.04 * 0.78, 0.04 * 0.78, 0.05 * 0.78, 0.78],
+                clear_rgba: [0.06, 0.05, 0.06, 0.94],
                 sidebar_bg: Color32::TRANSPARENT,
                 viewport_bg: Color32::TRANSPARENT,
-                popover_bg: Color32::from_rgba_unmultiplied(0x16, 0x16, 0x19, 244),
-                surface_elevated: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 15),
-                surface_hover: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 22),
-                surface_active: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 32),
-                border: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 16),
-                border_contrast: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 36),
-                text_primary: Color32::from_rgba_unmultiplied(0xF0, 0xF0, 0xF4, 240),
-                text_secondary: Color32::from_rgba_unmultiplied(0xD0, 0xD0, 0xDA, 185),
-                text_discarded: Color32::from_rgba_unmultiplied(0xB8, 0xB8, 0xC4, 150),
+                popover_bg: Color32::from_rgba_unmultiplied(0x1C, 0x1A, 0x1E, 245),
+                surface_elevated: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 24),
+                surface_hover: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 32),
+                surface_active: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 40),
+                border: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 22),
+                border_contrast: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 48),
+                text_primary: Color32::from_rgba_unmultiplied(0xF6, 0xF4, 0xF2, 242),
+                text_secondary: Color32::from_rgba_unmultiplied(0xE2, 0xDC, 0xD8, 200),
+                text_discarded: Color32::from_rgba_unmultiplied(0xC8, 0xC2, 0xBE, 155),
                 accent,
                 danger: Color32::from_rgb(0xFF, 0x5C, 0x5C),
             },
             ThemeMode::Dark => Self {
                 is_dark: true,
-                clear_rgba: [
-                    (20.0 / 255.0) * 0.78,
-                    (20.0 / 255.0) * 0.78,
-                    (24.0 / 255.0) * 0.78,
-                    0.78,
-                ],
+                clear_rgba: [0.08, 0.08, 0.10, 0.94],
                 sidebar_bg: Color32::TRANSPARENT,
                 viewport_bg: Color32::TRANSPARENT,
-                popover_bg: Color32::from_rgba_unmultiplied(0x1C, 0x1C, 0x22, 244),
-                surface_elevated: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 15),
-                surface_hover: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 22),
-                surface_active: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 32),
-                border: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 16),
-                border_contrast: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 36),
-                text_primary: Color32::from_rgba_unmultiplied(0xF0, 0xF0, 0xF4, 240),
-                text_secondary: Color32::from_rgba_unmultiplied(0xD0, 0xD0, 0xDA, 185),
-                text_discarded: Color32::from_rgba_unmultiplied(0xB8, 0xB8, 0xC4, 150),
+                popover_bg: Color32::from_rgba_unmultiplied(0x20, 0x1E, 0x24, 245),
+                surface_elevated: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 24),
+                surface_hover: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 32),
+                surface_active: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 40),
+                border: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 22),
+                border_contrast: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 48),
+                text_primary: Color32::from_rgba_unmultiplied(0xF6, 0xF4, 0xF2, 242),
+                text_secondary: Color32::from_rgba_unmultiplied(0xE2, 0xDC, 0xD8, 200),
+                text_discarded: Color32::from_rgba_unmultiplied(0xC8, 0xC2, 0xBE, 155),
                 accent,
                 danger: Color32::from_rgb(0xFF, 0x5C, 0x5C),
             },
@@ -152,6 +147,71 @@ impl Palette {
         self.surface_active = Color32::from_rgb(self.surface_active.r(), self.surface_active.g(), self.surface_active.b());
         self
     }
+}
+
+/// Paints a silky Zen-style 3×3 vertex-colored gradient mesh across the full window.
+/// Zero texture allocation, zero blur dependency, and zero idle CPU/GPU cost.
+pub fn paint_zen_gradient(ctx: &egui::Context, gradient: GradientTheme, alpha_override: u8) {
+    if gradient == GradientTheme::None {
+        return;
+    }
+    let rect = ctx.content_rect();
+    if rect.width() < 2.0 || rect.height() < 2.0 {
+        return;
+    }
+    let c = |r: u8, g: u8, b: u8| Color32::from_rgba_unmultiplied(r, g, b, alpha_override);
+    let grid: [[Color32; 3]; 3] = match gradient {
+        GradientTheme::WarmDusk => [
+            [c(0x4F, 0x45, 0x4C), c(0x52, 0x50, 0x62), c(0x47, 0x49, 0x5C)],
+            [c(0x5B, 0x3C, 0x30), c(0x70, 0x4A, 0x37), c(0x4F, 0x3E, 0x39)],
+            [c(0x31, 0x22, 0x21), c(0x3F, 0x2F, 0x2A), c(0x28, 0x24, 0x27)],
+        ],
+        GradientTheme::SlateLavender => [
+            [c(0x76, 0x6E, 0x88), c(0x6D, 0x68, 0x80), c(0x66, 0x62, 0x7A)],
+            [c(0x6A, 0x64, 0x7A), c(0x78, 0x71, 0x89), c(0x62, 0x5D, 0x73)],
+            [c(0x55, 0x50, 0x65), c(0x5C, 0x56, 0x6B), c(0x4D, 0x48, 0x5B)],
+        ],
+        GradientTheme::NordFrost => [
+            [c(0x3F, 0x4D, 0x63), c(0x33, 0x3F, 0x52), c(0x27, 0x32, 0x43)],
+            [c(0x2E, 0x39, 0x4A), c(0x37, 0x45, 0x5A), c(0x23, 0x2D, 0x3C)],
+            [c(0x1D, 0x24, 0x30), c(0x24, 0x2D, 0x3B), c(0x18, 0x1E, 0x28)],
+        ],
+        GradientTheme::Moss => [
+            [c(0x42, 0x53, 0x49), c(0x35, 0x45, 0x3D), c(0x2A, 0x37, 0x31)],
+            [c(0x31, 0x40, 0x38), c(0x3B, 0x4B, 0x42), c(0x26, 0x32, 0x2C)],
+            [c(0x1E, 0x27, 0x23), c(0x25, 0x30, 0x2B), c(0x19, 0x21, 0x1D)],
+        ],
+        GradientTheme::Rosewood => [
+            [c(0x62, 0x42, 0x4D), c(0x50, 0x37, 0x43), c(0x3E, 0x2D, 0x38)],
+            [c(0x4C, 0x30, 0x3B), c(0x5A, 0x3A, 0x45), c(0x36, 0x25, 0x2E)],
+            [c(0x29, 0x1B, 0x21), c(0x32, 0x22, 0x29), c(0x22, 0x17, 0x1D)],
+        ],
+        GradientTheme::Obsidian => [
+            [c(0x26, 0x27, 0x30), c(0x1F, 0x20, 0x27), c(0x19, 0x1A, 0x20)],
+            [c(0x1C, 0x1D, 0x24), c(0x22, 0x23, 0x2B), c(0x16, 0x17, 0x1C)],
+            [c(0x11, 0x12, 0x16), c(0x14, 0x15, 0x1A), c(0x0E, 0x0F, 0x13)],
+        ],
+        GradientTheme::None => unreachable!(),
+    };
+
+    let xs = [rect.left(), rect.center().x, rect.right()];
+    let ys = [rect.top(), rect.center().y, rect.bottom()];
+    let mut mesh = egui::Mesh::default();
+    for (row, &y) in ys.iter().enumerate() {
+        for (col, &x) in xs.iter().enumerate() {
+            mesh.colored_vertex(egui::pos2(x, y), grid[row][col]);
+        }
+    }
+    for row in 0..2u32 {
+        for col in 0..2u32 {
+            let i = row * 3 + col;
+            mesh.add_triangle(i, i + 1, i + 4);
+            mesh.add_triangle(i, i + 4, i + 3);
+        }
+    }
+
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    painter.add(mesh);
 }
 
 /// Applies `egui` visuals for `mode` and `accent` with 90ms finite transitions.

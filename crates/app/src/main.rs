@@ -50,7 +50,7 @@ use storage::{
     Bookmark, DownloadEntry, HistoryEntry, SessionEssential, SessionSnapshot, SessionTab,
     SessionWorkspace,
 };
-use theme::{apply_theme, load_fonts, Palette};
+use theme::{apply_theme, load_fonts, paint_zen_gradient, Palette};
 use ui::internal_pages::{parse_internal_url, InternalPageState};
 use ui::invaders::InvadersGame;
 use ui::sidebar::show_sidebar;
@@ -908,6 +908,10 @@ impl BrowserApp {
                 UiAction::SetAccent(preset) => {
                     self.config.accent = preset;
                     apply_theme(&self.egui_ctx, self.config.theme, self.config.accent);
+                    save_settings(&self.config);
+                }
+                UiAction::SetGradientTheme(gradient) => {
+                    self.config.gradient_theme = gradient;
                     save_settings(&self.config);
                 }
                 UiAction::SetDefaultZoom(pct) => {
@@ -2059,6 +2063,10 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                 let tex_id: Option<TextureId> = None;
 
                 let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
+                    if self.config.theme != config::ThemeMode::Light {
+                        let grad_alpha = if self.config.window_blur { 232 } else { 255 };
+                        paint_zen_gradient(ui.ctx(), self.config.gradient_theme, grad_alpha);
+                    }
                     match self.config.tab_layout {
                         TabLayout::VerticalSidebar => {
                             show_sidebar(

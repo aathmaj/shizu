@@ -16,8 +16,8 @@ use core::{TabId, WorkspaceId};
 use egui::Pos2;
 
 use crate::config::{
-    AccentPreset, BookmarksBarMode, OzonePlatform, SearchEngine, StartupBehavior, TabLayout,
-    ThemeMode,
+    AccentPreset, BookmarksBarMode, GradientTheme, OzonePlatform, SearchEngine, StartupBehavior,
+    TabLayout, ThemeMode,
 };
 
 /// Finite ~140ms tab-close vertical shrink + fade entry.
@@ -182,6 +182,7 @@ pub enum UiAction {
     ToggleBookmarkPinned(String),
     SetTheme(ThemeMode),
     SetAccent(AccentPreset),
+    SetGradientTheme(GradientTheme),
     SetDefaultZoom(i32),
     ToggleCompactMode,
     ToggleWindowBlur,
