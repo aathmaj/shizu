@@ -141,6 +141,7 @@ struct CefShared {
     pending_external_protocols: Vec<String>,
     sampled_grid: Option<[[u8; 3]; 9]>,
     last_sample_at: Option<std::time::Instant>,
+    target_fps: i32,
     next_prompt_id: u64,
     view_width: u32,
     view_height: u32,
@@ -1618,8 +1619,12 @@ impl CefHost {
             runtime_style: RuntimeStyle::ALLOY,
             ..Default::default()
         };
+        let target_fps = {
+            let g = self.shared.inner.lock().unwrap();
+            if g.target_fps > 0 { g.target_fps } else { 144 }
+        };
         let browser_settings = BrowserSettings {
-            windowless_frame_rate: 60,
+            windowless_frame_rate: target_fps,
             ..Default::default()
         };
 
@@ -1677,9 +1682,13 @@ impl CefHost {
             }
         }
         if let Some(next) = next_browser {
+            let fps = {
+                let g = self.shared.inner.lock().unwrap();
+                if g.target_fps > 0 { g.target_fps } else { 144 }
+            };
             if let Some(host) = next.host() {
                 host.was_hidden(0);
-                host.set_windowless_frame_rate(60);
+                host.set_windowless_frame_rate(fps);
                 host.was_resized();
             }
         }
@@ -1952,8 +1961,38 @@ impl CefHost {
         std::mem::take(&mut guard.pending_downloads)
     }
 
+    pub fn set_target_fps(&self, fps: i32) {
+        let clamped = fps.clamp(30, 240);
+        let active_browser = {
+            let mut guard = self.shared.inner.lock().unwrap();
+            if guard.target_fps == clamped {
+                return;
+            }
+            guard.target_fps = clamped;
+            guard
+                .active_tab
+                .and_then(|id| guard.tabs.get(&id).and_then(|tb| tb.browser.clone()))
+        };
+        if let Some(browser) = active_browser {
+            if let Some(host) = browser.host() {
+                host.set_windowless_frame_rate(clamped);
+            }
+        }
+    }
+
     pub fn take_adaptive_grid(&self) -> Option<[[u8; 3]; 9]> {
         self.shared.inner.lock().unwrap().sampled_grid.take()
+    }
+
+    /// Returns a drained `OsrFrame` buffer back to the tab slot so the next `on_paint`
+    /// reuses the same heap allocation instead of reallocating ~8-10 MB every frame.
+    pub fn recycle_frame(&self, tab_id: TabId, frame: OsrFrame) {
+        let mut guard = self.shared.inner.lock().unwrap();
+        if let Some(tb) = guard.tabs.get_mut(&tab_id) {
+            if tb.cached_frame.is_none() {
+                tb.cached_frame = Some(frame);
+            }
+        }
     }
 
     pub fn take_popups(&self) -> Vec<String> {
@@ -2070,7 +2109,7 @@ impl CefHost {
             let is_active = active_tab == Some(tab_id);
             let frame = if is_active && tb.frame_dirty {
                 tb.frame_dirty = false;
-                tb.cached_frame.clone()
+                tb.cached_frame.take()
             } else {
                 None
             };

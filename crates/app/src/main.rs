@@ -332,7 +332,7 @@ impl BrowserApp {
     }
 
     #[cfg(feature = "cef")]
-    fn upload_osr_frame(&mut self, frame: cef_host::OsrFrame) {
+    fn upload_osr_frame(&mut self, frame: &cef_host::OsrFrame) {
         let Some(render_state) = self.painter.render_state() else {
             return;
         };
@@ -580,7 +580,10 @@ impl BrowserApp {
                 self.clear_cef_texture();
             }
         } else if let Some(frame) = frame_to_upload {
-            self.upload_osr_frame(frame);
+            self.upload_osr_frame(&frame);
+            if let (Some(cef), Some(aid)) = (&self.cef_host, active_id) {
+                cef.recycle_frame(aid, frame);
+            }
         }
 
         let mut popup_urls = Vec::new();
@@ -1781,7 +1784,7 @@ impl BrowserApp {
             };
             if let Some((frame, cursor)) = cached {
                 self.webview_cursor = cursor;
-                self.upload_osr_frame(frame);
+                self.upload_osr_frame(&frame);
             } else {
                 self.clear_cef_texture();
             }
@@ -2182,6 +2185,13 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                 scale,
             ) {
                 Ok(host) => {
+                    let detected_fps = window
+                        .current_monitor()
+                        .and_then(|m| m.refresh_rate_millihertz())
+                        .map(|mhz| ((mhz as f32) / 1000.0).round() as i32)
+                        .unwrap_or(144)
+                        .clamp(60, 240);
+                    host.set_target_fps(detected_fps);
                     for ext in &self.config.unpacked_extensions {
                         if std::path::Path::new(ext).join("manifest.json").is_file() {
                             host.load_unpacked_extension(ext);
