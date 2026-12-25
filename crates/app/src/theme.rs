@@ -187,6 +187,85 @@ impl Palette {
     }
 }
 
+/// Converts an RGB color (`0..=255`) to HSL (`h` in `0..360`, `s`/`l` in `0..=1`).
+#[must_use]
+pub fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+    let rf = r as f32 / 255.0;
+    let gf = g as f32 / 255.0;
+    let bf = b as f32 / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let l = (max + min) * 0.5;
+    if (max - min).abs() < 1e-5 {
+        return (0.0, 0.0, l);
+    }
+    let d = max - min;
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
+    let h = if (max - rf).abs() < 1e-5 {
+        ((gf - bf) / d + if gf < bf { 6.0 } else { 0.0 }) * 60.0
+    } else if (max - gf).abs() < 1e-5 {
+        ((bf - rf) / d + 2.0) * 60.0
+    } else {
+        ((rf - gf) / d + 4.0) * 60.0
+    };
+    (h, s, l)
+}
+
+/// Clamps a sampled page RGB color into a legible chrome background range for dark/light mode.
+#[must_use]
+pub fn clamp_adaptive_rgb(rgb: [u8; 3], is_dark: bool) -> [f32; 3] {
+    let (h, s, l) = rgb_to_hsl(rgb[0], rgb[1], rgb[2]);
+    let cs = s.min(0.46);
+    let cl = if is_dark {
+        (0.11 + l * 0.19).clamp(0.11, 0.27)
+    } else {
+        (0.84 + l * 0.10).clamp(0.84, 0.94)
+    };
+    let (r, g, b) = hsl_to_rgb(h, cs, cl);
+    [r as f32, g as f32, b as f32]
+}
+
+/// Paints a smooth 3×3 adaptive gradient mesh using interpolated RGB floats.
+pub fn paint_adaptive_gradient(
+    ctx: &egui::Context,
+    grid_rgb: &[[f32; 3]; 9],
+    alpha_override: u8,
+) {
+    let rect = ctx.content_rect();
+    if rect.width() < 2.0 || rect.height() < 2.0 {
+        return;
+    }
+    let xs = [rect.left(), rect.center().x, rect.right()];
+    let ys = [rect.top(), rect.center().y, rect.bottom()];
+    let mut mesh = egui::Mesh::default();
+    for (row, &y) in ys.iter().enumerate() {
+        for (col, &x) in xs.iter().enumerate() {
+            let rgb = grid_rgb[row * 3 + col];
+            mesh.colored_vertex(
+                egui::pos2(x, y),
+                Color32::from_rgba_unmultiplied(
+                    rgb[0].clamp(0.0, 255.0).round() as u8,
+                    rgb[1].clamp(0.0, 255.0).round() as u8,
+                    rgb[2].clamp(0.0, 255.0).round() as u8,
+                    alpha_override,
+                ),
+            );
+        }
+    }
+    for row in 0..2u32 {
+        for col in 0..2u32 {
+            let i = row * 3 + col;
+            mesh.add_triangle(i, i + 1, i + 4);
+            mesh.add_triangle(i, i + 4, i + 3);
+        }
+    }
+    ctx.layer_painter(egui::LayerId::background()).add(mesh);
+}
+
 /// Converts an HSL color (`h` in `0..360`, `s`/`l` in `0..=1`) to RGB.
 #[must_use]
 pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {

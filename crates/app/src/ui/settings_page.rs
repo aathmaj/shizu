@@ -966,6 +966,20 @@ fn show_cat_appearance(
         );
         row_divider(ui, p);
 
+        // Adaptive gradient toggle (matches chrome gradient smoothly to page colors)
+        settings_row(
+            ui,
+            p,
+            "Adaptive gradient",
+            Some("Smoothly match the chrome gradient to the active webpage's colors (sparse BGRA sampling, zero idle CPU)"),
+            |ui| {
+                if pill_toggle(ui, p, "tog_adaptive_grad", config.adaptive_gradient).clicked() {
+                    actions.push(UiAction::ToggleAdaptiveGradient);
+                }
+            },
+        );
+        row_divider(ui, p);
+
         // Interactive BetterZenGradientPicker-style custom gradient maker
         Frame::new()
             .inner_margin(Margin::symmetric(16, 14))

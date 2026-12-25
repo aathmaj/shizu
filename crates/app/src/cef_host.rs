@@ -139,6 +139,8 @@ struct CefShared {
     pending_jsdialogs: Vec<PendingJsDialog>,
     jsdialog_callbacks: HashMap<u64, JsdialogCallback>,
     pending_external_protocols: Vec<String>,
+    sampled_grid: Option<[[u8; 3]; 9]>,
+    last_sample_at: Option<std::time::Instant>,
     next_prompt_id: u64,
     view_width: u32,
     view_height: u32,
@@ -356,7 +358,17 @@ wrap_render_handler! {
                     }
                     tb.frame_dirty = true;
                 }
-                guard.is_active(self.tab_id)
+                let active = guard.is_active(self.tab_id);
+                if active {
+                    let should_sample = guard
+                        .last_sample_at
+                        .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(280));
+                    if should_sample {
+                        guard.sampled_grid = Some(sample_bgra_grid_3x3(slice, w, h));
+                        guard.last_sample_at = Some(std::time::Instant::now());
+                    }
+                }
+                active
             };
 
             if is_active {
@@ -662,15 +674,21 @@ function injectCss(){
     'ytd-rich-item-renderer:has(ad-slot-renderer)',
     'ytd-rich-item-renderer:has(ytd-display-ad-renderer)',
     'ytd-rich-item-renderer:has(ytd-promoted-sparkles-web-renderer)',
+    'ytd-rich-item-renderer:has(ytd-promoted-video-renderer)',
+    'ytd-rich-item-renderer:has(ytd-ad-inline-playback-meta-block-renderer)',
     'ytd-rich-item-renderer:has(ytd-in-feed-ad-layout-renderer)',
     'ytd-rich-item-renderer:has(ad-badge-view-model)',
+    'ytd-rich-item-renderer:has(feed-nudge-renderer)',
     'ytd-rich-item-renderer:has([aria-label="Sponsored"])',
+    'ytd-rich-item-renderer:has(> #content:empty)',
+    'ytd-rich-item-renderer:empty',
     'ytd-rich-item-renderer[is-ad]',
     'ytd-rich-section-renderer:has(ytd-ad-slot-renderer)',
     'ytd-rich-section-renderer:has(ad-slot-renderer)',
     'ytd-rich-section-renderer:has(ytd-banner-promo-renderer)',
     'ytd-rich-section-renderer:has(ytd-statement-banner-renderer)',
     'ytd-rich-section-renderer:has(ytd-brand-video-shelf-renderer)',
+    'ytd-rich-section-renderer:has(ytd-inline-survey-renderer)',
     'ytd-video-renderer:has(ytd-ad-slot-renderer)',
     'ytd-compact-video-renderer:has(ytd-ad-slot-renderer)',
     'ytd-ad-slot-renderer',
@@ -685,15 +703,25 @@ function injectCss(){
     'ytd-promoted-sparkles-web-renderer',
     'ytd-display-ad-renderer',
     'tp-yt-paper-dialog:has(ytd-enforcement-message-view-model)'
-  ].join(',')+'{display:none!important;}';
+  ].join(',')+'{display:none!important;width:0!important;min-width:0!important;height:0!important;margin:0!important;padding:0!important;flex:0 0 0!important;}';
   (document.head||document.documentElement).appendChild(st);
 }
 function removeAdNodes(){
   try{
     var nodes=document.querySelectorAll(
-      'ytd-rich-item-renderer:has(ytd-ad-slot-renderer,ad-slot-renderer,ytd-display-ad-renderer,ytd-promoted-sparkles-web-renderer,ytd-in-feed-ad-layout-renderer,ad-badge-view-model,[aria-label="Sponsored"]),ytd-rich-item-renderer[is-ad],ytd-rich-section-renderer:has(ytd-ad-slot-renderer,ad-slot-renderer,ytd-banner-promo-renderer,ytd-statement-banner-renderer,ytd-brand-video-shelf-renderer)'
+      'ytd-rich-item-renderer:has(ytd-ad-slot-renderer,ad-slot-renderer,ytd-display-ad-renderer,ytd-promoted-sparkles-web-renderer,ytd-promoted-video-renderer,ytd-ad-inline-playback-meta-block-renderer,ytd-in-feed-ad-layout-renderer,ad-badge-view-model,feed-nudge-renderer,[aria-label="Sponsored"]),ytd-rich-item-renderer[is-ad],ytd-rich-section-renderer:has(ytd-ad-slot-renderer,ad-slot-renderer,ytd-banner-promo-renderer,ytd-statement-banner-renderer,ytd-brand-video-shelf-renderer,ytd-inline-survey-renderer)'
     );
     for(var i=0;i<nodes.length;i++){nodes[i].remove();}
+    var hasGhost=!!document.querySelector('ytd-ghost-grid-renderer');
+    if(!hasGhost){
+      var cards=document.querySelectorAll('ytd-rich-item-renderer');
+      for(var j=0;j<cards.length;j++){
+        var c=cards[j];
+        if(c.offsetWidth>40 && !c.querySelector('ytd-rich-grid-media,ytd-rich-grid-slim-media,yt-lockup-view-model,ytd-reel-item-renderer,ytd-video-renderer,a#thumbnail,img#img')){
+          c.remove();
+        }
+      }
+    }
   }catch(_){}
 }
 function skip(){
@@ -1570,6 +1598,7 @@ impl CefHost {
         let (prev_browser, next_browser, cached) = {
             let mut guard = self.shared.inner.lock().unwrap();
             let prev = guard.active_tab;
+            guard.last_sample_at = None;
             if prev == next_tab {
                 let cached = next_tab.and_then(|id| {
                     guard
@@ -1879,6 +1908,10 @@ impl CefHost {
         std::mem::take(&mut guard.pending_downloads)
     }
 
+    pub fn take_adaptive_grid(&self) -> Option<[[u8; 3]; 9]> {
+        self.shared.inner.lock().unwrap().sampled_grid.take()
+    }
+
     pub fn take_popups(&self) -> Vec<String> {
         let mut guard = self.shared.inner.lock().unwrap();
         std::mem::take(&mut guard.pending_popups)
@@ -2144,6 +2177,52 @@ pub fn winit_key_to_vk(key: &Key) -> i32 {
         }
         _ => 0,
     }
+}
+
+fn sample_bgra_grid_3x3(bgra: &[u8], width: u32, height: u32) -> [[u8; 3]; 9] {
+    let mut out = [[0x1Cu8, 0x1E, 0x24]; 9];
+    if width == 0 || height == 0 || bgra.len() < (width as usize) * (height as usize) * 4 {
+        return out;
+    }
+    let w = width as usize;
+    let h = height as usize;
+    for row in 0..3 {
+        let y_start = (row * h) / 3;
+        let y_end = ((row + 1) * h) / 3;
+        for col in 0..3 {
+            let x_start = (col * w) / 3;
+            let x_end = ((col + 1) * w) / 3;
+            let mut r_sum = 0u64;
+            let mut g_sum = 0u64;
+            let mut b_sum = 0u64;
+            let mut count = 0u64;
+            // Sample 4x4 = 16 sparse points per cell (144 pixels total, ~10us).
+            for sy in 0..4 {
+                let y = y_start + ((y_end - y_start) * (sy * 2 + 1)) / 8;
+                let y = y.min(h - 1);
+                for sx in 0..4 {
+                    let x = x_start + ((x_end - x_start) * (sx * 2 + 1)) / 8;
+                    let x = x.min(w - 1);
+                    let off = (y * w + x) * 4;
+                    let b = bgra[off] as u64;
+                    let g = bgra[off + 1] as u64;
+                    let r = bgra[off + 2] as u64;
+                    r_sum += r;
+                    g_sum += g;
+                    b_sum += b;
+                    count += 1;
+                }
+            }
+            if count > 0 {
+                out[row * 3 + col] = [
+                    (r_sum / count) as u8,
+                    (g_sum / count) as u8,
+                    (b_sum / count) as u8,
+                ];
+            }
+        }
+    }
+    out
 }
 
 fn persistent_profile_dir() -> PathBuf {

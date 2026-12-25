@@ -208,6 +208,7 @@ pub enum UiAction {
     SetTheme(ThemeMode),
     SetAccent(AccentPreset),
     SetGradientTheme(GradientTheme),
+    ToggleAdaptiveGradient,
     UpdateCustomGradient(crate::config::CustomGradient),
     LoadFirefoxTheme(String),
     ClearFirefoxTheme,

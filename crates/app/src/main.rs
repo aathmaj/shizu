@@ -52,7 +52,10 @@ use storage::{
     save_profiles, save_session, save_settings, Bookmark, DownloadEntry, HistoryEntry,
     ProfileInfo, SessionEssential, SessionSnapshot, SessionTab, SessionWorkspace,
 };
-use theme::{apply_theme, load_fonts, paint_zen_gradient_with_custom, Palette};
+use theme::{
+    apply_theme, clamp_adaptive_rgb, load_fonts, paint_adaptive_gradient,
+    paint_zen_gradient_with_custom, Palette,
+};
 use ui::internal_pages::{parse_internal_url, InternalPageState};
 use ui::invaders::InvadersGame;
 use ui::sidebar::{show_sidebar, show_vertical_tab_rail};
@@ -156,6 +159,9 @@ struct BrowserApp {
     menu_open: bool,
     zoom_percent: i32,
     anim: SidebarAnimState,
+    adaptive_current: [[f32; 3]; 9],
+    adaptive_target: Option<[[f32; 3]; 9]>,
+    adaptive_last_tick: Instant,
     next_repaint_at: Option<Instant>,
 
     bookmarks: Vec<Bookmark>,
@@ -274,6 +280,9 @@ impl BrowserApp {
             menu_open: cli.open_menu,
             zoom_percent,
             anim: SidebarAnimState::default(),
+            adaptive_current: [[28.0, 30.0, 36.0]; 9],
+            adaptive_target: None,
+            adaptive_last_tick: Instant::now(),
             next_repaint_at: None,
             bookmarks,
             history: load_history(),
@@ -616,6 +625,16 @@ impl BrowserApp {
             }
             if dl_dirty {
                 save_downloads(&self.downloads);
+            }
+            if let Some(grid) = cef.take_adaptive_grid() {
+                if self.config.adaptive_gradient {
+                    let is_dark = self.config.theme != config::ThemeMode::Light;
+                    let mut clamped = [[0.0f32; 3]; 9];
+                    for (i, rgb) in grid.into_iter().enumerate() {
+                        clamped[i] = clamp_adaptive_rgb(rgb, is_dark);
+                    }
+                    self.adaptive_target = Some(clamped);
+                }
             }
         }
         for url in popup_urls {
@@ -1004,10 +1023,19 @@ impl BrowserApp {
                 }
                 UiAction::SetGradientTheme(gradient) => {
                     self.config.gradient_theme = gradient;
+                    self.config.adaptive_gradient = false;
                     self.config.custom_gradient.enabled = false;
                     save_settings(&self.config);
                 }
+                UiAction::ToggleAdaptiveGradient => {
+                    self.config.adaptive_gradient = !self.config.adaptive_gradient;
+                    if self.config.adaptive_gradient {
+                        self.config.custom_gradient.enabled = false;
+                    }
+                    save_settings(&self.config);
+                }
                 UiAction::UpdateCustomGradient(cg) => {
+                    self.config.adaptive_gradient = false;
                     self.config.custom_gradient = cg;
                     save_settings(&self.config);
                 }
@@ -2252,13 +2280,44 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                 let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
                     if !has_fx_theme && self.config.theme != config::ThemeMode::Light {
                         let grad_alpha = if self.config.window_blur { 232 } else { 255 };
-                        paint_zen_gradient_with_custom(
-                            ui.ctx(),
-                            self.config.gradient_theme,
-                            &self.config.custom_gradient,
-                            self.config.theme != config::ThemeMode::Light,
-                            grad_alpha,
-                        );
+                        let is_web_page = self
+                            .state
+                            .active_tab_id()
+                            .and_then(|id| self.state.tab(id))
+                            .is_some_and(|t| !t.url.is_empty() && parse_internal_url(&t.url).is_none());
+                        if self.config.adaptive_gradient && is_web_page {
+                            if let Some(target) = self.adaptive_target {
+                                let now = Instant::now();
+                                let dt = now
+                                    .duration_since(self.adaptive_last_tick)
+                                    .as_secs_f32()
+                                    .clamp(0.0, 0.08);
+                                self.adaptive_last_tick = now;
+                                let alpha_t = 1.0 - (-dt * 4.5).exp();
+                                let mut max_diff = 0.0f32;
+                                for i in 0..9 {
+                                    for c in 0..3 {
+                                        let diff = target[i][c] - self.adaptive_current[i][c];
+                                        if diff.abs() > max_diff {
+                                            max_diff = diff.abs();
+                                        }
+                                        self.adaptive_current[i][c] += diff * alpha_t;
+                                    }
+                                }
+                                if max_diff > 0.8 {
+                                    ui.ctx().request_repaint();
+                                }
+                            }
+                            paint_adaptive_gradient(ui.ctx(), &self.adaptive_current, grad_alpha);
+                        } else {
+                            paint_zen_gradient_with_custom(
+                                ui.ctx(),
+                                self.config.gradient_theme,
+                                &self.config.custom_gradient,
+                                self.config.theme != config::ThemeMode::Light,
+                                grad_alpha,
+                            );
+                        }
                     }
                     if !is_fullscreen {
                         match self.config.tab_layout {
