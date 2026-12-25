@@ -27,7 +27,7 @@ pub fn show_viewport(
     state: &BrowserState,
     config: &UiConfig,
     adblock: &AdblockEngine,
-    cef_texture: Option<TextureId>,
+    cef_texture: Option<(TextureId, u32, u32)>,
     webview_cursor: CursorIcon,
     is_fullscreen: bool,
     bookmarks: &[Bookmark],
@@ -109,18 +109,34 @@ pub fn show_viewport(
 
         let avail_rect = ui.available_rect_before_wrap();
 
-        if let (Some(tex_id), Some(tab)) = (cef_texture, active_tab) {
+        if let (Some((tex_id, tex_w, tex_h)), Some(tab)) = (cef_texture, active_tab) {
             if !tab.url.is_empty() && !tab.is_discarded() {
                 let (raw_rect, resp) =
                     ui.allocate_exact_size(avail_rect.size(), Sense::click_and_drag());
-                let rect = raw_rect.round();
+                let ppp = ui.ctx().pixels_per_point().max(0.5);
+                let left_px = (raw_rect.left() * ppp).round();
+                let top_px = (raw_rect.top() * ppp).round();
+                let disp_w = (tex_w as f32 / ppp).min(raw_rect.width());
+                let disp_h = (tex_h as f32 / ppp).min(raw_rect.height());
+                let uv_w = (disp_w * ppp / tex_w.max(1) as f32).clamp(0.0, 1.0);
+                let uv_h = (disp_h * ppp / tex_h.max(1) as f32).clamp(0.0, 1.0);
+                let rect = Rect::from_min_size(
+                    pos2(left_px / ppp, top_px / ppp),
+                    Vec2::new(disp_w, disp_h),
+                );
+                let frame_rect = Rect::from_min_max(
+                    pos2(left_px / ppp, top_px / ppp),
+                    pos2((raw_rect.right() * ppp).round() / ppp, (raw_rect.bottom() * ppp).round() / ppp),
+                );
                 ui.put(
                     rect,
-                    egui::Image::new((tex_id, rect.size())).corner_radius(card_radius),
+                    egui::Image::new((tex_id, rect.size()))
+                        .uv(Rect::from_min_max(pos2(0.0, 0.0), pos2(uv_w, uv_h)))
+                        .corner_radius(card_radius),
                 );
                 if !is_fullscreen {
                     ui.painter().rect_stroke(
-                        rect,
+                        frame_rect,
                         card_radius,
                         Stroke::new(1.0, p.border),
                         egui::StrokeKind::Inside,

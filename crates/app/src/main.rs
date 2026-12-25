@@ -350,7 +350,7 @@ impl BrowserApp {
                     renderer.update_egui_texture_from_wgpu_texture(
                         &render_state.device,
                         &view,
-                        wgpu::FilterMode::Nearest,
+                        wgpu::FilterMode::Linear,
                         prev.id,
                     );
                     prev.id
@@ -358,7 +358,7 @@ impl BrowserApp {
                 None => renderer.register_native_texture(
                     &render_state.device,
                     &view,
-                    wgpu::FilterMode::Nearest,
+                    wgpu::FilterMode::Linear,
                 ),
             };
             self.cef_texture = Some(NativeOsrTexture {
@@ -2090,9 +2090,12 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                 let raw_input = egui_state.take_egui_input(&window);
                 let mut actions = Vec::new();
                 #[cfg(feature = "cef")]
-                let tex_id = self.cef_texture.as_ref().map(|t| t.id);
+                let tex_info = self
+                    .cef_texture
+                    .as_ref()
+                    .map(|t| (t.id, t.width, t.height));
                 #[cfg(not(feature = "cef"))]
-                let tex_id: Option<TextureId> = None;
+                let tex_info: Option<(TextureId, u32, u32)> = None;
 
                 let has_fx_theme = self.egui_ctx.data(|d| {
                     d.get_temp::<Arc<fx_theme::FxTheme>>(Id::unique("active_fx_theme"))
@@ -2183,7 +2186,7 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                         &self.state,
                         &self.config,
                         &self.adblock,
-                        tex_id,
+                        tex_info,
                         self.webview_cursor,
                         is_fullscreen,
                         &self.bookmarks,
@@ -2223,8 +2226,12 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                 #[cfg(feature = "cef")]
                 if let Some(cef) = &self.cef_host {
                     let scale = window.scale_factor() as f32;
-                    let w = (self.viewport_rect.width() * scale).round().max(1.0) as u32;
-                    let h = (self.viewport_rect.height() * scale).round().max(1.0) as u32;
+                    let left_px = (self.viewport_rect.left() * scale).round();
+                    let top_px = (self.viewport_rect.top() * scale).round();
+                    let right_px = (self.viewport_rect.right() * scale).round();
+                    let bottom_px = (self.viewport_rect.bottom() * scale).round();
+                    let w = (right_px - left_px).max(1.0) as u32;
+                    let h = (bottom_px - top_px).max(1.0) as u32;
                     cef.resize(w, h, scale);
                 }
 
