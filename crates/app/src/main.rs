@@ -52,7 +52,7 @@ use storage::{
     save_settings, Bookmark, DownloadEntry, HistoryEntry, ProfileInfo, SessionEssential,
     SessionSnapshot, SessionTab, SessionWorkspace,
 };
-use theme::{apply_theme, load_fonts, paint_zen_gradient, Palette};
+use theme::{apply_theme, load_fonts, paint_zen_gradient_with_custom, Palette};
 use ui::internal_pages::{parse_internal_url, InternalPageState};
 use ui::invaders::InvadersGame;
 use ui::sidebar::{show_sidebar, show_vertical_tab_rail};
@@ -995,6 +995,11 @@ impl BrowserApp {
                 }
                 UiAction::SetGradientTheme(gradient) => {
                     self.config.gradient_theme = gradient;
+                    self.config.custom_gradient.enabled = false;
+                    save_settings(&self.config);
+                }
+                UiAction::UpdateCustomGradient(cg) => {
+                    self.config.custom_gradient = cg;
                     save_settings(&self.config);
                 }
                 UiAction::LoadFirefoxTheme(raw_path) => {
@@ -2227,7 +2232,13 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                 let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
                     if !has_fx_theme && self.config.theme != config::ThemeMode::Light {
                         let grad_alpha = if self.config.window_blur { 232 } else { 255 };
-                        paint_zen_gradient(ui.ctx(), self.config.gradient_theme, grad_alpha);
+                        paint_zen_gradient_with_custom(
+                            ui.ctx(),
+                            self.config.gradient_theme,
+                            &self.config.custom_gradient,
+                            self.config.theme != config::ThemeMode::Light,
+                            grad_alpha,
+                        );
                     }
                     if !is_fullscreen {
                         match self.config.tab_layout {

@@ -245,25 +245,27 @@ pub fn show_topbar(
                                 anim.menu_opened_at = Some(Instant::now());
                             }
                         }
-                        if nav_icon_button_colored(
+                        let dl_btn = nav_icon_button_colored(
                             ui,
                             &p,
                             "top_dl_active",
                             if active_dl {
                                 "Downloads (in progress)"
                             } else {
-                                "Downloads (Ctrl+J)"
+                                "Downloads (Ctrl+J for full view)"
                             },
                             IconKind::Download,
-                            active_dl,
-                        )
-                        .clicked()
-                        {
-                            actions.push(UiAction::OpenInternal {
-                                url: "browser://downloads",
-                                title: "Downloads",
-                            });
+                            active_dl || anim.downloads_popover_open,
+                        );
+                        if dl_btn.clicked() {
+                            anim.downloads_popover_open = !anim.downloads_popover_open;
+                            if anim.downloads_popover_open {
+                                anim.extensions_popover_open = false;
+                                anim.extensions_menu_for = None;
+                                *menu_open = false;
+                            }
                         }
+                        anim.downloads_popover_anchor = Some(dl_btn.rect);
                         let ext_btn = nav_icon_button_colored(
                             ui,
                             &p,
@@ -320,6 +322,9 @@ pub fn show_topbar(
 
             if anim.extensions_popover_open {
                 show_extensions_popover(ui, state, config, &p, anim, actions);
+            }
+            if anim.downloads_popover_open {
+                show_downloads_popover(ui, downloads, &p, anim, actions);
             }
 
             // 2. Slim horizontal tab strip below toolbar (only in HorizontalTopBar mode)
@@ -996,5 +1001,259 @@ fn show_extension_popover_row(
             }
         });
         ui.add_space(4.0);
+    }
+}
+
+fn show_downloads_popover(
+    ui: &mut Ui,
+    downloads: &[DownloadEntry],
+    p: &Palette,
+    anim: &mut SidebarAnimState,
+    actions: &mut Vec<UiAction>,
+) {
+    let anchor = anim.downloads_popover_anchor.unwrap_or_else(|| {
+        Rect::from_min_size(
+            pos2(ui.ctx().content_rect().right() - 150.0, 40.0),
+            Vec2::splat(24.0),
+        )
+    });
+    let pop_w = 320.0;
+    let pop_x = (anchor.right() - pop_w)
+        .max(12.0)
+        .min((ui.ctx().content_rect().right() - pop_w - 12.0).max(12.0));
+    let pop_y = anchor.bottom() + 6.0;
+
+    let area_resp = egui::Area::new(Id::unique("downloads_toolbar_popover"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos2(pop_x.round(), pop_y.round()))
+        .show(ui.ctx(), |ui| {
+            Frame::new()
+                .fill(p.popover_bg)
+                .stroke(Stroke::new(1.0, p.border_contrast))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(egui::Margin::ZERO)
+                .shadow(egui::Shadow {
+                    offset: [0, 8],
+                    blur: 22,
+                    spread: 0,
+                    color: Color32::from_black_alpha(115),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(pop_w);
+
+                    // Recent downloads list (up to 5)
+                    Frame::new()
+                        .inner_margin(egui::Margin::symmetric(14, 10))
+                        .show(ui, |ui| {
+                            if downloads.is_empty() {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(4.0);
+                                    let (ir, _) =
+                                        ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                                    crate::ui::icons::paint_sized(
+                                        ui.painter(),
+                                        ir.center(),
+                                        IconKind::Download,
+                                        16.0,
+                                        p.text_discarded,
+                                    );
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        egui::RichText::new("No recent downloads")
+                                            .size(13.0)
+                                            .color(p.text_secondary),
+                                    );
+                                });
+                            } else {
+                                for (idx, dl) in downloads.iter().take(5).enumerate() {
+                                    if idx > 0 {
+                                        ui.add_space(6.0);
+                                    }
+                                    let is_deleted = dl.is_deleted();
+                                    let file_exists =
+                                        dl.state == DownloadState::Completed && !is_deleted;
+                                    let (row_r, row_resp) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width(), 44.0),
+                                        Sense::click(),
+                                    );
+                                    if row_resp.hovered() && file_exists {
+                                        ui.painter().rect_filled(
+                                            row_r,
+                                            CornerRadius::same(8),
+                                            p.surface_hover,
+                                        );
+                                    }
+
+                                    // Left file icon badge
+                                    let badge_r = Rect::from_center_size(
+                                        pos2(row_r.left() + 18.0, row_r.center().y),
+                                        Vec2::splat(30.0),
+                                    );
+                                    ui.painter().rect_filled(
+                                        badge_r,
+                                        CornerRadius::same(7),
+                                        p.surface_elevated,
+                                    );
+                                    crate::ui::icons::paint_sized(
+                                        ui.painter(),
+                                        badge_r.center(),
+                                        IconKind::File,
+                                        17.0,
+                                        if file_exists {
+                                            p.accent
+                                        } else {
+                                            p.text_discarded
+                                        },
+                                    );
+
+                                    // Right folder icon button (when file exists)
+                                    let folder_r = Rect::from_center_size(
+                                        pos2(row_r.right() - 16.0, row_r.center().y),
+                                        Vec2::splat(26.0),
+                                    );
+                                    let mut folder_clicked = false;
+                                    if file_exists {
+                                        let fresp = ui.interact(
+                                            folder_r,
+                                            Id::unique(("dl_pop_dir", dl.id)),
+                                            Sense::click(),
+                                        );
+                                        if fresp.hovered() {
+                                            ui.painter().rect_filled(
+                                                folder_r,
+                                                CornerRadius::same(6),
+                                                p.surface_active,
+                                            );
+                                        }
+                                        crate::ui::icons::paint_sized(
+                                            ui.painter(),
+                                            folder_r.center(),
+                                            IconKind::Folder,
+                                            15.0,
+                                            if fresp.hovered() {
+                                                p.text_primary
+                                            } else {
+                                                p.text_secondary
+                                            },
+                                        );
+                                        if fresp.on_hover_text("Show in folder").clicked() {
+                                            actions.push(UiAction::OpenDownloadFolder(
+                                                dl.path.clone(),
+                                            ));
+                                            folder_clicked = true;
+                                            anim.downloads_popover_open = false;
+                                        }
+                                    }
+
+                                    // Filename + status subtitle
+                                    let text_left = badge_r.right() + 12.0;
+                                    let mut short_name = dl.filename.clone();
+                                    if short_name.chars().count() > 28 {
+                                        short_name = format!(
+                                            "{}...",
+                                            short_name.chars().take(25).collect::<String>()
+                                        );
+                                    }
+                                    ui.painter().text(
+                                        pos2(text_left, row_r.top() + 13.0),
+                                        egui::Align2::LEFT_CENTER,
+                                        short_name,
+                                        egui::FontId::proportional(13.0),
+                                        if is_deleted || dl.state == DownloadState::Canceled {
+                                            p.text_discarded
+                                        } else {
+                                            p.text_primary
+                                        },
+                                    );
+                                    let size_mb = dl.total_bytes.max(dl.received_bytes) as f64
+                                        / (1024.0 * 1024.0);
+                                    let size_str = if size_mb >= 0.1 {
+                                        format!("{size_mb:.1} MB")
+                                    } else {
+                                        format!(
+                                            "{} KB",
+                                            (dl.total_bytes.max(dl.received_bytes) / 1024).max(1)
+                                        )
+                                    };
+                                    let status = match dl.state {
+                                        DownloadState::Completed if is_deleted => {
+                                            "Deleted".to_owned()
+                                        }
+                                        DownloadState::Completed => {
+                                            format!("Completed — {size_str}")
+                                        }
+                                        DownloadState::Canceled => "Canceled".to_owned(),
+                                        DownloadState::InProgress if dl.is_paused => {
+                                            format!("Paused — {:.0}%", dl.percent())
+                                        }
+                                        DownloadState::InProgress => {
+                                            format!("Downloading — {:.0}%", dl.percent())
+                                        }
+                                    };
+                                    ui.painter().text(
+                                        pos2(text_left, row_r.top() + 31.0),
+                                        egui::Align2::LEFT_CENTER,
+                                        status,
+                                        egui::FontId::proportional(11.5),
+                                        p.text_secondary,
+                                    );
+
+                                    if row_resp.clicked() && !folder_clicked && file_exists {
+                                        actions.push(UiAction::OpenDownloadFile(dl.path.clone()));
+                                        anim.downloads_popover_open = false;
+                                    }
+                                }
+                            }
+                        });
+
+                    // Hairline divider
+                    let (sep, _) =
+                        ui.allocate_exact_size(Vec2::new(pop_w, 1.0), Sense::hover());
+                    ui.painter().line_segment(
+                        [pos2(sep.left() + 14.0, sep.center().y), pos2(sep.right() - 14.0, sep.center().y)],
+                        Stroke::new(1.0, p.border),
+                    );
+
+                    // Footer: "Show all downloads"
+                    let (foot_r, foot_resp) =
+                        ui.allocate_exact_size(Vec2::new(pop_w, 42.0), Sense::click());
+                    if foot_resp.hovered() {
+                        ui.painter().rect_filled(
+                            foot_r,
+                            CornerRadius {
+                                nw: 0,
+                                ne: 0,
+                                sw: 14,
+                                se: 14,
+                            },
+                            p.surface_hover,
+                        );
+                    }
+                    ui.painter().text(
+                        pos2(foot_r.left() + 16.0, foot_r.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        "Show all downloads",
+                        egui::FontId::proportional(13.0),
+                        p.text_primary,
+                    );
+                    if foot_resp.clicked() {
+                        anim.downloads_popover_open = false;
+                        actions.push(UiAction::OpenInternal {
+                            url: "browser://downloads",
+                            title: "Downloads",
+                        });
+                    }
+                });
+        });
+
+    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let ptr = ui
+        .input(|i| i.pointer.interact_pos())
+        .unwrap_or(pos2(-999.0, -999.0));
+    let outside_click = ui.input(|i| i.pointer.primary_clicked())
+        && !area_resp.response.rect.contains(ptr)
+        && !anchor.contains(ptr);
+    if esc || outside_click {
+        anim.downloads_popover_open = false;
     }
 }

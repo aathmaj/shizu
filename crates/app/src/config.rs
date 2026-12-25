@@ -109,6 +109,31 @@ impl GradientTheme {
     }
 }
 
+/// Interactive multi-dot custom gradient state inspired by BetterZenGradientPicker.
+/// Stored as integer fixed-point values so `UiConfig` derives `Eq` cleanly.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomGradient {
+    /// Whether the custom gradient overrides the preset `GradientTheme`.
+    pub enabled: bool,
+    /// Up to 6 normalized pad positions `[x, y]` in `0..=1000`.
+    pub dots: Vec<[u16; 2]>,
+    /// Wash intensity / contrast (`0..=100`).
+    pub intensity_pct: u8,
+    /// Rotation angle in degrees (`0..=359`).
+    pub angle_deg: u16,
+}
+
+impl Default for CustomGradient {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            dots: vec![[220, 260], [780, 420], [520, 780]],
+            intensity_pct: 62,
+            angle_deg: 212,
+        }
+    }
+}
+
 /// Tab bar layout mode.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TabLayout {
@@ -483,6 +508,7 @@ pub struct UiConfig {
     pub theme: ThemeMode,
     pub accent: AccentPreset,
     pub gradient_theme: GradientTheme,
+    pub custom_gradient: CustomGradient,
     pub custom_theme_path: String,
     pub tab_layout: TabLayout,
     pub startup_behavior: StartupBehavior,
@@ -535,6 +561,7 @@ impl Default for UiConfig {
             theme: ThemeMode::PureBlack,
             accent: AccentPreset::Default,
             gradient_theme: GradientTheme::WarmDusk,
+            custom_gradient: CustomGradient::default(),
             custom_theme_path: String::new(),
             tab_layout: TabLayout::TopbarWithVerticalTabs,
             startup_behavior: StartupBehavior::RestoreSession,

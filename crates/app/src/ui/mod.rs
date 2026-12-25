@@ -87,6 +87,8 @@ pub struct SidebarAnimState {
     pub extensions_popover_open: bool,
     pub extensions_popover_anchor: Option<egui::Rect>,
     pub extensions_menu_for: Option<String>,
+    pub downloads_popover_open: bool,
+    pub downloads_popover_anchor: Option<egui::Rect>,
 }
 
 impl SidebarAnimState {
@@ -205,6 +207,7 @@ pub enum UiAction {
     SetTheme(ThemeMode),
     SetAccent(AccentPreset),
     SetGradientTheme(GradientTheme),
+    UpdateCustomGradient(crate::config::CustomGradient),
     LoadFirefoxTheme(String),
     ClearFirefoxTheme,
     SetDefaultZoom(i32),

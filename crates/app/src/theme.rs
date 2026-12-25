@@ -187,6 +187,137 @@ impl Palette {
     }
 }
 
+/// Converts an HSL color (`h` in `0..360`, `s`/`l` in `0..=1`) to RGB.
+#[must_use]
+pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {
+    let h = h.rem_euclid(360.0) / 60.0;
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - (h.rem_euclid(2.0) - 1.0).abs());
+    let (r1, g1, b1) = if h < 1.0 {
+        (c, x, 0.0)
+    } else if h < 2.0 {
+        (x, c, 0.0)
+    } else if h < 3.0 {
+        (0.0, c, x)
+    } else if h < 4.0 {
+        (0.0, x, c)
+    } else if h < 5.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    let m = l - c * 0.5;
+    (
+        ((r1 + m).clamp(0.0, 1.0) * 255.0).round() as u8,
+        ((g1 + m).clamp(0.0, 1.0) * 255.0).round() as u8,
+        ((b1 + m).clamp(0.0, 1.0) * 255.0).round() as u8,
+    )
+}
+
+/// Maps a normalized pad coordinate `(u, v)` in `0..=1` to a dot preview color.
+#[must_use]
+pub fn dot_preview_color(u: f32, v: f32) -> Color32 {
+    let dx = u - 0.5;
+    let dy = v - 0.5;
+    let angle = dy.atan2(dx).to_degrees() + 180.0;
+    let dist = (dx * dx + dy * dy).sqrt().mul_add(2.0, 0.0).clamp(0.0, 1.0);
+    let sat = (0.35 + dist * 0.58).clamp(0.0, 1.0);
+    let light = (0.68 - dist * 0.10).clamp(0.45, 0.78);
+    let (r, g, b) = hsl_to_rgb(angle, sat, light);
+    Color32::from_rgb(r, g, b)
+}
+
+/// Maps a normalized pad coordinate `(u, v)` to a chrome gradient background color scaled by intensity.
+#[must_use]
+pub fn dot_chrome_color(u: f32, v: f32, intensity_pct: u8, is_dark: bool, alpha: u8) -> Color32 {
+    let dx = u - 0.5;
+    let dy = v - 0.5;
+    let angle = dy.atan2(dx).to_degrees() + 180.0;
+    let dist = (dx * dx + dy * dy).sqrt().mul_add(2.0, 0.0).clamp(0.0, 1.0);
+    let t = (intensity_pct as f32 / 100.0).clamp(0.0, 1.0);
+    let sat = (0.10 + dist * 0.48) * (0.25 + t * 0.75);
+    let light = if is_dark {
+        0.10 + t * 0.24 - dist * 0.04
+    } else {
+        0.92 - t * 0.18
+    };
+    let (r, g, b) = hsl_to_rgb(angle, sat, light);
+    Color32::from_rgba_unmultiplied(r, g, b, alpha)
+}
+
+/// Paints either the user's custom multi-dot gradient mesh or the preset 3×3 `GradientTheme` mesh.
+pub fn paint_zen_gradient_with_custom(
+    ctx: &egui::Context,
+    gradient: GradientTheme,
+    custom: &crate::config::CustomGradient,
+    is_dark: bool,
+    alpha_override: u8,
+) {
+    if custom.enabled && !custom.dots.is_empty() {
+        let rect = ctx.content_rect();
+        if rect.width() < 2.0 || rect.height() < 2.0 {
+            return;
+        }
+        let rad = (custom.angle_deg as f32).to_radians();
+        let (sin_a, cos_a) = rad.sin_cos();
+
+        let dot_colors: Vec<(f32, f32, [f32; 3])> = custom
+            .dots
+            .iter()
+            .map(|&[ix, iy]| {
+                let u = (ix as f32 / 1000.0).clamp(0.0, 1.0);
+                let v = (iy as f32 / 1000.0).clamp(0.0, 1.0);
+                let col = dot_chrome_color(u, v, custom.intensity_pct, is_dark, alpha_override);
+                // Rotate dot position around center (0.5, 0.5)
+                let rx = (u - 0.5) * cos_a - (v - 0.5) * sin_a + 0.5;
+                let ry = (u - 0.5) * sin_a + (v - 0.5) * cos_a + 0.5;
+                (rx, ry, [col.r() as f32, col.g() as f32, col.b() as f32])
+            })
+            .collect();
+
+        let grid_n = 5usize;
+        let mut mesh = egui::Mesh::default();
+        for row in 0..grid_n {
+            let gy = row as f32 / (grid_n - 1) as f32;
+            let y = rect.top() + gy * rect.height();
+            for col in 0..grid_n {
+                let gx = col as f32 / (grid_n - 1) as f32;
+                let x = rect.left() + gx * rect.width();
+
+                let mut wsum = 0.0f32;
+                let mut rgb = [0.0f32; 3];
+                for &(du, dv, dc) in &dot_colors {
+                    let dx = gx - du;
+                    let dy = gy - dv;
+                    let w = 1.0 / (dx * dx + dy * dy + 0.08);
+                    wsum += w;
+                    rgb[0] += dc[0] * w;
+                    rgb[1] += dc[1] * w;
+                    rgb[2] += dc[2] * w;
+                }
+                let out = Color32::from_rgba_unmultiplied(
+                    (rgb[0] / wsum).clamp(0.0, 255.0).round() as u8,
+                    (rgb[1] / wsum).clamp(0.0, 255.0).round() as u8,
+                    (rgb[2] / wsum).clamp(0.0, 255.0).round() as u8,
+                    alpha_override,
+                );
+                mesh.colored_vertex(egui::pos2(x, y), out);
+            }
+        }
+        for row in 0..(grid_n - 1) as u32 {
+            for col in 0..(grid_n - 1) as u32 {
+                let i = row * grid_n as u32 + col;
+                mesh.add_triangle(i, i + 1, i + 1 + grid_n as u32);
+                mesh.add_triangle(i, i + 1 + grid_n as u32, i + grid_n as u32);
+            }
+        }
+        ctx.layer_painter(egui::LayerId::background()).add(mesh);
+        return;
+    }
+
+    paint_zen_gradient(ctx, gradient, alpha_override);
+}
+
 /// Paints a silky Zen-style 3×3 vertex-colored gradient mesh across the full window.
 /// Zero texture allocation, zero blur dependency, and zero idle CPU/GPU cost.
 pub fn paint_zen_gradient(ctx: &egui::Context, gradient: GradientTheme, alpha_override: u8) {
