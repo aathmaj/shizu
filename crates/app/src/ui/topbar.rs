@@ -63,7 +63,12 @@ pub fn show_topbar(
 
     let frame = Frame::new()
         .fill(bar_bg)
-        .inner_margin(Margin::symmetric(pad, 6))
+        .inner_margin(Margin {
+            left: pad,
+            right: pad,
+            top: 8,
+            bottom: if show_horiz_strip { 4 } else { 0 },
+        })
         .outer_margin(Margin::ZERO)
         .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::ZERO);
@@ -273,8 +278,8 @@ pub fn show_topbar(
     if *menu_open {
         let r = panel_resp.response.rect;
         let anchor = Rect::from_min_max(
-            pos2((r.right() - 236.0).max(r.left() + 8.0), r.top() + 6.0),
-            pos2(r.right(), r.top() + 6.0),
+            pos2((r.right() - 236.0).max(r.left() + 8.0), r.top() + 4.0),
+            pos2(r.right(), r.top() + 4.0),
         );
         show_browser_menu(
             ui.ctx(),

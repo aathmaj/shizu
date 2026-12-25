@@ -29,7 +29,7 @@ pub const SIDEBAR_PADDING: f32 = 10.0;
 
 pub const NAV_ROW_HEIGHT: f32 = 28.0;
 pub const TAB_STRIP_HEIGHT: f32 = 34.0;
-pub const NAV_TOOLBAR_HEIGHT: f32 = 38.0;
+pub const NAV_TOOLBAR_HEIGHT: f32 = 34.0;
 pub const URL_PILL_HEIGHT: f32 = 34.0;
 pub const BOOKMARKS_BAR_HEIGHT: f32 = 28.0;
 #[allow(dead_code)]
