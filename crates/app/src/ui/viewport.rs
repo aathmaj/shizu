@@ -49,7 +49,7 @@ pub fn show_viewport(
         && cef_texture.is_some()
         && active_tab.is_some_and(|t| !t.url.is_empty() && !t.is_discarded());
 
-    let card_inset = if is_fullscreen { 0 } else { 6 };
+    let card_inset = if is_fullscreen { 0 } else { 8 };
     let card_radius = if is_fullscreen {
         CornerRadius::ZERO
     } else {

@@ -24,18 +24,24 @@ use crate::ui::{
     BookmarkContextMenu, BookmarkEditState, SidebarAnimState, UiAction,
 };
 
-/// Strips `http://` / `https://` and root trailing `/` for clean unfocused URL display.
+/// Strips `http://` / `https://`, path, query, and fragment for clean unfocused domain-only URL display.
 #[must_use]
 pub fn format_display_url(raw: &str) -> String {
-    let stripped = raw
+    let trimmed = raw.trim();
+    if trimmed.starts_with("browser://") || trimmed.starts_with("chrome://") {
+        return trimmed.to_owned();
+    }
+    let stripped = trimmed
         .strip_prefix("https://")
-        .or_else(|| raw.strip_prefix("http://"))
-        .unwrap_or(raw);
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
 
-    if let Some(domain) = stripped.strip_suffix('/') {
-        if !domain.contains('/') {
-            return domain.to_owned();
-        }
+    let host = stripped
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(stripped);
+    if !host.is_empty() {
+        return host.to_owned();
     }
     stripped.to_owned()
 }
@@ -71,7 +77,11 @@ pub fn show_url_bar(
     let focus_t = ui
         .ctx()
         .animate_bool_with_time(Id::unique("url_focus_anim"), has_focus, 0.10);
-    let border_color = lerp_color(p.border, p.accent, focus_t);
+    let border_color = lerp_color(
+        Color32::TRANSPARENT,
+        Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 150),
+        focus_t,
+    );
 
     let (pill_rect, pill_resp) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), URL_PILL_HEIGHT),
@@ -79,22 +89,37 @@ pub fn show_url_bar(
     );
 
     let lock_rect = Rect::from_center_size(
-        pos2((pill_rect.left() + 15.0).round(), pill_rect.center().y.round()),
+        pos2((pill_rect.left() + 14.0).round(), pill_rect.center().y.round()),
         Vec2::splat(22.0),
     );
     let lock_resp = ui.interact(lock_rect, Id::unique("url_pill_lock"), Sense::click());
 
     let shield_rect = Rect::from_center_size(
-        pos2((pill_rect.right() - 15.0).round(), pill_rect.center().y.round()),
+        pos2((pill_rect.right() - 14.0).round(), pill_rect.center().y.round()),
         Vec2::splat(22.0),
     );
     let shield_resp = ui.interact(shield_rect, Id::unique("url_pill_shield"), Sense::click());
 
     let star_rect = Rect::from_center_size(
-        pos2((pill_rect.right() - 37.0).round(), pill_rect.center().y.round()),
+        pos2((pill_rect.right() - 36.0).round(), pill_rect.center().y.round()),
         Vec2::splat(22.0),
     );
     let star_resp = ui.interact(star_rect, Id::unique("url_pill_star"), Sense::click());
+
+    let active_tab = state.active_tab_id().and_then(|id| state.tab(id));
+    let active_url = active_tab.map_or("", |t| t.url.as_str());
+    let active_host = active_tab.and_then(|t| extract_host(&t.url));
+    let show_copy = !active_url.is_empty() && !has_focus;
+
+    let copy_rect = Rect::from_center_size(
+        pos2((pill_rect.right() - 58.0).round(), pill_rect.center().y.round()),
+        Vec2::splat(22.0),
+    );
+    let copy_resp = if show_copy {
+        Some(ui.interact(copy_rect, Id::unique("url_pill_copy"), Sense::click()))
+    } else {
+        None
+    };
 
     ui.painter().rect(
         pill_rect,
@@ -103,10 +128,6 @@ pub fn show_url_bar(
         Stroke::new(1.0, border_color),
         egui::StrokeKind::Inside,
     );
-
-    let active_tab = state.active_tab_id().and_then(|id| state.tab(id));
-    let active_url = active_tab.map_or("", |t| t.url.as_str());
-    let active_host = active_tab.and_then(|t| extract_host(&t.url));
 
     let leading_kind = if active_url.starts_with("https://") {
         IconKind::Lock
@@ -154,23 +175,8 @@ pub fn show_url_bar(
         p.accent,
         star_pop_t,
     );
-    let pop_scale = 1.0 + 0.18 * (star_pop_t * std::f32::consts::PI).sin();
-    if (pop_scale - 1.0).abs() > 0.01 {
-        let icon_sz = 16.0 * pop_scale;
-        let min = pos2(
-            star_rect.center().x - icon_sz * 0.5,
-            star_rect.center().y - icon_sz * 0.5,
-        );
-        let tex = icons::texture_for_icon(ui.ctx(), star_kind);
-        ui.painter().image(
-            tex.id(),
-            Rect::from_min_size(min, Vec2::splat(icon_sz)),
-            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-            star_col,
-        );
-    } else {
-        icons::paint(ui, star_rect.center(), star_kind, star_col);
-    }
+    let pop_scale = 1.0 + 0.16 * (star_pop_t * std::f32::consts::PI).sin();
+    icons::paint_sized(ui.painter(), star_rect.center(), star_kind, 15.0 * pop_scale, star_col);
     let star_tip = if is_bookmarked {
         "Edit bookmark (Ctrl+D)"
     } else {
@@ -190,7 +196,24 @@ pub fn show_url_bar(
         }
     }
 
-    // Shield icon
+    let copy_hovered = copy_resp.as_ref().is_some_and(egui::Response::hovered);
+    if let Some(cr) = copy_resp {
+        if copy_hovered {
+            ui.painter()
+                .rect_filled(copy_rect, CornerRadius::same(CHROME_RADIUS), p.surface_hover);
+        }
+        let copy_col = if copy_hovered {
+            p.text_primary
+        } else {
+            p.text_discarded
+        };
+        icons::paint_sized(ui.painter(), copy_rect.center(), IconKind::Copy, 14.0, copy_col);
+        if cr.on_hover_text("Copy URL").clicked() {
+            ui.ctx().copy_text(active_url.to_owned());
+        }
+    }
+
+    // Shield icon (quiet monochrome by default; gentle tint on hover)
     let site_blocking = adblock.is_enabled()
         && active_host
             .as_deref()
@@ -208,7 +231,11 @@ pub fn show_url_bar(
     }
 
     let shield_col = if site_blocking {
-        p.accent
+        lerp_color(
+            p.text_secondary,
+            Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 210),
+            shield_hover_t,
+        )
     } else {
         p.text_discarded
     };
@@ -217,7 +244,7 @@ pub fn show_url_bar(
     } else {
         IconKind::ShieldOff
     };
-    icons::paint(ui, shield_rect.center(), shield_kind, shield_col);
+    icons::paint_sized(ui.painter(), shield_rect.center(), shield_kind, 15.0, shield_col);
 
     let blocked_count = active_tab.map_or(0, |t| t.blocked_count);
     let shield_tip = if site_blocking {
@@ -229,9 +256,10 @@ pub fn show_url_bar(
         actions.push(UiAction::ToggleSiteBlocking);
     }
 
+    let right_pad = if show_copy { 72.0 } else { 50.0 };
     let text_rect = Rect::from_min_max(
         pos2(pill_rect.left() + 28.0, pill_rect.top() + 6.0),
-        pos2(pill_rect.right() - 50.0, pill_rect.bottom() - 6.0),
+        pos2(pill_rect.right() - right_pad, pill_rect.bottom() - 6.0),
     );
 
     if has_focus {
@@ -381,7 +409,7 @@ pub fn show_url_bar(
             .with_clip_rect(text_rect)
             .galley(text_pos, galley, text_color);
 
-        if pill_resp.clicked() && !shield_hovered && !star_hovered && !lock_hovered {
+        if pill_resp.clicked() && !shield_hovered && !star_hovered && !lock_hovered && !copy_hovered {
             *focus_url = true;
             ui.ctx().memory_mut(|m| m.request_focus(url_id));
         }

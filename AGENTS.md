@@ -49,7 +49,7 @@ artifacts/       # Build logs, benchmarks, zen-ui-spec.md (gitignored)
    - Persist serialized FlatBuffers caches on disk for fast cold starts and ~75% lower RAM.
    - Keep `single-thread` OFF if shared across threads (or isolate matching onto one dedicated thread with `single-thread` ON).
    - Keep locks short inside `OnBeforeResourceLoad`; update filter lists asynchronously off the startup path.
-8. **Git & Privacy:** Do not put personal emails or names in commits. Use noreply git email (`ICantPlayChess@users.noreply.github.com`).
+8. **Git Identity:** Use the user's global git config (`user.name` / `user.email`); do not override with a hardcoded noreply identity.
 9. **CEF Version Guard:** `cef-dll-sys` does not verify `CEF_PATH` matches `Cargo.lock`. Run `scripts/check-cef-version` before CEF builds.
 10. **SSD & Disk-Write Hygiene (Do Not Thrash the SSD):**
    - Do **not** run `cargo clean` or wipe `target/` or CEF caches unless explicitly asked or recovering from corruption.

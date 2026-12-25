@@ -23,19 +23,20 @@ pub const VIEWPORT_CARD_RADIUS: u8 = 10;
 #[allow(dead_code)]
 pub const VIEWPORT_RADIUS: u8 = 0;
 
-pub const SIDEBAR_EXPANDED_WIDTH: f32 = 248.0;
+pub const SIDEBAR_EXPANDED_WIDTH: f32 = 252.0;
 pub const SIDEBAR_COLLAPSED_WIDTH: f32 = 54.0;
-pub const SIDEBAR_PADDING: f32 = 8.0;
+pub const SIDEBAR_PADDING: f32 = 10.0;
 
-pub const NAV_ROW_HEIGHT: f32 = 28.0;
+pub const NAV_ROW_HEIGHT: f32 = 30.0;
 pub const TAB_STRIP_HEIGHT: f32 = 34.0;
-pub const NAV_TOOLBAR_HEIGHT: f32 = 40.0;
-pub const URL_PILL_HEIGHT: f32 = 28.0;
+pub const NAV_TOOLBAR_HEIGHT: f32 = 38.0;
+pub const URL_PILL_HEIGHT: f32 = 32.0;
 pub const BOOKMARKS_BAR_HEIGHT: f32 = 28.0;
 #[allow(dead_code)]
-pub const ICON_BUTTON_SIZE: f32 = 28.0;
-pub const ESSENTIAL_HEIGHT: f32 = 36.0;
-pub const TAB_ROW_HEIGHT: f32 = 30.0;
+pub const ICON_BUTTON_SIZE: f32 = 26.0;
+pub const ESSENTIAL_HEIGHT: f32 = 38.0;
+pub const TAB_ROW_HEIGHT: f32 = 32.0;
+pub const FOOTER_HEIGHT: f32 = 34.0;
 
 /// Color palette for a given `ThemeMode` (translucent ~75% alpha dark chrome for compositor blur).
 #[derive(Copy, Clone, Debug)]
@@ -70,40 +71,40 @@ impl Palette {
         match mode {
             ThemeMode::PureBlack => Self {
                 is_dark: true,
-                clear_rgba: [0.0, 0.0, 0.0, 0.80],
+                clear_rgba: [0.04 * 0.78, 0.04 * 0.78, 0.05 * 0.78, 0.78],
                 sidebar_bg: Color32::TRANSPARENT,
                 viewport_bg: Color32::TRANSPARENT,
-                popover_bg: Color32::from_rgba_unmultiplied(0x14, 0x14, 0x16, 244),
-                surface_elevated: Color32::from_rgba_unmultiplied(0x11, 0x11, 0x13, 224),
-                surface_hover: Color32::from_rgba_unmultiplied(0x20, 0x20, 0x24, 228),
-                surface_active: Color32::from_rgba_unmultiplied(0x2A, 0x2A, 0x30, 236),
-                border: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 20),
-                border_contrast: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 44),
-                text_primary: Color32::from_rgb(0xEC, 0xEC, 0xEE),
-                text_secondary: Color32::from_rgb(0x9E, 0x9E, 0xA8),
-                text_discarded: Color32::from_rgb(0x6E, 0x6E, 0x76),
+                popover_bg: Color32::from_rgba_unmultiplied(0x16, 0x16, 0x19, 244),
+                surface_elevated: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 15),
+                surface_hover: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 22),
+                surface_active: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 32),
+                border: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 16),
+                border_contrast: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 36),
+                text_primary: Color32::from_rgba_unmultiplied(0xF0, 0xF0, 0xF4, 240),
+                text_secondary: Color32::from_rgba_unmultiplied(0xD0, 0xD0, 0xDA, 185),
+                text_discarded: Color32::from_rgba_unmultiplied(0xB8, 0xB8, 0xC4, 150),
                 accent,
                 danger: Color32::from_rgb(0xFF, 0x5C, 0x5C),
             },
             ThemeMode::Dark => Self {
                 is_dark: true,
                 clear_rgba: [
-                    (14.0 / 255.0) * 0.82,
-                    (14.0 / 255.0) * 0.82,
-                    (16.0 / 255.0) * 0.82,
-                    0.82,
+                    (20.0 / 255.0) * 0.78,
+                    (20.0 / 255.0) * 0.78,
+                    (24.0 / 255.0) * 0.78,
+                    0.78,
                 ],
                 sidebar_bg: Color32::TRANSPARENT,
                 viewport_bg: Color32::TRANSPARENT,
-                popover_bg: Color32::from_rgba_unmultiplied(0x1E, 0x1E, 0x24, 244),
-                surface_elevated: Color32::from_rgba_unmultiplied(0x1A, 0x1A, 0x1F, 224),
-                surface_hover: Color32::from_rgba_unmultiplied(0x27, 0x27, 0x2E, 228),
-                surface_active: Color32::from_rgba_unmultiplied(0x32, 0x32, 0x3B, 236),
-                border: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 20),
-                border_contrast: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 44),
-                text_primary: Color32::from_rgb(0xEC, 0xEC, 0xEE),
-                text_secondary: Color32::from_rgb(0x9E, 0x9E, 0xA8),
-                text_discarded: Color32::from_rgb(0x6C, 0x6C, 0x76),
+                popover_bg: Color32::from_rgba_unmultiplied(0x1C, 0x1C, 0x22, 244),
+                surface_elevated: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 15),
+                surface_hover: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 22),
+                surface_active: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 32),
+                border: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 16),
+                border_contrast: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 36),
+                text_primary: Color32::from_rgba_unmultiplied(0xF0, 0xF0, 0xF4, 240),
+                text_secondary: Color32::from_rgba_unmultiplied(0xD0, 0xD0, 0xDA, 185),
+                text_discarded: Color32::from_rgba_unmultiplied(0xB8, 0xB8, 0xC4, 150),
                 accent,
                 danger: Color32::from_rgb(0xFF, 0x5C, 0x5C),
             },
@@ -312,6 +313,17 @@ pub fn load_font_bytes(
             .or_default()
             .push("ui_sans".to_owned());
     }
+
+    // Register vendored static Phosphor.ttf in its own dedicated family.
+    let phosphor_bytes = include_bytes!("../assets/fonts/Phosphor.ttf").to_vec();
+    defs.font_data.insert(
+        crate::ui::icons::PHOSPHOR_FAMILY.to_owned(),
+        Arc::new(FontData::from_owned(phosphor_bytes)),
+    );
+    defs.families
+        .entry(FontFamily::Name(crate::ui::icons::PHOSPHOR_FAMILY.into()))
+        .or_default()
+        .push(crate::ui::icons::PHOSPHOR_FAMILY.to_owned());
 
     ctx.set_fonts(defs);
 }

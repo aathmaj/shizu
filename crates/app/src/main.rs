@@ -1894,12 +1894,18 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
             return;
         }
 
-        let attrs = WindowAttributes::default()
+        #[allow(unused_mut)]
+        let mut attrs = WindowAttributes::default()
             .with_title("Shizu")
             .with_window_icon(load_shizu_window_icon())
             .with_decorations(false)
             .with_transparent(true)
             .with_inner_size(LogicalSize::new(1280.0, 800.0));
+        #[cfg(target_os = "linux")]
+        {
+            use egui_winit::winit::platform::wayland::WindowAttributesExtWayland;
+            attrs = attrs.with_name("shizu", "shizu");
+        }
 
         let window = Arc::new(
             event_loop

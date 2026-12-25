@@ -318,7 +318,7 @@ fn show_horizontal_tab_strip(
                             let icon_center = pos2((rect.left() + 14.0).round(), rect.center().y.round());
                             let is_discarded = tab.lifecycle == TabLifecycle::Discarded;
                             if is_discarded {
-                                icons::paint(ui, icon_center, IconKind::Moon, p.text_discarded);
+                                icons::paint(ui, icon_center, IconKind::Globe, p.text_discarded);
                             } else if tab.protection.is_muted {
                                 icons::paint(ui, icon_center, IconKind::VolumeOff, p.text_secondary);
                             } else if tab.protection.playing_audio {
@@ -437,9 +437,12 @@ fn show_horizontal_tab_strip(
             if nav_icon_button(ui, p, "htab_new", "New Tab (Ctrl+T)", IconKind::Plus).clicked() {
                 actions.push(UiAction::NewTab);
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                show_window_controls(ui, p, actions);
-            });
+            let is_fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+            if !is_fullscreen {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    show_window_controls(ui, p, actions);
+                });
+            }
         },
     );
 }

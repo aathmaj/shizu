@@ -225,6 +225,10 @@ wrap_app! {
                 } else {
                     cmd.append_switch(Some(&CefString::from("disable-gpu")));
                 }
+                if cfg.theme != crate::config::ThemeMode::Light {
+                    cmd.append_switch(Some(&CefString::from("force-dark-mode")));
+                    features.push_str(",WebUIDarkMode");
+                }
                 cmd.append_switch_with_value(
                     Some(&CefString::from("enable-features")),
                     Some(&CefString::from(features.as_str())),

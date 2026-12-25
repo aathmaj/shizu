@@ -15,9 +15,9 @@ use crate::config::{TabLayout, UiConfig};
 use crate::favicons::FaviconCache;
 use crate::storage::{Bookmark, DownloadEntry, DownloadState, HistoryEntry};
 use crate::theme::{
-    ease_out_cubic, lerp_color, Palette, CHROME_RADIUS, ESSENTIAL_HEIGHT, NAV_ROW_HEIGHT,
-    SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_EXPANDED_WIDTH, SIDEBAR_PADDING, SPACING_ITEM,
-    SPACING_SECTION, TAB_ROW_HEIGHT,
+    ease_out_cubic, lerp_color, Palette, CHROME_RADIUS, ESSENTIAL_HEIGHT, FOOTER_HEIGHT,
+    NAV_ROW_HEIGHT, SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_EXPANDED_WIDTH, SIDEBAR_PADDING,
+    SPACING_ITEM, SPACING_SECTION, TAB_ROW_HEIGHT,
 };
 use crate::ui::icons::{self, IconKind};
 use crate::ui::internal_pages::parse_internal_url;
@@ -143,43 +143,14 @@ fn show_expanded_sidebar(
     anim: &mut SidebarAnimState,
     actions: &mut Vec<UiAction>,
 ) {
-    // 0. Borderless window drag handle + in-window minimize / maximize / close buttons
-    ui.allocate_ui_with_layout(
-        Vec2::new(ui.available_width(), 22.0),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            let full_rect = ui.max_rect();
-            let controls_w = 84.0;
-            let drag_rect = Rect::from_min_max(
-                full_rect.min,
-                pos2((full_rect.right() - controls_w).max(full_rect.left()), full_rect.bottom()),
-            );
-            let drag_resp = ui.interact(
-                drag_rect,
-                Id::unique("sidebar_window_drag"),
-                Sense::click_and_drag(),
-            );
-            if drag_resp.drag_started_by(egui::PointerButton::Primary) {
-                actions.push(UiAction::DragWindow);
-            }
-            if drag_resp.double_clicked() {
-                actions.push(UiAction::ToggleMaximizeWindow);
-            }
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                show_window_controls(ui, p, actions);
-            });
-        },
-    );
-
-    ui.add_space(4.0);
-
-    // 1. Top navigation row
+    // 1. Tight unified top chrome row (nav controls + drag region + sidebar/menu + window controls)
+    let is_fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), NAV_ROW_HEIGHT),
         Layout::left_to_right(Align::Center),
         |ui| {
-            ui.spacing_mut().item_spacing.x = SPACING_ITEM;
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let row_rect = ui.max_rect();
             if nav_icon_button(ui, p, "back", "Back (Alt+Left)", IconKind::ArrowLeft).clicked() {
                 actions.push(UiAction::Back);
             }
@@ -193,8 +164,34 @@ fn show_expanded_sidebar(
             if reload_icon_button(ui, p, "reload", active_loading).clicked() {
                 actions.push(UiAction::Reload);
             }
+
+            // Quiet drag handle on the empty middle band (clear of button hitboxes).
+            let left_buttons_end = ui.cursor().left();
+            let right_reserve = if is_fullscreen { 54.0 } else { 126.0 };
+            let drag_right = (row_rect.right() - right_reserve).max(left_buttons_end);
+            if drag_right > left_buttons_end + 4.0 {
+                let drag_rect = Rect::from_min_max(
+                    pos2(left_buttons_end, row_rect.top()),
+                    pos2(drag_right, row_rect.bottom()),
+                );
+                let drag_resp = ui.interact(
+                    drag_rect,
+                    Id::unique("sidebar_window_drag"),
+                    Sense::click_and_drag(),
+                );
+                if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                    actions.push(UiAction::DragWindow);
+                }
+                if drag_resp.double_clicked() {
+                    actions.push(UiAction::ToggleMaximizeWindow);
+                }
+            }
+
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = SPACING_ITEM;
+                ui.spacing_mut().item_spacing.x = 1.0;
+                if !is_fullscreen {
+                    show_window_controls(ui, p, actions);
+                }
                 if morphing_menu_button(ui, p, "browser_menu", *menu_open).clicked() {
                     *menu_open = !*menu_open;
                     if *menu_open {
@@ -211,22 +208,6 @@ fn show_expanded_sidebar(
                 .clicked()
                 {
                     actions.push(UiAction::ToggleSidebar);
-                }
-                if downloads.iter().any(|d| d.state == DownloadState::InProgress)
-                    && nav_icon_button_colored(
-                        ui,
-                        p,
-                        "dl_active",
-                        "Downloads in progress",
-                        IconKind::Download,
-                        true,
-                    )
-                    .clicked()
-                {
-                    actions.push(UiAction::OpenInternal {
-                        url: "browser://downloads",
-                        title: "Downloads",
-                    });
                 }
             });
         },
@@ -276,7 +257,7 @@ fn show_expanded_sidebar(
     ui.add_space(SPACING_SECTION);
 
     // 5. Scrollable vertical tab rows + drag-to-reorder + closing shrink/fade animations
-    let scroll_height = ui.available_height().max(40.0);
+    let scroll_height = (ui.available_height() - FOOTER_HEIGHT - 8.0).max(40.0);
     ui.allocate_ui(Vec2::new(ui.available_width(), scroll_height), |ui| {
         ScrollArea::vertical()
             .id_salt(Id::unique("tab_list_scroll"))
@@ -322,7 +303,7 @@ fn show_expanded_sidebar(
                                 }
                             }
                         }
-                        ui.add_space(SPACING_ITEM);
+                        ui.add_space(2.0);
                     }
                 }
 
@@ -350,10 +331,92 @@ fn show_expanded_sidebar(
 
                 for closing in &anim.closing_tabs {
                     show_closing_tab_fade(ui, p, closing);
-                    ui.add_space(SPACING_ITEM);
+                    ui.add_space(2.0);
                 }
             });
     });
+
+    // 6. Bottom utility strip pinned to bottom of sidebar
+    ui.add_space(4.0);
+    draw_hairline(ui, p);
+    ui.add_space(2.0);
+    show_sidebar_footer(ui, state, downloads, p, actions);
+}
+
+fn show_sidebar_footer(
+    ui: &mut Ui,
+    state: &BrowserState,
+    downloads: &[DownloadEntry],
+    p: &Palette,
+    actions: &mut Vec<UiAction>,
+) {
+    let active_dl = downloads.iter().any(|d| d.state == DownloadState::InProgress);
+    let active_ws_id = state.active_workspace_id();
+    let ws_ids: Vec<WorkspaceId> = state.workspaces().map(|w| w.id).collect();
+
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), FOOTER_HEIGHT - 4.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            let row_rect = ui.max_rect();
+            if nav_icon_button(ui, p, "footer_settings", "Settings", IconKind::Gear).clicked() {
+                actions.push(UiAction::OpenInternal {
+                    url: "browser://settings",
+                    title: "Settings",
+                });
+            }
+
+            // Center workspace indicator dots
+            if !ws_ids.is_empty() {
+                let dot_step = 12.0;
+                let total_w = (ws_ids.len() as f32 - 1.0) * dot_step;
+                let start_x = row_rect.center().x - total_w * 0.5;
+                for (i, ws_id) in ws_ids.iter().enumerate() {
+                    let is_active = *ws_id == active_ws_id;
+                    let c = pos2((start_x + i as f32 * dot_step).round(), row_rect.center().y.round());
+                    let dot_rect = Rect::from_center_size(c, Vec2::splat(10.0));
+                    let resp = ui.interact(
+                        dot_rect,
+                        Id::unique(("footer_ws_dot", ws_id.0)),
+                        Sense::click(),
+                    );
+                    let col = if is_active {
+                        p.accent
+                    } else if resp.hovered() {
+                        p.text_secondary
+                    } else {
+                        p.text_discarded
+                    };
+                    let r = if is_active { 3.0 } else { 2.2 };
+                    ui.painter().circle_filled(c, r, col);
+                    if resp.clicked() && !is_active {
+                        actions.push(UiAction::SwitchWorkspace(*ws_id));
+                    }
+                }
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let btn = nav_icon_button_colored(
+                    ui,
+                    p,
+                    "footer_downloads",
+                    if active_dl {
+                        "Downloads (in progress)"
+                    } else {
+                        "Downloads (Ctrl+J)"
+                    },
+                    IconKind::Download,
+                    active_dl,
+                );
+                if btn.clicked() {
+                    actions.push(UiAction::OpenInternal {
+                        url: "browser://downloads",
+                        title: "Downloads",
+                    });
+                }
+            });
+        },
+    );
 }
 
 fn show_collapsed_sidebar(
@@ -515,20 +578,13 @@ fn show_essentials_grid(
                     p.surface_active,
                     active_t,
                 );
-                let border_col = lerp_color(p.border, p.border_contrast, active_t.max(hover_t));
                 let text_color = if is_discarded {
                     p.text_discarded
                 } else {
                     p.text_primary
                 };
 
-                ui.painter().rect(
-                    rect,
-                    CornerRadius::same(CHROME_RADIUS),
-                    bg,
-                    Stroke::new(1.0, border_col),
-                    egui::StrokeKind::Inside,
-                );
+                ui.painter().rect_filled(rect, CornerRadius::same(CHROME_RADIUS), bg);
 
                 let host = extract_host(&slot.url).unwrap_or_default();
                 let fav_url = slot
@@ -627,23 +683,20 @@ fn show_workspace_switcher(
             );
 
             let bg = lerp_color(
-                lerp_color(p.surface_elevated, p.surface_hover, hover_t),
-                p.surface_active,
+                lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t),
+                Color32::TRANSPARENT,
                 active_t,
             );
-            let stroke_col = lerp_color(p.border, p.border_contrast, active_t.max(hover_t));
-            let text_col = lerp_color(p.text_secondary, p.text_primary, active_t);
+            let text_col = lerp_color(p.text_discarded, p.text_secondary, active_t.max(hover_t));
+            let dot_col = lerp_color(p.text_discarded, p.accent, active_t);
 
-            ui.painter().rect(
-                rect,
-                CornerRadius::same(CHROME_RADIUS),
-                bg,
-                Stroke::new(1.0, stroke_col),
-                egui::StrokeKind::Inside,
-            );
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(CHROME_RADIUS), bg);
+            let dot_center = pos2((rect.left() + 12.0).round(), rect.center().y.round());
+            ui.painter().circle_filled(dot_center, 3.0, dot_col);
             ui.painter().text(
-                pos2(rect.center().x.round(), rect.center().y.round()),
-                Align2::CENTER_CENTER,
+                pos2((rect.left() + 24.0).round(), rect.center().y.round()),
+                Align2::LEFT_CENTER,
                 ws_name,
                 FontId::proportional(12.0),
                 text_col,
@@ -667,28 +720,23 @@ fn new_tab_button(ui: &mut Ui, p: &Palette) -> egui::Response {
         0.10,
     );
     let bg = lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t);
-    let border_col = lerp_color(p.border, p.border_contrast, hover_t);
     let text_col = lerp_color(p.text_secondary, p.text_primary, hover_t);
 
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(CHROME_RADIUS),
-        bg,
-        Stroke::new(1.0, border_col),
-        egui::StrokeKind::Inside,
-    );
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(CHROME_RADIUS), bg);
 
-    icons::paint(
-        ui,
-        pos2((rect.left() + 16.0).round(), rect.center().y.round()),
+    icons::paint_sized(
+        ui.painter(),
+        pos2((rect.left() + 12.0).round(), rect.center().y.round()),
         IconKind::Plus,
+        14.0,
         text_col,
     );
     ui.painter().text(
-        pos2((rect.left() + 30.0).round(), rect.center().y.round()),
+        pos2((rect.left() + 28.0).round(), rect.center().y.round()),
         Align2::LEFT_CENTER,
         "New Tab",
-        FontId::proportional(13.0),
+        FontId::proportional(12.5),
         text_col,
     );
     resp
@@ -724,7 +772,7 @@ fn show_tab_row(
         Sense::click(),
     );
 
-    let icon_center = pos2((rect.left() + 16.0).round(), rect.center().y.round());
+    let icon_center = pos2((rect.left() + 12.0).round(), rect.center().y.round());
     let mute_icon_rect = Rect::from_center_size(icon_center, Vec2::splat(18.0));
     let can_toggle_mute = tab.protection.playing_audio || tab.protection.is_muted;
     let mute_resp = if can_toggle_mute {
@@ -756,32 +804,9 @@ fn show_tab_row(
         p.surface_active,
         active_t,
     );
-    let stroke_col = lerp_color(
-        lerp_color(Color32::TRANSPARENT, p.border, hover_t),
-        p.border_contrast,
-        active_t,
-    );
 
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(CHROME_RADIUS),
-        bg,
-        Stroke::new(1.0, stroke_col),
-        egui::StrokeKind::Inside,
-    );
-
-    if active_t > 0.01 {
-        let bar_h = (14.0 * ease_out_cubic(active_t)).round();
-        let bar_rect = Rect::from_center_size(
-            pos2((rect.left() + 2.5).round(), rect.center().y.round()),
-            Vec2::new(2.0, bar_h),
-        );
-        ui.painter().rect_filled(
-            bar_rect,
-            CornerRadius::same(1),
-            lerp_color(Color32::TRANSPARENT, p.accent, active_t),
-        );
-    }
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(CHROME_RADIUS), bg);
 
     let is_discarded = tab.lifecycle == TabLifecycle::Discarded;
     let title_color = if is_discarded {
@@ -791,7 +816,7 @@ fn show_tab_row(
     };
 
     if is_discarded {
-        icons::paint(ui, icon_center, IconKind::Moon, p.text_discarded);
+        icons::paint_sized(ui.painter(), icon_center, IconKind::Globe, 14.0, p.text_discarded);
     } else if tab.protection.is_muted {
         icons::paint(ui, icon_center, IconKind::VolumeOff, p.text_secondary);
     } else if tab.protection.playing_audio {
@@ -815,7 +840,7 @@ fn show_tab_row(
         icons::paint(ui, icon_center, IconKind::Globe, p.text_secondary);
     }
 
-    let title_left = rect.left() + 30.0;
+    let title_left = rect.left() + 28.0;
     let title_right = rect.right() - 32.0;
     let max_title_w = (title_right - title_left).max(20.0);
     let galley = ui.painter().layout_no_wrap(
@@ -835,9 +860,10 @@ fn show_tab_row(
         .with_clip_rect(title_clip)
         .galley(title_pos, galley, title_color);
 
+    let close_target = hovered || (is_active && close_resp.hovered());
     let close_fade = ui.ctx().animate_bool_with_time(
         Id::unique(("tab_close_fade", tab.id.0)),
-        hovered || is_active,
+        close_target,
         0.10,
     );
     if close_fade > 0.01 {
@@ -847,7 +873,7 @@ fn show_tab_row(
             p.text_secondary
         };
         let x_color = lerp_color(Color32::TRANSPARENT, base_x, close_fade);
-        icons::paint(ui, close_rect.center(), IconKind::Close, x_color);
+        icons::paint_sized(ui.painter(), close_rect.center(), IconKind::Close, 13.0, x_color);
     }
 
     if mute_resp.is_some_and(|r| r.clicked()) {
@@ -1177,21 +1203,9 @@ pub(crate) fn reload_icon_button(
         lerp_color(p.text_secondary, p.text_primary, hover_t)
     };
 
+    icons::paint(ui, rect.center(), IconKind::Reload, tint);
     if is_loading {
-        let angle = (ui.ctx().input(|i| i.time) as f32 * 7.5) % std::f32::consts::TAU;
-        let tex = icons::texture_for_icon(ui.ctx(), IconKind::Reload);
-        let mesh_rect = Rect::from_center_size(rect.center(), Vec2::splat(16.0));
-        let mut mesh = egui::Mesh::with_texture(tex.id());
-        mesh.add_rect_with_uv(
-            mesh_rect,
-            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-            tint,
-        );
-        mesh.rotate(egui::emath::Rot2::from_angle(angle), rect.center());
-        ui.painter().add(mesh);
         ui.ctx().request_repaint();
-    } else {
-        icons::paint(ui, rect.center(), IconKind::Reload, tint);
     }
     resp.on_hover_text("Reload (Ctrl+R)")
 }
@@ -1517,25 +1531,15 @@ fn window_control_button(
     ui.painter()
         .rect_filled(rect, CornerRadius::same(CHROME_RADIUS), bg);
 
-    let c = rect.center();
-    let stroke = Stroke::new(1.2, fg);
-    match kind {
-        WindowControlKind::Minimize => {
-            ui.painter()
-                .line_segment([pos2(c.x - 4.5, c.y + 3.0), pos2(c.x + 4.5, c.y + 3.0)], stroke);
-        }
-        WindowControlKind::Maximize => {
-            let sq = Rect::from_center_size(c, Vec2::splat(8.0));
-            ui.painter()
-                .rect_stroke(sq, CornerRadius::same(1), stroke, egui::StrokeKind::Inside);
-        }
-        WindowControlKind::Close => {
-            let r = 4.0;
-            ui.painter()
-                .line_segment([pos2(c.x - r, c.y - r), pos2(c.x + r, c.y + r)], stroke);
-            ui.painter()
-                .line_segment([pos2(c.x + r, c.y - r), pos2(c.x - r, c.y + r)], stroke);
-        }
-    }
+    let icon_kind = match kind {
+        WindowControlKind::Minimize => IconKind::Minimize,
+        WindowControlKind::Maximize => IconKind::Maximize,
+        WindowControlKind::Close => IconKind::Close,
+    };
+    let icon_size = match kind {
+        WindowControlKind::Maximize => 11.0,
+        _ => 13.0,
+    };
+    icons::paint_sized(ui.painter(), rect.center(), icon_kind, icon_size, fg);
     resp.on_hover_text(tooltip)
 }
