@@ -15,8 +15,8 @@ use crate::config::UiConfig;
 use crate::favicons::FaviconCache;
 use crate::storage::{Bookmark, DownloadEntry, DownloadState, HistoryEntry};
 use crate::theme::{
-    ease_out_cubic, lerp_color, Palette, CHROME_RADIUS, NAV_TOOLBAR_HEIGHT, SIDEBAR_PADDING,
-    SPACING_ITEM, TAB_ROW_HEIGHT, TAB_STRIP_HEIGHT, URL_PILL_HEIGHT,
+    lerp_color, Palette, CHROME_RADIUS, NAV_TOOLBAR_HEIGHT, SIDEBAR_PADDING, SPACING_ITEM,
+    TAB_ROW_HEIGHT, TAB_STRIP_HEIGHT, URL_PILL_HEIGHT,
 };
 use crate::ui::icons::{self, IconKind};
 use crate::ui::internal_pages::parse_internal_url;
@@ -62,17 +62,41 @@ pub fn show_topbar(
         .show_separator_line(false)
         .frame(frame)
         .show(ui, |ui| {
-            // 1. Horizontal Tab Strip
-            show_horizontal_tab_strip(ui, state, &p, favicons, favicon_urls, anim, actions);
+            let is_fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
 
-            ui.add_space(6.0);
-
-            // 2. Navigation Toolbar
+            // 1. Sleek centered-pill navigation toolbar (matching reference topbar)
             ui.allocate_ui_with_layout(
                 Vec2::new(ui.available_width(), NAV_TOOLBAR_HEIGHT),
                 Layout::left_to_right(Align::Center),
                 |ui| {
-                    ui.spacing_mut().item_spacing.x = SPACING_ITEM;
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let row_rect = ui.max_rect();
+
+                    // Sidebar toggle button inside a soft circular pill (matches reference left icon)
+                    let (sb_rect, sb_resp) =
+                        ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+                    let sb_bg = if sb_resp.hovered() {
+                        p.surface_active
+                    } else {
+                        p.surface_elevated
+                    };
+                    ui.painter()
+                        .circle_filled(sb_rect.center(), 14.0, sb_bg);
+                    icons::paint_sized(
+                        ui.painter(),
+                        sb_rect.center(),
+                        IconKind::SidebarLeft,
+                        15.0,
+                        if sb_resp.hovered() {
+                            p.text_primary
+                        } else {
+                            p.text_secondary
+                        },
+                    );
+                    if sb_resp.on_hover_text("Switch to vertical sidebar").clicked() {
+                        actions.push(UiAction::ToggleTabLayout);
+                    }
+
                     if nav_icon_button(ui, &p, "top_back", "Back (Alt+Left)", IconKind::ArrowLeft)
                         .clicked()
                     {
@@ -101,15 +125,35 @@ pub fn show_topbar(
                         actions.push(UiAction::NavigateUrl(target));
                     }
 
-                    // Right-side controls: active download indicator + 3-dots menu
+                    // Center the rounded URL pill with draggable margins on either side.
                     let active_dl = downloads.iter().any(|d| d.state == DownloadState::InProgress);
-                    let right_reserve = if active_dl { 64.0 } else { 32.0 };
-                    let raw_url_w = (ui.available_width() - right_reserve - SPACING_ITEM).max(160.0);
+                    let right_reserve = if is_fullscreen { 66.0 } else { 154.0 };
+                    let left_used = (ui.cursor().left() - row_rect.left()).max(0.0);
+                    let middle_w = (row_rect.width() - left_used - right_reserve - 16.0).max(160.0);
                     let url_w = if config.wide_address_bar {
-                        raw_url_w
+                        middle_w
                     } else {
-                        raw_url_w.min(680.0)
+                        middle_w.min(620.0)
                     };
+                    let lead_gap = ((middle_w - url_w) * 0.5).max(8.0);
+                    if lead_gap > 4.0 {
+                        let drag_rect = Rect::from_min_size(
+                            pos2(ui.cursor().left(), row_rect.top()),
+                            Vec2::new(lead_gap, row_rect.height()),
+                        );
+                        let drag_resp = ui.interact(
+                            drag_rect,
+                            Id::unique("topbar_nav_drag_l"),
+                            Sense::click_and_drag(),
+                        );
+                        if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                            actions.push(UiAction::DragWindow);
+                        }
+                        if drag_resp.double_clicked() {
+                            actions.push(UiAction::ToggleMaximizeWindow);
+                        }
+                        ui.add_space(lead_gap);
+                    }
 
                     ui.allocate_ui(Vec2::new(url_w, URL_PILL_HEIGHT), |ui| {
                         show_url_bar(
@@ -128,35 +172,66 @@ pub fn show_topbar(
                         );
                     });
 
+                    // Trailing drag gap between URL pill and right controls
+                    let trail_left = ui.cursor().left();
+                    let trail_right = (row_rect.right() - right_reserve).max(trail_left);
+                    if trail_right > trail_left + 4.0 {
+                        let drag_rect = Rect::from_min_max(
+                            pos2(trail_left, row_rect.top()),
+                            pos2(trail_right, row_rect.bottom()),
+                        );
+                        let drag_resp = ui.interact(
+                            drag_rect,
+                            Id::unique("topbar_nav_drag_r"),
+                            Sense::click_and_drag(),
+                        );
+                        if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                            actions.push(UiAction::DragWindow);
+                        }
+                        if drag_resp.double_clicked() {
+                            actions.push(UiAction::ToggleMaximizeWindow);
+                        }
+                    }
+
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = SPACING_ITEM;
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if !is_fullscreen {
+                            show_window_controls(ui, &p, actions);
+                            ui.add_space(4.0);
+                        }
                         if morphing_menu_button(ui, &p, "top_browser_menu", *menu_open).clicked() {
                             *menu_open = !*menu_open;
                             if *menu_open {
                                 anim.menu_opened_at = Some(Instant::now());
                             }
                         }
-
-                        if active_dl {
-                            if nav_icon_button_colored(
-                                ui,
-                                &p,
-                                "top_dl_active",
-                                "Downloads in progress",
-                                IconKind::Download,
-                                true,
-                            )
-                            .clicked()
-                            {
-                                actions.push(UiAction::OpenInternal {
-                                    url: "browser://downloads",
-                                    title: "Downloads",
-                                });
-                            }
+                        if nav_icon_button_colored(
+                            ui,
+                            &p,
+                            "top_dl_active",
+                            if active_dl {
+                                "Downloads (in progress)"
+                            } else {
+                                "Downloads (Ctrl+J)"
+                            },
+                            IconKind::Download,
+                            active_dl,
+                        )
+                        .clicked()
+                        {
+                            actions.push(UiAction::OpenInternal {
+                                url: "browser://downloads",
+                                title: "Downloads",
+                            });
                         }
                     });
                 },
             );
+
+            ui.add_space(4.0);
+
+            // 2. Slim horizontal tab strip below toolbar
+            show_horizontal_tab_strip(ui, state, &p, favicons, favicon_urls, anim, actions);
 
             // 3. Optional Bookmarks Bar
             let is_new_tab = state
@@ -167,12 +242,6 @@ pub fn show_topbar(
                 ui.add_space(4.0);
                 show_bookmarks_bar(ui, bookmarks, favicons, &p, anim, actions);
             }
-
-            let rect = ui.max_rect();
-            ui.painter().line_segment(
-                [pos2(rect.left(), rect.bottom().round()), pos2(rect.right(), rect.bottom().round())],
-                Stroke::new(1.0, p.border),
-            );
         });
 
     if *menu_open {
@@ -217,7 +286,7 @@ fn show_horizontal_tab_strip(
     let ws = state.active_workspace();
     let active_tab = ws.active_tab;
     let tab_count = ws.tab_ids.len().max(1) as f32;
-    let avail_w = (ui.available_width() - 128.0).max(120.0);
+    let avail_w = (ui.available_width() - 36.0).max(120.0);
     let tab_w = ((avail_w - SPACING_ITEM * tab_count) / tab_count).clamp(96.0, 200.0);
 
     ui.allocate_ui_with_layout(
@@ -289,31 +358,8 @@ fn show_horizontal_tab_strip(
                                 p.surface_active,
                                 active_t,
                             );
-                            let stroke_col = lerp_color(
-                                lerp_color(Color32::TRANSPARENT, p.border, hover_t),
-                                p.border,
-                                active_t,
-                            );
-                            ui.painter().rect(
-                                rect,
-                                CornerRadius::same(CHROME_RADIUS),
-                                bg,
-                                Stroke::new(1.0, stroke_col),
-                                egui::StrokeKind::Inside,
-                            );
-
-                            if active_t > 0.01 {
-                                let bar_w = (24.0 * ease_out_cubic(active_t)).round();
-                                let bar_rect = Rect::from_center_size(
-                                    pos2(rect.center().x.round(), (rect.bottom() - 2.5).round()),
-                                    Vec2::new(bar_w, 2.0),
-                                );
-                                ui.painter().rect_filled(
-                                    bar_rect,
-                                    CornerRadius::same(1),
-                                    lerp_color(Color32::TRANSPARENT, p.accent, active_t),
-                                );
-                            }
+                            ui.painter()
+                                .rect_filled(rect, CornerRadius::same(CHROME_RADIUS), bg);
 
                             let icon_center = pos2((rect.left() + 14.0).round(), rect.center().y.round());
                             let is_discarded = tab.lifecycle == TabLifecycle::Discarded;
@@ -436,12 +482,6 @@ fn show_horizontal_tab_strip(
 
             if nav_icon_button(ui, p, "htab_new", "New Tab (Ctrl+T)", IconKind::Plus).clicked() {
                 actions.push(UiAction::NewTab);
-            }
-            let is_fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
-            if !is_fullscreen {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    show_window_controls(ui, p, actions);
-                });
             }
         },
     );

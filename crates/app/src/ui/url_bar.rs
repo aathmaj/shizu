@@ -767,7 +767,7 @@ pub fn show_bookmarks_bar(
             ui.spacing_mut().item_spacing.x = SPACING_ITEM;
             if pinned.is_empty() {
                 ui.label(
-                    RichText::new("No bookmarks pinned — click ★ in the URL bar")
+                    RichText::new("No bookmarks pinned — click the Star icon in the URL bar")
                         .size(11.0)
                         .color(p.text_discarded),
                 );
