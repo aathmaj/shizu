@@ -256,6 +256,12 @@ pub fn show_url_bar(
         actions.push(UiAction::ToggleSiteBlocking);
     }
 
+    if lock_hovered || star_hovered || shield_hovered || copy_hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    } else if pill_resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+    }
+
     let right_pad = if show_copy { 84.0 } else { 58.0 };
     let text_rect = Rect::from_min_max(
         pos2(pill_rect.left() + 28.0, pill_rect.top() + 6.0),

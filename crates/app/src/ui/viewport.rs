@@ -206,6 +206,9 @@ pub fn show_viewport(
                         egui::FontId::proportional(13.5),
                         p.text_secondary,
                     );
+                    if pill_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::Text);
+                    }
                     if pill_resp.clicked() {
                         ui.ctx().memory_mut(|m| m.request_focus(Id::unique("compact_url_pill")));
                     }

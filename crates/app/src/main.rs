@@ -207,7 +207,7 @@ impl BrowserApp {
         let mut state = match config.startup_behavior {
             StartupBehavior::NewTab => clean_initial_state(),
             StartupBehavior::SpecificUrl => {
-                let mut s = BrowserState::new("Personal");
+                let mut s = BrowserState::new("Workspace 1");
                 if !config.startup_url.trim().is_empty() {
                     let url = normalize_or_search_url(&config.startup_url, config.search_engine);
                     let title = display_title_from_url(&url);
@@ -2484,7 +2484,7 @@ fn restore_state_from_snapshot(snap: SessionSnapshot) -> BrowserState {
     let first_name = snap
         .workspaces
         .first()
-        .map_or("Personal", |w| w.name.as_str());
+        .map_or("Workspace 1", |w| w.name.as_str());
     let mut state = BrowserState::new(first_name);
     let mut ws_ids = vec![state.active_workspace_id()];
 
@@ -2543,7 +2543,7 @@ fn load_shizu_window_icon() -> Option<Icon> {
 }
 
 fn clean_initial_state() -> BrowserState {
-    let mut state = BrowserState::new("Personal");
+    let mut state = BrowserState::new("Workspace 1");
     let ws = state.active_workspace_id();
     state.open_tab(ws, "New Tab", "", true);
     state

@@ -245,7 +245,12 @@ pub fn show_vertical_tab_rail(
                 ui.add_space(6.0);
             }
             {
-                let ws_header = format!("{} — {}", ws.name, ws.tab_ids.len());
+                let ws_display = if state.workspaces().count() == 1 && ws.name == "Personal" {
+                    "Spaces"
+                } else {
+                    ws.name.as_str()
+                };
+                let ws_header = format!("{ws_display} — {}", ws.tab_ids.len());
                 let pop_id = Id::unique("vrail_ws_menu_open");
                 let mut open = ui.ctx().data(|d| d.get_temp::<bool>(pop_id).unwrap_or(false));
                 let (h_rect, h_resp) = ui.allocate_exact_size(
