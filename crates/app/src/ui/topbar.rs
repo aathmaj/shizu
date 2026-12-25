@@ -403,7 +403,18 @@ fn show_horizontal_tab_strip(
                                 icons::paint(ui, icon_center, IconKind::Volume2, p.accent);
                             } else if tab.protection.is_loading {
                                 icons::paint(ui, icon_center, IconKind::Loader, p.accent);
-                            } else if !tab.url.is_empty() && parse_internal_url(&tab.url).is_none() {
+                            } else if tab.url.is_empty() {
+                                if let Some(tex) = crate::ui::viewport::shizu_logo_texture(ui.ctx()) {
+                                    ui.painter().image(
+                                        tex.id(),
+                                        Rect::from_center_size(icon_center, Vec2::splat(16.0)),
+                                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                                        Color32::WHITE,
+                                    );
+                                } else {
+                                    icons::paint_sized(ui.painter(), icon_center, fallback_icon, 14.0, p.text_secondary);
+                                }
+                            } else if parse_internal_url(&tab.url).is_none() {
                                 let host = extract_host(&tab.url).unwrap_or_default();
                                 if let Some(tex) = favicons.get_or_fetch(
                                     ui.ctx(),

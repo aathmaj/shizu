@@ -725,7 +725,7 @@ pub fn show_external_protocol_modal(
         });
 }
 
-fn shizu_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+pub(crate) fn shizu_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     let id = Id::unique("shizu_logo_tex");
     if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
         return Some(tex);
