@@ -2383,26 +2383,13 @@ fn window_control_button(
     kind: WindowControlKind,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(26.0, 20.0), Sense::click());
-    let hovered = resp.hovered();
-    let is_close = kind == WindowControlKind::Close;
-    let bg = if hovered {
-        if is_close {
-            p.danger
-        } else {
-            p.surface_hover
-        }
-    } else {
-        Color32::TRANSPARENT
-    };
-    let fg = if hovered && is_close {
-        Color32::WHITE
-    } else if hovered {
-        p.text_primary
-    } else {
-        p.text_secondary
-    };
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(CHROME_RADIUS), bg);
+    let hov_t = ui.ctx().animate_bool_with_time(
+        Id::unique(("win_ctrl_hov", tooltip)),
+        resp.hovered(),
+        0.10,
+    );
+    let fg = lerp_color(p.text_secondary, p.accent, hov_t);
+    let _ = kind == WindowControlKind::Close;
 
     let icon_kind = match kind {
         WindowControlKind::Minimize => IconKind::Minimize,

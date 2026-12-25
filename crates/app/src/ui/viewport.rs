@@ -172,7 +172,7 @@ pub fn show_viewport(
                             new_tab_bg_texture(ui.ctx(), &config.new_tab_bg_path)
                         {
                             let card_rect = ui.max_rect();
-                            let uv = cover_uv(card_rect.size(), bg_tex.size_vec2());
+                            let uv = cover_uv(card_rect.size(), bg_tex.resolution_vec2());
                             ui.painter().image(
                                 bg_tex.id(),
                                 card_rect,
