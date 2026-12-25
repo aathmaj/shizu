@@ -639,6 +639,20 @@ function pruneAds(obj){
   }catch(_){}
   return obj;
 }
+// 1. Intercept JSON.parse (catches inline <script>, fetch.json(), and XHR JSON responses at zero overhead)
+try{
+  const origParse=JSON.parse;
+  JSON.parse=function(){
+    const res=origParse.apply(this,arguments);
+    if(res&&typeof res==='object'){
+      if('adPlacements' in res||'playerAds' in res||'adSlots' in res||'playerResponse' in res){
+        pruneAds(res);
+      }
+    }
+    return res;
+  };
+}catch(_){}
+// 2. Intercept window.ytInitialPlayerResponse assignment
 try{
   let _initResp=pruneAds(window.ytInitialPlayerResponse);
   Object.defineProperty(window,'ytInitialPlayerResponse',{
@@ -647,6 +661,7 @@ try{
     set:function(v){_initResp=pruneAds(v);}
   });
 }catch(_){}
+// 3. Intercept window.fetch for /youtubei/v1/player and /next
 try{
   const origFetch=window.fetch;
   if(typeof origFetch==='function'){
@@ -706,8 +721,9 @@ function injectCss(){
   ].join(',')+'{display:none!important;width:0!important;min-width:0!important;height:0!important;margin:0!important;padding:0!important;flex:0 0 0!important;}';
   (document.head||document.documentElement).appendChild(st);
 }
-function removeAdNodes(){
+function cleanFeedAds(){
   try{
+    injectCss();
     var nodes=document.querySelectorAll(
       'ytd-rich-item-renderer:has(ytd-ad-slot-renderer,ad-slot-renderer,ytd-display-ad-renderer,ytd-promoted-sparkles-web-renderer,ytd-promoted-video-renderer,ytd-ad-inline-playback-meta-block-renderer,ytd-in-feed-ad-layout-renderer,ad-badge-view-model,feed-nudge-renderer,[aria-label="Sponsored"]),ytd-rich-item-renderer[is-ad],ytd-rich-section-renderer:has(ytd-ad-slot-renderer,ad-slot-renderer,ytd-banner-promo-renderer,ytd-statement-banner-renderer,ytd-brand-video-shelf-renderer,ytd-inline-survey-renderer)'
     );
@@ -724,10 +740,8 @@ function removeAdNodes(){
     }
   }catch(_){}
 }
-function skip(){
-  injectCss();
-  removeAdNodes();
-  if(window.ytInitialPlayerResponse)pruneAds(window.ytInitialPlayerResponse);
+// Fast, ~0.01ms ad skipper (never scans the full feed DOM)
+function fastSkipAd(){
   var p=document.querySelector('.html5-video-player');
   if(!p)return;
   var skipBtn=document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern');
@@ -737,18 +751,27 @@ function skip(){
     if(v){
       try{
         v.muted=true;
-        if(isFinite(v.duration)&&v.duration>0&&v.currentTime<v.duration-0.1){
+        v.playbackRate=16;
+        if(isFinite(v.duration)&&v.duration>0){
           v.currentTime=v.duration;
         }
+        v.dispatchEvent(new Event('ended'));
       }catch(_){}
     }
   }
 }
+var __cleanTimer=0;
+function scheduleClean(){
+  fastSkipAd();
+  if(__cleanTimer)return;
+  __cleanTimer=setTimeout(function(){__cleanTimer=0;cleanFeedAds();},650);
+}
 injectCss();
 if(document.documentElement){
-  new MutationObserver(skip).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});
+  new MutationObserver(scheduleClean).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});
 }
-setInterval(skip,180);
+setInterval(fastSkipAd,120);
+setInterval(cleanFeedAds,2000);
 })();"#;
         let yt_code = CefString::from(yt_script);
         let yt_url = CefString::from("adblock://youtube");
