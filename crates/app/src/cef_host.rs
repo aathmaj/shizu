@@ -653,15 +653,22 @@ function injectCss(){
   var st=document.createElement('style');st.id='__shizu_yt_css';
   st.textContent=[
     'ytd-rich-item-renderer:has(ytd-ad-slot-renderer)',
+    'ytd-rich-item-renderer:has(ad-slot-renderer)',
     'ytd-rich-item-renderer:has(ytd-display-ad-renderer)',
     'ytd-rich-item-renderer:has(ytd-promoted-sparkles-web-renderer)',
     'ytd-rich-item-renderer:has(ytd-in-feed-ad-layout-renderer)',
+    'ytd-rich-item-renderer:has(ad-badge-view-model)',
+    'ytd-rich-item-renderer:has([aria-label="Sponsored"])',
+    'ytd-rich-item-renderer[is-ad]',
     'ytd-rich-section-renderer:has(ytd-ad-slot-renderer)',
+    'ytd-rich-section-renderer:has(ad-slot-renderer)',
     'ytd-rich-section-renderer:has(ytd-banner-promo-renderer)',
     'ytd-rich-section-renderer:has(ytd-statement-banner-renderer)',
+    'ytd-rich-section-renderer:has(ytd-brand-video-shelf-renderer)',
     'ytd-video-renderer:has(ytd-ad-slot-renderer)',
     'ytd-compact-video-renderer:has(ytd-ad-slot-renderer)',
     'ytd-ad-slot-renderer',
+    'ad-slot-renderer',
     'ytd-in-feed-ad-layout-renderer',
     'ytd-banner-promo-renderer',
     'ytd-statement-banner-renderer',
@@ -675,8 +682,17 @@ function injectCss(){
   ].join(',')+'{display:none!important;}';
   (document.head||document.documentElement).appendChild(st);
 }
+function removeAdNodes(){
+  try{
+    var nodes=document.querySelectorAll(
+      'ytd-rich-item-renderer:has(ytd-ad-slot-renderer,ad-slot-renderer,ytd-display-ad-renderer,ytd-promoted-sparkles-web-renderer,ytd-in-feed-ad-layout-renderer,ad-badge-view-model,[aria-label="Sponsored"]),ytd-rich-item-renderer[is-ad],ytd-rich-section-renderer:has(ytd-ad-slot-renderer,ad-slot-renderer,ytd-banner-promo-renderer,ytd-statement-banner-renderer,ytd-brand-video-shelf-renderer)'
+    );
+    for(var i=0;i<nodes.length;i++){nodes[i].remove();}
+  }catch(_){}
+}
 function skip(){
   injectCss();
+  removeAdNodes();
   if(window.ytInitialPlayerResponse)pruneAds(window.ytInitialPlayerResponse);
   var p=document.querySelector('.html5-video-player');
   if(!p)return;

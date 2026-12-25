@@ -1360,8 +1360,6 @@ pub(crate) fn show_browser_menu(
     let fade = anim
         .menu_opened_at
         .map_or(1.0, |t| (t.elapsed().as_secs_f32() / 0.10).clamp(0.0, 1.0));
-    let bg = lerp_color(Color32::TRANSPARENT, p.popover_bg, fade);
-    let border = lerp_color(Color32::TRANSPARENT, p.border_contrast, fade);
 
     let pos = pos2(
         (sidebar_rect.right() - 8.0).round(),
@@ -1373,9 +1371,10 @@ pub(crate) fn show_browser_menu(
         .fixed_pos(pos)
         .pivot(Align2::RIGHT_TOP)
         .show(ctx, |ui| {
+            ui.set_opacity(fade);
             Frame::new()
-                .fill(bg)
-                .stroke(Stroke::new(1.0, border))
+                .fill(p.popover_bg)
+                .stroke(Stroke::new(1.0, p.border_contrast))
                 .corner_radius(CornerRadius::same(CHROME_RADIUS))
                 .inner_margin(Margin::same(6))
                 .show(ui, |ui| {
