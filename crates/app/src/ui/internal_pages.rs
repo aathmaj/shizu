@@ -32,6 +32,7 @@ pub enum InternalPage {
     Updates,
     Extensions,
     Invaders,
+    Welcome,
 }
 
 /// Parses a `browser://...` or `chrome://...` URL into an [`InternalPage`].
@@ -52,6 +53,7 @@ pub fn parse_internal_url(url: &str) -> Option<InternalPage> {
         "about" | "chrome-urls" | "urls" => Some(InternalPage::About),
         "updates" => Some(InternalPage::Updates),
         "invaders" | "dino" => Some(InternalPage::Invaders),
+        "welcome" | "onboarding" => Some(InternalPage::Welcome),
         _ => None,
     }
 }
@@ -236,6 +238,10 @@ pub fn show_internal_page(
         show_history_page(ui, p, history, page_state, actions);
         return;
     }
+    if page == InternalPage::Welcome {
+        show_welcome_page(ui, config, p, actions);
+        return;
+    }
 
     ScrollArea::vertical()
         .id_salt(Id::unique(("internal_page", page as u8)))
@@ -246,7 +252,10 @@ pub fn show_internal_page(
                 .show(ui, |ui| {
                     ui.set_max_width(680.0);
                     match page {
-                        InternalPage::Settings | InternalPage::Downloads | InternalPage::History => {}
+                        InternalPage::Settings
+                        | InternalPage::Downloads
+                        | InternalPage::History
+                        | InternalPage::Welcome => {}
                         InternalPage::Bookmarks => {
                             show_bookmarks(ui, p, bookmarks, page_state, anim, actions);
                         }
@@ -1931,6 +1940,7 @@ fn show_about(ui: &mut Ui, p: &Palette, actions: &mut Vec<UiAction>) {
             ("browser://gpu", "GPU & WebGPU diagnostic status"),
             ("browser://about", "This internal URL index (chrome://chrome-urls)"),
             ("browser://updates", "Check & update Shizu and CEF runtime"),
+            ("browser://welcome", "First-run welcome and setup guide"),
         ] {
             ui.horizontal(|ui| {
                 if pill_btn(ui, p, url, false).clicked() {
@@ -1955,6 +1965,445 @@ fn format_bytes(bytes: i64) -> String {
     } else {
         format!("{:.2} GB", b / (1024.0 * 1024.0 * 1024.0))
     }
+}
+
+/// Bilinearly samples a 3×3 RGB color grid at normalized coordinates `(u, v)` in `0..=1`.
+fn sample_grid_3x3(grid: &[[u8; 3]; 9], u: f32, v: f32, alpha: u8) -> Color32 {
+    let u = u.clamp(0.0, 1.0) * 2.0;
+    let v = v.clamp(0.0, 1.0) * 2.0;
+    let c0 = (u.floor() as usize).min(1);
+    let r0 = (v.floor() as usize).min(1);
+    let fu = u - c0 as f32;
+    let fv = v - r0 as f32;
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let sample_ch = |ch: usize| {
+        let top = lerp(grid[r0 * 3 + c0][ch] as f32, grid[r0 * 3 + c0 + 1][ch] as f32, fu);
+        let bot = lerp(
+            grid[(r0 + 1) * 3 + c0][ch] as f32,
+            grid[(r0 + 1) * 3 + c0 + 1][ch] as f32,
+            fu,
+        );
+        lerp(top, bot, fv).round().clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgba_unmultiplied(sample_ch(0), sample_ch(1), sample_ch(2), alpha)
+}
+
+/// Helper to paint a rounded 3×3 gradient mesh inside an arbitrary `Rect`.
+fn paint_mesh_in_rect(ui: &Ui, rect: Rect, grid: &[[u8; 3]; 9], alpha: u8, radius: u8) {
+    if rect.width() < 2.0 || rect.height() < 2.0 {
+        return;
+    }
+    let r = (radius as f32).min(rect.width() * 0.5).min(rect.height() * 0.5);
+    let mut mesh = egui::Mesh::default();
+    let sample_at = |pt: egui::Pos2| {
+        let u = (pt.x - rect.left()) / rect.width();
+        let v = (pt.y - rect.top()) / rect.height();
+        sample_grid_3x3(grid, u, v, alpha)
+    };
+    // Center fan hub
+    let center = rect.center();
+    mesh.colored_vertex(center, sample_at(center));
+
+    // Rounded-rect perimeter (top-right, bottom-right, bottom-left, top-left arcs)
+    let mut ring: Vec<egui::Pos2> = Vec::with_capacity(40);
+    let segs = 6usize;
+    let corners = [
+        (pos2(rect.right() - r, rect.top() + r), -std::f32::consts::FRAC_PI_2, 0.0),
+        (pos2(rect.right() - r, rect.bottom() - r), 0.0, std::f32::consts::FRAC_PI_2),
+        (pos2(rect.left() + r, rect.bottom() - r), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
+        (pos2(rect.left() + r, rect.top() + r), std::f32::consts::PI, std::f32::consts::PI * 1.5),
+    ];
+    for (c, a0, a1) in corners {
+        for i in 0..=segs {
+            let t = i as f32 / segs as f32;
+            let a = a0 + (a1 - a0) * t;
+            ring.push(pos2(c.x + a.cos() * r, c.y + a.sin() * r));
+        }
+    }
+    let n = ring.len() as u32;
+    for &pt in &ring {
+        mesh.colored_vertex(pt, sample_at(pt));
+    }
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    ui.painter().add(mesh);
+}
+
+/// Paints a rounded swatch chip with a 3-stop horizontal gradient.
+fn paint_swatch_chip(ui: &Ui, rect: Rect, stops: [[u8; 3]; 3], radius: u8) {
+    let grid: [[u8; 3]; 9] = [
+        stops[0], stops[1], stops[2],
+        stops[0], stops[1], stops[2],
+        stops[0], stops[1], stops[2],
+    ];
+    paint_mesh_in_rect(ui, rect, &grid, 255, radius);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(radius),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 42)),
+        StrokeKind::Inside,
+    );
+}
+
+/// Arc-inspired 3-step first-run onboarding page (`browser://welcome`).
+fn show_welcome_page(
+    ui: &mut Ui,
+    config: &UiConfig,
+    p: &Palette,
+    actions: &mut Vec<UiAction>,
+) {
+    use crate::config::{GradientTheme, SearchEngine};
+
+    let step_id = Id::unique("shizu_welcome_step");
+    let mut step = ui.ctx().data(|d| d.get_temp::<u8>(step_id).unwrap_or(0));
+
+    let full_rect = ui.max_rect();
+    // Icon-derived sky-blue / slate / warm-cloud 3x3 gradient palettes.
+    let hero_grid: [[u8; 3]; 9] = [
+        [0x86, 0xB8, 0xE6], [0x51, 0x89, 0xCE], [0x4B, 0x62, 0xB8],
+        [0xB9, 0xD2, 0xEC], [0x6A, 0x8B, 0xD0], [0x5D, 0x52, 0x9E],
+        [0xD8, 0xDF, 0xEE], [0x9E, 0xB0, 0xD8], [0x6F, 0x72, 0xAE],
+    ];
+    let swatch = config.gradient_theme.swatch();
+    let accent_btn = Color32::from_rgb(0x3B, 0x5F, 0xC9);
+    let accent_btn_hover = Color32::from_rgb(0x4B, 0x70, 0xDF);
+
+    // Paint ambient backdrop
+    paint_mesh_in_rect(ui, full_rect, &hero_grid, if step == 0 { 255 } else { 215 }, 12);
+
+    // Subtle step dots at top-center
+    let dots_y = full_rect.top() + 26.0;
+    for i in 0..3u8 {
+        let dx = (i as f32 - 1.0) * 18.0;
+        let active = i == step;
+        let c = if active {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 240)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 110)
+        };
+        ui.painter()
+            .circle_filled(pos2(full_rect.center().x + dx, dots_y), if active { 4.5 } else { 3.5 }, c);
+    }
+
+    if step == 0 {
+        let center = full_rect.center();
+        // Crisp Shizu logo with soft ambient glow
+        let logo_size = 98.0;
+        let logo_rect = Rect::from_center_size(pos2(center.x, center.y - 98.0), Vec2::splat(logo_size));
+        ui.painter().circle_filled(
+            logo_rect.center(),
+            logo_size * 0.62,
+            Color32::from_rgba_unmultiplied(255, 255, 255, 42),
+        );
+        if let Some(tex) = crate::ui::viewport::shizu_logo_texture(ui.ctx()) {
+            ui.painter().image(
+                tex.id(),
+                logo_rect,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+
+        // Headline & slogan
+        ui.painter().text(
+            pos2(center.x, center.y - 8.0),
+            Align2::CENTER_CENTER,
+            "Browse lighter.\nThink clearer.",
+            FontId::proportional(40.0),
+            Color32::WHITE,
+        );
+        ui.painter().text(
+            pos2(center.x, center.y + 62.0),
+            Align2::CENTER_CENTER,
+            "A calm, fast browser crafted around your focus.",
+            FontId::proportional(14.0),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 215),
+        );
+
+        // Compact rounded arrow CTA button
+        let btn_rect = Rect::from_center_size(pos2(center.x, center.y + 114.0), Vec2::new(62.0, 40.0));
+        let resp = ui.allocate_rect(btn_rect, Sense::click());
+        let bg = if resp.hovered() { accent_btn_hover } else { accent_btn };
+        ui.painter().rect_filled(btn_rect, CornerRadius::same(10), bg);
+        icons::paint_sized(ui.painter(), btn_rect.center(), IconKind::ArrowRight, 18.0, Color32::WHITE);
+        if resp.clicked() {
+            step = 1;
+        }
+    } else {
+        // Centered split-pane card for steps 1 & 2
+        let card_w = (full_rect.width() - 96.0).clamp(560.0, 820.0);
+        let card_h = (full_rect.height() - 104.0).clamp(380.0, 490.0);
+        let card_rect = Rect::from_center_size(full_rect.center() + Vec2::new(0.0, 8.0), Vec2::new(card_w, card_h));
+        ui.painter().rect_filled(
+            card_rect,
+            CornerRadius::same(18),
+            Color32::from_rgba_unmultiplied(0x16, 0x19, 0x22, 238),
+        );
+        ui.painter().rect_stroke(
+            card_rect,
+            CornerRadius::same(18),
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 28)),
+            StrokeKind::Inside,
+        );
+
+        let left_w = (card_w * 0.41).clamp(240.0, 320.0);
+        let left_rect = Rect::from_min_max(card_rect.min, pos2(card_rect.left() + left_w, card_rect.bottom()));
+        let right_rect = Rect::from_min_max(pos2(left_rect.right(), card_rect.top()), card_rect.max);
+
+        // Subtle divider between panes
+        ui.painter().line_segment(
+            [pos2(left_rect.right(), card_rect.top() + 18.0), pos2(left_rect.right(), card_rect.bottom() - 18.0)],
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18)),
+        );
+
+        // Right pane soft tint
+        ui.painter().rect_filled(
+            right_rect,
+            CornerRadius { nw: 0, ne: 18, sw: 0, se: 18 },
+            Color32::from_rgba_unmultiplied(255, 255, 255, 9),
+        );
+
+        if step == 1 {
+            // Left column: copy + Back / Next
+            let mut left_ui = ui.new_child(egui::UiBuilder::new().max_rect(left_rect.shrink(34.0)));
+            left_ui.with_layout(egui::Layout::top_down(Align::Min), |ui| {
+                let back_resp = ui.add(
+                    Button::new(RichText::new("← Back").size(12.5).color(p.text_secondary))
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE),
+                );
+                if back_resp.clicked() {
+                    step = 0;
+                }
+                ui.add_space(18.0);
+                ui.label(
+                    RichText::new("Pick your\nsearch engine.")
+                        .size(28.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                );
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new("Choose what powers searches from your address bar. Google is selected by default, and you can switch anytime in Settings.")
+                        .size(13.0)
+                        .color(Color32::from_rgba_unmultiplied(255, 255, 255, 178)),
+                );
+                ui.with_layout(egui::Layout::bottom_up(Align::Min), |ui| {
+                    let next_btn = Button::new(
+                        RichText::new("Next")
+                            .size(13.5)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(accent_btn)
+                    .corner_radius(CornerRadius::same(10))
+                    .min_size(Vec2::new(ui.available_width(), 40.0));
+                    if ui.add(next_btn).clicked() {
+                        step = 2;
+                    }
+                });
+            });
+
+            // Right column: selectable search engine cards
+            let engines: &[(SearchEngine, &str, &str, [u8; 3])] = &[
+                (SearchEngine::Google, "Google", "Default · fast & comprehensive", [0x42, 0x85, 0xF4]),
+                (SearchEngine::DuckDuckGo, "DuckDuckGo", "Private search without tracking", [0xDE, 0x58, 0x33]),
+                (SearchEngine::BraveSearch, "Brave Search", "Independent index & privacy", [0xFB, 0x54, 0x2B]),
+                (SearchEngine::Startpage, "Startpage", "Google results, private wrapper", [0x65, 0x73, 0xFF]),
+            ];
+            let mut right_ui = ui.new_child(egui::UiBuilder::new().max_rect(right_rect.shrink(34.0)));
+            right_ui.with_layout(egui::Layout::top_down(Align::Center), |ui| {
+                ui.add_space(16.0);
+                for &(engine, name, desc, rgb) in engines {
+                    let selected = config.search_engine == engine;
+                    let (row_rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 64.0), Sense::click());
+                    let fill = if selected {
+                        Color32::from_rgba_unmultiplied(0x3B, 0x5F, 0xC9, 52)
+                    } else if resp.hovered() {
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 20)
+                    } else {
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 11)
+                    };
+                    let stroke = if selected {
+                        Stroke::new(1.5, Color32::from_rgb(0x6E, 0x98, 0xFF))
+                    } else {
+                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 20))
+                    };
+                    ui.painter().rect(row_rect, CornerRadius::same(12), fill, stroke, StrokeKind::Inside);
+
+                    // Radio dot
+                    let radio_c = pos2(row_rect.left() + 24.0, row_rect.center().y);
+                    ui.painter().circle_stroke(
+                        radio_c,
+                        8.5,
+                        Stroke::new(1.5, if selected { Color32::from_rgb(0x6E, 0x98, 0xFF) } else { Color32::from_rgba_unmultiplied(255, 255, 255, 110) }),
+                    );
+                    if selected {
+                        ui.painter().circle_filled(radio_c, 4.5, Color32::from_rgb(0x6E, 0x98, 0xFF));
+                    }
+
+                    // Title + subtitle
+                    ui.painter().text(
+                        pos2(row_rect.left() + 46.0, row_rect.center().y - 8.0),
+                        Align2::LEFT_CENTER,
+                        name,
+                        FontId::proportional(14.5),
+                        Color32::WHITE,
+                    );
+                    ui.painter().text(
+                        pos2(row_rect.left() + 46.0, row_rect.center().y + 10.0),
+                        Align2::LEFT_CENTER,
+                        desc,
+                        FontId::proportional(11.5),
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 160),
+                    );
+
+                    // Accent tile on right edge
+                    let badge_rect = Rect::from_min_max(
+                        pos2(row_rect.right() - 62.0, row_rect.top() + 8.0),
+                        pos2(row_rect.right() - 8.0, row_rect.bottom() - 8.0),
+                    );
+                    ui.painter().rect_filled(
+                        badge_rect,
+                        CornerRadius::same(8),
+                        Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], 46),
+                    );
+                    ui.painter().text(
+                        badge_rect.center(),
+                        Align2::CENTER_CENTER,
+                        &name[..1],
+                        FontId::proportional(18.0),
+                        Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+                    );
+
+                    if resp.clicked() {
+                        actions.push(UiAction::SetSearchEngine(engine));
+                    }
+                    ui.add_space(10.0);
+                }
+            });
+        } else {
+            // Step 2: Theme gradients + Adaptive gradient checkbox
+            let mut left_ui = ui.new_child(egui::UiBuilder::new().max_rect(left_rect.shrink(34.0)));
+            left_ui.with_layout(egui::Layout::top_down(Align::Min), |ui| {
+                let back_resp = ui.add(
+                    Button::new(RichText::new("← Back").size(12.5).color(p.text_secondary))
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE),
+                );
+                if back_resp.clicked() {
+                    step = 1;
+                }
+                ui.add_space(18.0);
+                ui.label(
+                    RichText::new("Add some flair\nwith a theme.")
+                        .size(28.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                );
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new("Pick a gradient palette for your tabs and chrome, or let Shizu adapt smoothly to the site you're viewing.")
+                        .size(13.0)
+                        .color(Color32::from_rgba_unmultiplied(255, 255, 255, 178)),
+                );
+                ui.add_space(20.0);
+                let mut adaptive = config.adaptive_gradient;
+                if ui.checkbox(&mut adaptive, RichText::new("Adaptive gradient").size(13.0).color(Color32::WHITE)).changed() {
+                    actions.push(UiAction::ToggleAdaptiveGradient);
+                }
+                ui.with_layout(egui::Layout::bottom_up(Align::Min), |ui| {
+                    let finish_btn = Button::new(
+                        RichText::new("Get started")
+                            .size(13.5)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(accent_btn)
+                    .corner_radius(CornerRadius::same(10))
+                    .min_size(Vec2::new(ui.available_width(), 40.0));
+                    if ui.add(finish_btn).clicked() {
+                        actions.push(UiAction::CompleteOnboarding);
+                    }
+                });
+            });
+
+            // Right column: live preview card + gradient swatches
+            let mut right_ui = ui.new_child(egui::UiBuilder::new().max_rect(right_rect.shrink(34.0)));
+            right_ui.with_layout(egui::Layout::top_down(Align::Min), |ui| {
+                // Live tab preview header
+                let preview_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 74.0));
+                ui.advance_cursor_after_rect(preview_rect);
+                paint_swatch_chip(ui, preview_rect, swatch, 12);
+                let mock_tab = Rect::from_min_size(
+                    pos2(preview_rect.left() + 14.0, preview_rect.center().y - 16.0),
+                    Vec2::new(150.0, 32.0),
+                );
+                ui.painter().rect(
+                    mock_tab,
+                    CornerRadius::same(8),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 36),
+                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 65)),
+                    StrokeKind::Inside,
+                );
+                ui.painter().text(
+                    pos2(mock_tab.left() + 12.0, mock_tab.center().y),
+                    Align2::LEFT_CENTER,
+                    config.gradient_theme.label(),
+                    FontId::proportional(12.5),
+                    Color32::WHITE,
+                );
+                ui.add_space(16.0);
+
+                // Gradient preset grid (2 columns)
+                let avail_w = ui.available_width();
+                let gap = 10.0;
+                let col_w = (avail_w - gap) * 0.5;
+                for pair in GradientTheme::ALL.chunks(2) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for &theme in pair {
+                            let selected = config.gradient_theme == theme;
+                            let (tile_rect, resp) = ui.allocate_exact_size(Vec2::new(col_w, 48.0), Sense::click());
+                            let fill = if selected {
+                                Color32::from_rgba_unmultiplied(0x3B, 0x5F, 0xC9, 58)
+                            } else if resp.hovered() {
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 22)
+                            } else {
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 11)
+                            };
+                            let stroke = if selected {
+                                Stroke::new(1.5, Color32::from_rgb(0x6E, 0x98, 0xFF))
+                            } else {
+                                Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 22))
+                            };
+                            ui.painter().rect(tile_rect, CornerRadius::same(10), fill, stroke, StrokeKind::Inside);
+
+                            let chip_rect = Rect::from_min_size(
+                                pos2(tile_rect.left() + 8.0, tile_rect.center().y - 14.0),
+                                Vec2::new(40.0, 28.0),
+                            );
+                            paint_swatch_chip(ui, chip_rect, theme.swatch(), 6);
+                            ui.painter().text(
+                                pos2(chip_rect.right() + 10.0, tile_rect.center().y),
+                                Align2::LEFT_CENTER,
+                                theme.label(),
+                                FontId::proportional(12.5),
+                                Color32::WHITE,
+                            );
+                            if resp.clicked() {
+                                actions.push(UiAction::SetGradientTheme(theme));
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                }
+            });
+        }
+    }
+
+    ui.ctx().data_mut(|d| d.insert_temp(step_id, step));
 }
 
 /// Helper to avoid unused `TabId` warning in non-cef builds if needed.

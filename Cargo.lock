@@ -214,6 +214,7 @@ name = "app"
 version = "0.1.0"
 dependencies = [
  "adblock-engine",
+ "ash",
  "cef",
  "cef-dll-sys",
  "core",
@@ -221,11 +222,13 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "image",
+ "libc",
  "pollster",
  "rodio",
  "serde",
  "serde_json",
  "ureq",
+ "wgpu-hal",
 ]
 
 [[package]]

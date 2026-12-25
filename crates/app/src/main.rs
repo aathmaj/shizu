@@ -252,6 +252,22 @@ impl BrowserApp {
                 display_title_from_url(&arg_url)
             };
             state.open_tab(ws, title, arg_url, true);
+        } else if !config.onboarding_completed {
+            let ws = state.active_workspace_id();
+            let reused = if let Some(tab) = state.active_tab_id().and_then(|id| state.tab_mut(id)) {
+                if tab.url.is_empty() {
+                    tab.url = "browser://welcome".to_owned();
+                    tab.title = "Welcome".to_owned();
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if !reused {
+                state.open_tab(ws, "Welcome", "browser://welcome", true);
+            }
         }
         apply_theme(&egui_ctx, config.theme, config.accent);
         let updater = updater::UpdaterHandle::default();
@@ -259,10 +275,16 @@ impl BrowserApp {
             d.insert_temp(Id::unique("shizu_updater_handle"), updater.clone());
         });
 
+        // Keep DMA-BUF zero-copy opt-in via SHIZU_DMABUF=1 until explicit Vulkan semaphore sync
+        // is wired; default to artifact-free on_paint readback.
         #[cfg(all(feature = "cef", target_os = "linux"))]
-        let (wgpu_cfg, dmabuf_enabled) = dmabuf::try_create_dmabuf_wgpu_config();
+        let (wgpu_cfg, dmabuf_enabled) = if std::env::var("SHIZU_DMABUF").as_deref() == Ok("1") {
+            dmabuf::try_create_dmabuf_wgpu_config()
+        } else {
+            (egui_wgpu::WgpuConfiguration::default(), false)
+        };
         #[cfg(not(all(feature = "cef", target_os = "linux")))]
-        let (wgpu_cfg, dmabuf_enabled) = (WgpuConfiguration::default(), false);
+        let (wgpu_cfg, dmabuf_enabled) = (egui_wgpu::WgpuConfiguration::default(), false);
 
         let painter = pollster::block_on(Painter::new(
             egui_ctx.clone(),
@@ -1651,6 +1673,16 @@ impl BrowserApp {
                     self.updater.check_app(self.egui_ctx.clone());
                     self.updater.check_cef(self.egui_ctx.clone());
                 }
+                UiAction::CompleteOnboarding => {
+                    self.config.onboarding_completed = true;
+                    save_settings(&self.config);
+                    if let Some(tab) = self.state.active_tab_id().and_then(|id| self.state.tab_mut(id)) {
+                        tab.url.clear();
+                        tab.title = "New Tab".to_owned();
+                    }
+                    self.sync_url_draft();
+                    changed = true;
+                }
                 UiAction::SetNewTabBgPath(path) => {
                     self.config.new_tab_bg_path = path;
                     save_settings(&self.config);
@@ -2256,12 +2288,17 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                 self.dmabuf_enabled,
             ) {
                 Ok(host) => {
-                    let detected_fps = window
-                        .current_monitor()
-                        .and_then(|m| m.refresh_rate_millihertz())
-                        .map(|mhz| ((mhz as f32) / 1000.0).round() as i32)
-                        .unwrap_or(144)
-                        .clamp(60, 240);
+                    let detected_fps = if self.dmabuf_enabled {
+                        window
+                            .current_monitor()
+                            .and_then(|m| m.refresh_rate_millihertz())
+                            .map(|mhz| ((mhz as f32) / 1000.0).round() as i32)
+                            .unwrap_or(144)
+                            .clamp(60, 240)
+                    } else {
+                        // Avoid saturating CEF's GPU process with 144Hz CPU readback.
+                        60
+                    };
                     host.set_target_fps(detected_fps);
                     for ext in &self.config.unpacked_extensions {
                         if std::path::Path::new(ext).join("manifest.json").is_file() {
@@ -2699,6 +2736,7 @@ fn internal_title(url: &str) -> String {
         Some(ui::internal_pages::InternalPage::Gpu) => "GPU & System".to_owned(),
         Some(ui::internal_pages::InternalPage::About) => "Internal URLs".to_owned(),
         Some(ui::internal_pages::InternalPage::Updates) => "Updates".to_owned(),
+        Some(ui::internal_pages::InternalPage::Welcome) => "Welcome".to_owned(),
         Some(ui::internal_pages::InternalPage::Invaders) => "Invaders".to_owned(),
         None => url.to_owned(),
     }

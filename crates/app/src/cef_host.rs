@@ -252,13 +252,8 @@ wrap_app! {
                 if cfg.experimental_webgpu {
                     cmd.append_switch(Some(&CefString::from("enable-unsafe-webgpu")));
                     if allow_vulkan {
-                        features.push_str(",Vulkan,DefaultANGLEVulkan,VulkanFromANGLE");
+                        features.push_str(",Vulkan");
                         cmd.append_switch(Some(&CefString::from("ignore-gpu-blocklist")));
-                        cmd.append_switch(Some(&CefString::from("enable-native-gpu-memory-buffers")));
-                        cmd.append_switch_with_value(
-                            Some(&CefString::from("use-angle")),
-                            Some(&CefString::from("vulkan")),
-                        );
                     }
                 }
                 if cfg.hardware_accel {

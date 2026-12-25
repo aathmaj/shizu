@@ -220,10 +220,10 @@ impl StartupBehavior {
 /// Default search engine for non-URL queries in the URL pill.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SearchEngine {
-    #[default]
     DuckDuckGo,
     BraveSearch,
     Startpage,
+    #[default]
     Google,
     Custom,
 }
@@ -513,6 +513,7 @@ pub struct UiConfig {
     pub new_tab_bg_path: String,
     pub new_tab_bg_dim: u8,
     pub custom_theme_path: String,
+    pub onboarding_completed: bool,
     pub tab_layout: TabLayout,
     pub startup_behavior: StartupBehavior,
     pub startup_url: String,
@@ -569,6 +570,7 @@ impl Default for UiConfig {
             new_tab_bg_path: String::new(),
             new_tab_bg_dim: 35,
             custom_theme_path: String::new(),
+            onboarding_completed: false,
             tab_layout: TabLayout::TopbarWithVerticalTabs,
             startup_behavior: StartupBehavior::RestoreSession,
             startup_url: String::new(),

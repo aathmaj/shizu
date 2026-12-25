@@ -1678,8 +1678,15 @@ fn show_tab_row(
         icons::paint_sized(ui.painter(), icon_center, fallback_icon, 14.0, fallback_color);
     }
 
+    let close_target = hovered || (is_active && close_resp.hovered());
+    let close_fade = ui.ctx().animate_bool_with_time(
+        Id::unique(("tab_close_fade", tab.id.0)),
+        close_target,
+        0.10,
+    );
+    let right_pad = 10.0 + close_fade * 20.0;
     let title_left = rect.left() + 28.0;
-    let title_right = rect.right() - 32.0;
+    let title_right = rect.right() - right_pad;
     let max_title_w = (title_right - title_left).max(20.0);
     let galley = ui.painter().layout_no_wrap(
         tab.title.clone(),
@@ -1698,12 +1705,6 @@ fn show_tab_row(
         .with_clip_rect(title_clip)
         .galley(title_pos, galley, title_color);
 
-    let close_target = hovered || (is_active && close_resp.hovered());
-    let close_fade = ui.ctx().animate_bool_with_time(
-        Id::unique(("tab_close_fade", tab.id.0)),
-        close_target,
-        0.10,
-    );
     if close_fade > 0.01 {
         let base_x = if close_resp.hovered() {
             p.danger
@@ -2414,6 +2415,7 @@ pub(crate) fn internal_tab_icon(url: &str) -> IconKind {
         Some(crate::ui::internal_pages::InternalPage::Gpu) => IconKind::Cpu,
         Some(crate::ui::internal_pages::InternalPage::About) => IconKind::Info,
         Some(crate::ui::internal_pages::InternalPage::Updates) => IconKind::Reload,
+        Some(crate::ui::internal_pages::InternalPage::Welcome) => IconKind::Star,
         Some(crate::ui::internal_pages::InternalPage::Invaders) => IconKind::Cpu,
         None => IconKind::Globe,
     }

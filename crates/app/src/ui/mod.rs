@@ -272,6 +272,7 @@ pub enum UiAction {
     CheckAppUpdate,
     CheckCefUpdate,
     CheckAllUpdates,
+    CompleteOnboarding,
     SetNewTabBgPath(String),
     SetNewTabBgDim(u8),
     PickNewTabBgImage,
