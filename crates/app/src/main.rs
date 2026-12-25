@@ -12,6 +12,7 @@ mod storage;
 mod tests;
 mod theme;
 mod ui;
+mod updater;
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -159,6 +160,7 @@ struct BrowserApp {
     menu_open: bool,
     zoom_percent: i32,
     anim: SidebarAnimState,
+    updater: updater::UpdaterHandle,
     adaptive_current: [[f32; 3]; 9],
     adaptive_target: Option<[[f32; 3]; 9]>,
     adaptive_last_tick: Instant,
@@ -248,6 +250,10 @@ impl BrowserApp {
             state.open_tab(ws, title, arg_url, true);
         }
         apply_theme(&egui_ctx, config.theme, config.accent);
+        let updater = updater::UpdaterHandle::default();
+        egui_ctx.data_mut(|d| {
+            d.insert_temp(Id::unique("shizu_updater_handle"), updater.clone());
+        });
 
         let painter = pollster::block_on(Painter::new(
             egui_ctx.clone(),
@@ -280,6 +286,7 @@ impl BrowserApp {
             menu_open: cli.open_menu,
             zoom_percent,
             anim: SidebarAnimState::default(),
+            updater,
             adaptive_current: [[28.0, 30.0, 36.0]; 9],
             adaptive_target: None,
             adaptive_last_tick: Instant::now(),
@@ -1560,6 +1567,12 @@ impl BrowserApp {
                 UiAction::ClearAllSitePermissions => {
                     self.config.site_permissions.clear();
                     save_settings(&self.config);
+                }
+                UiAction::CheckAppUpdate => {
+                    self.updater.check_app(self.egui_ctx.clone());
+                }
+                UiAction::CheckCefUpdate => {
+                    self.updater.check_cef(self.egui_ctx.clone());
                 }
                 UiAction::RespondJsDialog { id, accept, input } => {
                     self.js_dialog = None;

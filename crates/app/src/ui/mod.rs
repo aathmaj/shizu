@@ -269,6 +269,8 @@ pub enum UiAction {
         key: String,
     },
     ClearAllSitePermissions,
+    CheckAppUpdate,
+    CheckCefUpdate,
     RespondJsDialog {
         id: u64,
         accept: bool,

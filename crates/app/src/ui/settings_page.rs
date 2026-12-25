@@ -1784,13 +1784,71 @@ fn show_cat_about(
     p: &Palette,
     actions: &mut Vec<UiAction>,
 ) {
+    let updater = ui.ctx().data(|d| {
+        d.get_temp::<crate::updater::UpdaterHandle>(Id::unique("shizu_updater_handle"))
+    });
+    let app_status = updater
+        .as_ref()
+        .map(|u| u.app_status())
+        .unwrap_or_default();
+    let cef_status = updater
+        .as_ref()
+        .map(|u| u.cef_status())
+        .unwrap_or_default();
+
+    // Shizu browser updates card
     settings_card(ui, p, |ui| {
-        settings_row(ui, p, "Shizu", Some("v0.1.0 (GPL-3.0-or-later)"), |_| {});
+        let app_sub = format!(
+            "v{} · {}",
+            crate::updater::CURRENT_APP_VERSION,
+            app_status.summary()
+        );
+        settings_row(ui, p, "Shizu Updates", Some(&app_sub), |ui| {
+            let checking = app_status == crate::updater::UpdateStatus::Checking;
+            let label = if checking {
+                "Checking..."
+            } else {
+                "Check for updates"
+            };
+            if action_button(ui, p, label, false).clicked() && !checking {
+                actions.push(UiAction::CheckAppUpdate);
+            }
+            if let crate::updater::UpdateStatus::Available { url, .. } = &app_status {
+                ui.add_space(6.0);
+                if action_button(ui, p, "Open release", false).clicked() {
+                    actions.push(UiAction::OpenNewTabWithUrl(url.clone()));
+                }
+            }
+        });
         row_divider(ui, p);
-        settings_row(ui, p, "Chromium Embedded Framework", Some("CEF 158.0.7 (Alloy OSR)"), |_| {});
+
+        // CEF runtime updates card row
+        let cef_sub = format!(
+            "CEF {} (Alloy OSR) · {}",
+            crate::updater::CURRENT_CEF_VERSION,
+            cef_status.summary()
+        );
+        settings_row(ui, p, "CEF Runtime Updates", Some(&cef_sub), |ui| {
+            let checking = cef_status == crate::updater::UpdateStatus::Checking;
+            let label = if checking {
+                "Checking..."
+            } else {
+                "Check CEF updates"
+            };
+            if action_button(ui, p, label, false).clicked() && !checking {
+                actions.push(UiAction::CheckCefUpdate);
+            }
+            if let crate::updater::UpdateStatus::Available { url, .. } = &cef_status {
+                ui.add_space(6.0);
+                if action_button(ui, p, "Download build", false).clicked() {
+                    actions.push(UiAction::OpenNewTabWithUrl(url.clone()));
+                }
+            }
+        });
         row_divider(ui, p);
+
         let filter_status = if adblock.is_enabled() {
-            "adblock-engine active (EasyList + EasyPrivacy)"
+            "adblock-engine active (EasyList + EasyPrivacy + uBlock)"
         } else {
             "adblock-engine paused"
         };
