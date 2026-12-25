@@ -199,11 +199,6 @@ pub fn show_settings_page(
 
                             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                                 ui.add_space(4.0);
-                                ui.label(
-                                    RichText::new("v0.1.0 · CEF 158.0.7")
-                                        .size(11.5)
-                                        .color(p.text_discarded),
-                                );
                             });
                         });
                 },
@@ -1905,7 +1900,8 @@ fn show_custom_gradient_maker(
         ui.ctx().data_mut(|d| d.remove::<usize>(drag_id));
     }
 
-    // Draw the draggable color dots (primary dot is larger with thicker white ring)
+    // Draw the draggable color dots (primary dot is larger with thicker white ring + hover scale animation)
+    let pointer_pos = ui.input(|i| i.pointer.hover_pos());
     for (i, &[ix, iy]) in cg.dots.iter().enumerate() {
         let u = (ix as f32 / 1000.0).clamp(0.0, 1.0);
         let v = (iy as f32 / 1000.0).clamp(0.0, 1.0);
@@ -1913,7 +1909,14 @@ fn show_custom_gradient_maker(
             pad_rect.left() + u * pad_rect.width(),
             pad_rect.top() + v * pad_rect.height(),
         );
-        let radius = if i == 0 { 13.0 } else { 9.0 };
+        let base_r = if i == 0 { 13.0 } else { 9.0 };
+        let is_hovered = pointer_pos.is_some_and(|pp| pp.distance(center) <= base_r + 7.0);
+        let hov_t = ui.ctx().animate_bool_with_time(
+            Id::unique(("grad_dot_hov", i)),
+            is_hovered || active_dot == Some(i),
+            0.12,
+        );
+        let radius = base_r + hov_t * 2.5;
         let col = crate::theme::dot_preview_color(u, v);
         ui.painter()
             .circle_filled(center, radius + 2.5, Color32::WHITE);

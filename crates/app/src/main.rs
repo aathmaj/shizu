@@ -769,6 +769,13 @@ impl BrowserApp {
                     self.activate_cef_for_current_tab();
                     changed = true;
                 }
+                UiAction::CloseWorkspace(ws_id) => {
+                    if self.state.close_workspace(ws_id) {
+                        self.sync_url_draft();
+                        self.activate_cef_for_current_tab();
+                        changed = true;
+                    }
+                }
                 UiAction::NewTab => {
                     let ws = self.state.active_workspace_id();
                     // Reuse an already-open blank New Tab instead of stacking duplicates.

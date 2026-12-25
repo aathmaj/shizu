@@ -275,33 +275,101 @@ pub fn show_vertical_tab_rail(
                     open = !open;
                     ui.ctx().data_mut(|d| d.insert_temp(pop_id, open));
                 }
-                if open {
+                let ws_fade = ui.ctx().animate_bool_with_time(
+                    Id::unique("vrail_ws_pop_fade"),
+                    open,
+                    0.12,
+                );
+                if open || ws_fade > 0.01 {
                     let active_ws_id = state.active_workspace_id();
                     let ws_list: Vec<(WorkspaceId, String, usize)> = state
                         .workspaces()
                         .map(|w| (w.id, w.name.clone(), w.tab_ids.len()))
                         .collect();
+                    let can_close = ws_list.len() > 1;
+                    let slide_y = (1.0 - ws_fade) * -5.0;
                     let area_resp = Area::new(Id::unique("vrail_ws_popover"))
                         .order(Order::Foreground)
-                        .fixed_pos(pos2(h_rect.left(), h_rect.bottom() + 4.0))
+                        .fixed_pos(pos2(h_rect.left(), h_rect.bottom() + 4.0 + slide_y))
                         .show(ui.ctx(), |ui| {
+                            ui.set_opacity(ws_fade);
                             Frame::new()
                                 .fill(p.popover_bg)
                                 .stroke(Stroke::new(1.0, p.border_contrast))
                                 .corner_radius(CornerRadius::same(CHROME_RADIUS))
                                 .inner_margin(Margin::same(6))
                                 .show(ui, |ui| {
-                                    ui.set_width(188.0);
+                                    ui.set_width(204.0);
                                     for (id, name, count) in ws_list {
                                         let label = if id == active_ws_id {
                                             format!("• {name}")
                                         } else {
                                             name
                                         };
-                                        if menu_row(ui, &p, &label, &count.to_string()).clicked() {
-                                            actions.push(UiAction::SwitchWorkspace(id));
-                                            ui.ctx().data_mut(|d| d.insert_temp(pop_id, false));
-                                        }
+                                        ui.horizontal(|ui| {
+                                            let row_w = if can_close { 164.0 } else { 192.0 };
+                                            let (rr, rresp) = ui.allocate_exact_size(
+                                                Vec2::new(row_w, 26.0),
+                                                Sense::click(),
+                                            );
+                                            if rresp.hovered() {
+                                                ui.painter().rect_filled(
+                                                    rr,
+                                                    CornerRadius::same(6),
+                                                    p.surface_hover,
+                                                );
+                                            }
+                                            ui.painter().text(
+                                                pos2(rr.left() + 8.0, rr.center().y),
+                                                Align2::LEFT_CENTER,
+                                                &label,
+                                                FontId::proportional(12.5),
+                                                if id == active_ws_id || rresp.hovered() {
+                                                    p.text_primary
+                                                } else {
+                                                    p.text_secondary
+                                                },
+                                            );
+                                            ui.painter().text(
+                                                pos2(rr.right() - 8.0, rr.center().y),
+                                                Align2::RIGHT_CENTER,
+                                                count.to_string(),
+                                                FontId::proportional(11.0),
+                                                p.text_discarded,
+                                            );
+                                            if rresp.clicked() {
+                                                actions.push(UiAction::SwitchWorkspace(id));
+                                                ui.ctx().data_mut(|d| d.insert_temp(pop_id, false));
+                                            }
+                                            if can_close {
+                                                let (xr, xresp) = ui.allocate_exact_size(
+                                                    Vec2::splat(24.0),
+                                                    Sense::click(),
+                                                );
+                                                if xresp.hovered() {
+                                                    ui.painter().rect_filled(
+                                                        xr,
+                                                        CornerRadius::same(5),
+                                                        p.surface_active,
+                                                    );
+                                                }
+                                                icons::paint_sized(
+                                                    ui.painter(),
+                                                    xr.center(),
+                                                    IconKind::Close,
+                                                    12.0,
+                                                    if xresp.hovered() {
+                                                        p.danger
+                                                    } else {
+                                                        p.text_discarded
+                                                    },
+                                                );
+                                                if xresp.on_hover_text("Close workspace").clicked() {
+                                                    actions.push(UiAction::CloseWorkspace(id));
+                                                    ui.ctx().data_mut(|d| d.insert_temp(pop_id, false));
+                                                }
+                                            }
+                                        });
                                     }
                                     draw_hairline(ui, &p);
                                     if menu_row(ui, &p, "+ New Workspace", "").clicked() {
@@ -310,14 +378,16 @@ pub fn show_vertical_tab_rail(
                                     }
                                 });
                         });
-                    let clicked_outside = ui.ctx().input(|i| {
-                        i.pointer.primary_clicked()
-                            && i.pointer
-                                .interact_pos()
-                                .is_some_and(|pt| !area_resp.response.rect.contains(pt) && !h_rect.contains(pt))
-                    });
-                    if clicked_outside || ui.ctx().input(|i| i.key_pressed(Key::Escape)) {
-                        ui.ctx().data_mut(|d| d.insert_temp(pop_id, false));
+                    if open {
+                        let clicked_outside = ui.ctx().input(|i| {
+                            i.pointer.primary_clicked()
+                                && i.pointer
+                                    .interact_pos()
+                                    .is_some_and(|pt| !area_resp.response.rect.contains(pt) && !h_rect.contains(pt))
+                        });
+                        if clicked_outside || ui.ctx().input(|i| i.key_pressed(Key::Escape)) {
+                            ui.ctx().data_mut(|d| d.insert_temp(pop_id, false));
+                        }
                     }
                 }
                 ui.add_space(4.0);

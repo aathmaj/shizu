@@ -140,6 +140,42 @@ impl BrowserState {
         true
     }
 
+    /// Closes `workspace_id` and removes its tabs if more than one workspace exists.
+    /// Switches to an adjacent workspace if closing the active one.
+    pub fn close_workspace(&mut self, workspace_id: WorkspaceId) -> bool {
+        if self.workspace_order.len() <= 1 || !self.workspaces.contains_key(&workspace_id) {
+            return false;
+        }
+        let Some(pos) = self.workspace_order.iter().position(|&id| id == workspace_id) else {
+            return false;
+        };
+        self.workspace_order.remove(pos);
+        if self.active_workspace == workspace_id {
+            let next_pos = pos.min(self.workspace_order.len() - 1);
+            let next_id = self.workspace_order[next_pos];
+            self.active_workspace = next_id;
+            if let Some(next_tab) = self.workspaces.get(&next_id).and_then(|w| w.active_tab) {
+                let seq = self.bump_seq();
+                if let Some(tab) = self.tabs.get_mut(&next_tab) {
+                    tab.protection.is_active = true;
+                    tab.lifecycle = TabLifecycle::Live;
+                    tab.last_accessed_seq = seq;
+                }
+            }
+        }
+        if let Some(ws) = self.workspaces.remove(&workspace_id) {
+            for tid in ws.tab_ids {
+                self.tabs.remove(&tid);
+                for slot in &mut self.essentials {
+                    if slot.tab_id == Some(tid) {
+                        slot.tab_id = None;
+                    }
+                }
+            }
+        }
+        true
+    }
+
     /// Opens a new tab in `workspace_id`. Returns `None` if the workspace does not exist.
     pub fn open_tab(
         &mut self,
@@ -204,6 +240,7 @@ impl BrowserState {
         true
     }
 
+
     /// Closes and removes `tab_id` from its workspace and any Essential binding.
     pub fn close_tab(&mut self, tab_id: TabId) -> Option<TabState> {
         let removed = self.tabs.remove(&tab_id)?;
@@ -258,6 +295,7 @@ impl BrowserState {
         }
         true
     }
+
 
     /// Activates an Essential slot: focuses its bound tab, or opens a new tab in the
     /// active workspace if unbound.

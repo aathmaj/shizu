@@ -320,11 +320,21 @@ pub fn show_topbar(
                 },
             );
 
-            if anim.extensions_popover_open {
-                show_extensions_popover(ui, state, config, &p, anim, actions);
+            let ext_fade = ui.ctx().animate_bool_with_time(
+                Id::unique("ext_pop_fade"),
+                anim.extensions_popover_open,
+                0.13,
+            );
+            if anim.extensions_popover_open || ext_fade > 0.01 {
+                show_extensions_popover(ui, state, config, &p, anim, ext_fade, actions);
             }
-            if anim.downloads_popover_open {
-                show_downloads_popover(ui, downloads, &p, anim, actions);
+            let dl_fade = ui.ctx().animate_bool_with_time(
+                Id::unique("dl_pop_fade"),
+                anim.downloads_popover_open,
+                0.13,
+            );
+            if anim.downloads_popover_open || dl_fade > 0.01 {
+                show_downloads_popover(ui, downloads, &p, anim, dl_fade, actions);
             }
 
             // 2. Slim horizontal tab strip below toolbar (only in HorizontalTopBar mode)
@@ -621,6 +631,7 @@ fn show_extensions_popover(
     config: &UiConfig,
     p: &Palette,
     anim: &mut SidebarAnimState,
+    fade: f32,
     actions: &mut Vec<UiAction>,
 ) {
     let anchor = anim
@@ -630,7 +641,7 @@ fn show_extensions_popover(
     let pop_x = (anchor.right() - pop_w)
         .max(12.0)
         .min((ui.ctx().content_rect().right() - pop_w - 12.0).max(12.0));
-    let pop_y = anchor.bottom() + 6.0;
+    let pop_y = anchor.bottom() + 6.0 + (1.0 - fade) * -6.0;
 
     let active_url = state
         .active_tab_id()
@@ -642,6 +653,7 @@ fn show_extensions_popover(
         .order(egui::Order::Foreground)
         .fixed_pos(pos2(pop_x.round(), pop_y.round()))
         .show(ui.ctx(), |ui| {
+            ui.set_opacity(fade);
             Frame::new()
                 .fill(p.surface_elevated)
                 .stroke(Stroke::new(1.0, p.border_contrast))
@@ -1009,6 +1021,7 @@ fn show_downloads_popover(
     downloads: &[DownloadEntry],
     p: &Palette,
     anim: &mut SidebarAnimState,
+    fade: f32,
     actions: &mut Vec<UiAction>,
 ) {
     let anchor = anim.downloads_popover_anchor.unwrap_or_else(|| {
@@ -1021,12 +1034,13 @@ fn show_downloads_popover(
     let pop_x = (anchor.right() - pop_w)
         .max(12.0)
         .min((ui.ctx().content_rect().right() - pop_w - 12.0).max(12.0));
-    let pop_y = anchor.bottom() + 6.0;
+    let pop_y = anchor.bottom() + 6.0 + (1.0 - fade) * -6.0;
 
     let area_resp = egui::Area::new(Id::unique("downloads_toolbar_popover"))
         .order(egui::Order::Foreground)
         .fixed_pos(pos2(pop_x.round(), pop_y.round()))
         .show(ui.ctx(), |ui| {
+            ui.set_opacity(fade);
             Frame::new()
                 .fill(p.popover_bg)
                 .stroke(Stroke::new(1.0, p.border_contrast))
