@@ -529,13 +529,32 @@ pub fn show_vertical_tab_rail(
                             ui.add_space(4.0);
                         }
 
-                        // Ungrouped tabs with full smooth drag-to-reorder
+                        // Ungrouped tabs with smooth animated displacement (tabs slide out of the way!)
+                        let prev_drop_idx_id = Id::unique("vrail_prev_drop_idx");
+                        let prev_drop_idx: Option<usize> = if anim.dragging_tab.is_some() {
+                            ui.ctx().data(|d| d.get_temp(prev_drop_idx_id))
+                        } else {
+                            None
+                        };
                         for (idx, &tab_id) in ws.tab_ids.iter().enumerate() {
                             if anim.dragging_tab == Some(tab_id) {
                                 drag_from_idx = Some(idx);
                             }
                             if grouped_ids.contains(&tab_id) {
                                 continue;
+                            }
+                            // Animate a smooth slot gap opening above the target index
+                            let want_gap = anim.dragging_tab.is_some()
+                                && prev_drop_idx == Some(idx)
+                                && drag_from_idx != Some(idx)
+                                && !dragging_over_pin_zone;
+                            let gap_h = ui.ctx().animate_value_with_time(
+                                Id::unique(("tab_drag_gap", tab_id.0)),
+                                if want_gap { TAB_ROW_HEIGHT + 2.0 } else { 0.0 },
+                                0.13,
+                            );
+                            if gap_h > 0.5 {
+                                ui.add_space(gap_h);
                             }
                             if let Some(tab) = state.tab(tab_id) {
                                 let row_rect = show_tab_row(
@@ -548,10 +567,10 @@ pub fn show_vertical_tab_rail(
                                     anim,
                                     actions,
                                 );
-                                if anim.dragging_tab.is_some() {
+                                if anim.dragging_tab.is_some() && !dragging_over_pin_zone {
                                     if let Some(py) = pointer_y {
-                                        if py >= row_rect.top() - SPACING_ITEM
-                                            && py <= row_rect.bottom() + SPACING_ITEM
+                                        if py >= row_rect.top() - SPACING_ITEM - 2.0
+                                            && py <= row_rect.bottom() + SPACING_ITEM + 2.0
                                         {
                                             let (target_idx, line_y) = if py < row_rect.center().y {
                                                 (idx, row_rect.top() - 1.5)
@@ -570,6 +589,27 @@ pub fn show_vertical_tab_rail(
                                 ui.add_space(2.0);
                             }
                         }
+                        // Animated trailing gap when dropping after the very last tab
+                        let want_end_gap = anim.dragging_tab.is_some()
+                            && prev_drop_idx == Some(ws.tab_ids.len())
+                            && !dragging_over_pin_zone;
+                        let end_gap_h = ui.ctx().animate_value_with_time(
+                            Id::unique("tab_drag_gap_end"),
+                            if want_end_gap { TAB_ROW_HEIGHT + 2.0 } else { 0.0 },
+                            0.13,
+                        );
+                        if end_gap_h > 0.5 {
+                            ui.add_space(end_gap_h);
+                        }
+                        // Remember hovered slot index for smooth displacement on next frame
+                        let next_drop_idx = drop_target.map(|(t, _, _, _)| t);
+                        ui.ctx().data_mut(|d| {
+                            if let (Some(_), Some(ti)) = (anim.dragging_tab, next_drop_idx) {
+                                d.insert_temp(prev_drop_idx_id, ti);
+                            } else {
+                                d.remove::<usize>(prev_drop_idx_id);
+                            }
+                        });
 
                         if let Some(drag_id) = anim.dragging_tab {
                             ui.ctx().request_repaint();
@@ -634,11 +674,7 @@ pub fn show_vertical_tab_rail(
                                     anim.dragging_tab = None;
                                 }
                             } else if inside_rail {
-                                if let Some((target_idx, line_y, left, right)) = drop_target {
-                                    ui.painter().line_segment(
-                                        [pos2(left, line_y.round()), pos2(right, line_y.round())],
-                                        Stroke::new(2.0, p.accent),
-                                    );
+                                if let Some((target_idx, _line_y, _left, _right)) = drop_target {
                                     if ui.input(|i| i.pointer.primary_released()) {
                                         let adjusted = match drag_from_idx {
                                             Some(from) if target_idx > from => target_idx - 1,
