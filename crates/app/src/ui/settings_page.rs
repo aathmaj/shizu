@@ -668,6 +668,19 @@ fn show_cat_appearance(
         });
         row_divider(ui, p);
 
+        settings_row(
+            ui,
+            p,
+            "Window transparency & blur",
+            Some("Translucent chrome for compositor blur; turn off for solid opaque background"),
+            |ui| {
+                if pill_toggle(ui, p, "tog_window_blur", config.window_blur).clicked() {
+                    actions.push(UiAction::ToggleWindowBlur);
+                }
+            },
+        );
+        row_divider(ui, p);
+
         settings_row(ui, p, "Default page zoom", None, |ui| {
             let mut cur = config.default_zoom_percent;
             ComboBox::from_id_salt(Id::unique("combo_zoom"))

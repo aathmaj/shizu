@@ -47,7 +47,7 @@ pub fn show_topbar(
     anim: &mut SidebarAnimState,
     actions: &mut Vec<UiAction>,
 ) {
-    let p = Palette::for_mode(config.theme, config.accent);
+    let p = Palette::for_mode(config.theme, config.accent).with_blur(config.window_blur);
     let pad = if config.compact_mode { 6 } else { SIDEBAR_PADDING as i8 };
 
     let frame = Frame::new()

@@ -919,6 +919,10 @@ impl BrowserApp {
                     self.config.compact_mode = !self.config.compact_mode;
                     save_settings(&self.config);
                 }
+                UiAction::ToggleWindowBlur => {
+                    self.config.window_blur = !self.config.window_blur;
+                    save_settings(&self.config);
+                }
                 UiAction::SetStartupBehavior(behavior) => {
                     self.config.startup_behavior = behavior;
                     self.config.restore_session = behavior == StartupBehavior::RestoreSession;
@@ -2112,7 +2116,8 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                         &mut actions,
                     );
 
-                    let modal_palette = Palette::for_mode(self.config.theme, self.config.accent);
+                    let modal_palette = Palette::for_mode(self.config.theme, self.config.accent)
+                        .with_blur(self.config.window_blur);
                     if let Some(prompt) = &self.permission_prompt {
                         let anchor = egui::pos2(
                             (self.viewport_rect.left() + 16.0).round(),
@@ -2148,7 +2153,9 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                     .egui_ctx
                     .tessellate(full_output.shapes, full_output.pixels_per_point);
                 let mut textures_delta = full_output.textures_delta;
-                let clear = Palette::for_mode(self.config.theme, self.config.accent).clear_rgba;
+                let clear = Palette::for_mode(self.config.theme, self.config.accent)
+                    .with_blur(self.config.window_blur)
+                    .clear_rgba;
 
                 let mut capture_callbacks = Vec::new();
                 if let (Some(out_path), Some(deadline)) =

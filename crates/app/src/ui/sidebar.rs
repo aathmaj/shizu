@@ -44,7 +44,7 @@ pub fn show_sidebar(
     anim: &mut SidebarAnimState,
     actions: &mut Vec<UiAction>,
 ) {
-    let p = Palette::for_mode(config.theme, config.accent);
+    let p = Palette::for_mode(config.theme, config.accent).with_blur(config.window_blur);
     let target_width = if config.sidebar_collapsed {
         SIDEBAR_COLLAPSED_WIDTH
     } else {

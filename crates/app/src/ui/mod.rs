@@ -184,6 +184,7 @@ pub enum UiAction {
     SetAccent(AccentPreset),
     SetDefaultZoom(i32),
     ToggleCompactMode,
+    ToggleWindowBlur,
     SetStartupBehavior(StartupBehavior),
     SetStartupUrl(String),
     SetSearchEngine(SearchEngine),

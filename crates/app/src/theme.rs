@@ -70,13 +70,13 @@ impl Palette {
         match mode {
             ThemeMode::PureBlack => Self {
                 is_dark: true,
-                clear_rgba: [0.0, 0.0, 0.0, 0.72],
+                clear_rgba: [0.0, 0.0, 0.0, 0.80],
                 sidebar_bg: Color32::TRANSPARENT,
                 viewport_bg: Color32::TRANSPARENT,
-                popover_bg: Color32::from_rgba_unmultiplied(0x14, 0x14, 0x16, 236),
-                surface_elevated: Color32::from_rgba_unmultiplied(0x11, 0x11, 0x13, 210),
-                surface_hover: Color32::from_rgba_unmultiplied(0x20, 0x20, 0x24, 215),
-                surface_active: Color32::from_rgba_unmultiplied(0x2A, 0x2A, 0x30, 225),
+                popover_bg: Color32::from_rgba_unmultiplied(0x14, 0x14, 0x16, 244),
+                surface_elevated: Color32::from_rgba_unmultiplied(0x11, 0x11, 0x13, 224),
+                surface_hover: Color32::from_rgba_unmultiplied(0x20, 0x20, 0x24, 228),
+                surface_active: Color32::from_rgba_unmultiplied(0x2A, 0x2A, 0x30, 236),
                 border: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 20),
                 border_contrast: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 44),
                 text_primary: Color32::from_rgb(0xEC, 0xEC, 0xEE),
@@ -88,17 +88,17 @@ impl Palette {
             ThemeMode::Dark => Self {
                 is_dark: true,
                 clear_rgba: [
-                    (14.0 / 255.0) * 0.76,
-                    (14.0 / 255.0) * 0.76,
-                    (16.0 / 255.0) * 0.76,
-                    0.76,
+                    (14.0 / 255.0) * 0.82,
+                    (14.0 / 255.0) * 0.82,
+                    (16.0 / 255.0) * 0.82,
+                    0.82,
                 ],
                 sidebar_bg: Color32::TRANSPARENT,
                 viewport_bg: Color32::TRANSPARENT,
-                popover_bg: Color32::from_rgba_unmultiplied(0x1E, 0x1E, 0x24, 236),
-                surface_elevated: Color32::from_rgba_unmultiplied(0x1A, 0x1A, 0x1F, 210),
-                surface_hover: Color32::from_rgba_unmultiplied(0x27, 0x27, 0x2E, 215),
-                surface_active: Color32::from_rgba_unmultiplied(0x32, 0x32, 0x3B, 225),
+                popover_bg: Color32::from_rgba_unmultiplied(0x1E, 0x1E, 0x24, 244),
+                surface_elevated: Color32::from_rgba_unmultiplied(0x1A, 0x1A, 0x1F, 224),
+                surface_hover: Color32::from_rgba_unmultiplied(0x27, 0x27, 0x2E, 228),
+                surface_active: Color32::from_rgba_unmultiplied(0x32, 0x32, 0x3B, 236),
                 border: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 20),
                 border_contrast: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 44),
                 text_primary: Color32::from_rgb(0xEC, 0xEC, 0xEE),
@@ -125,6 +125,31 @@ impl Palette {
                 danger: Color32::from_rgb(0xDC, 0x26, 0x26),
             },
         }
+    }
+
+    /// Returns an opaque variant when `enabled` is `false`, or preserves translucency when `true`.
+    #[must_use]
+    pub fn with_blur(mut self, enabled: bool) -> Self {
+        if enabled || !self.is_dark {
+            return self;
+        }
+        let a = self.clear_rgba[3].max(0.001);
+        let r = (self.clear_rgba[0] / a).clamp(0.0, 1.0);
+        let g = (self.clear_rgba[1] / a).clamp(0.0, 1.0);
+        let b = (self.clear_rgba[2] / a).clamp(0.0, 1.0);
+        self.clear_rgba = [r, g, b, 1.0];
+        let base = Color32::from_rgb(
+            (r * 255.0).round() as u8,
+            (g * 255.0).round() as u8,
+            (b * 255.0).round() as u8,
+        );
+        self.sidebar_bg = base;
+        self.viewport_bg = base;
+        self.popover_bg = Color32::from_rgb(self.popover_bg.r(), self.popover_bg.g(), self.popover_bg.b());
+        self.surface_elevated = Color32::from_rgb(self.surface_elevated.r(), self.surface_elevated.g(), self.surface_elevated.b());
+        self.surface_hover = Color32::from_rgb(self.surface_hover.r(), self.surface_hover.g(), self.surface_hover.b());
+        self.surface_active = Color32::from_rgb(self.surface_active.r(), self.surface_active.g(), self.surface_active.b());
+        self
     }
 }
 
