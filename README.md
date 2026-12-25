@@ -1,4 +1,4 @@
-# Browser
+# Shizu
 
 A resource-conscious desktop web browser written in pure Rust (`GPL-3.0-or-later`), pairing prebuilt **CEF 158.0.7** (`Alloy` style, Off-Screen Rendering) with a reactive **`egui` 0.38.1 + `wgpu`** UI shell and in-process **`adblock-rust`** filtering.
 

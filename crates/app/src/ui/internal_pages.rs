@@ -534,7 +534,7 @@ fn show_discards(
 }
 
 fn show_about(ui: &mut Ui, p: &Palette, actions: &mut Vec<UiAction>) {
-    page_header(ui, p, "INDEX // INTERNAL", "Browser Internal URLs");
+    page_header(ui, p, "INDEX // INTERNAL", "Shizu Internal URLs");
     section_card(ui, p, |ui| {
         for (url, desc) in [
             ("browser://settings", "Appearance, search engine, LRU & adblock settings"),

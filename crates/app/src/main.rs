@@ -33,7 +33,7 @@ use egui_winit::winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, Eve
 use egui_winit::winit::keyboard::{Key, ModifiersState, NamedKey};
 #[cfg(feature = "cef")]
 use egui_winit::winit::platform::scancode::PhysicalKeyExtScancode;
-use egui_winit::winit::window::{CursorGrabMode, Fullscreen, Window, WindowAttributes, WindowId};
+use egui_winit::winit::window::{CursorGrabMode, Fullscreen, Icon, Window, WindowAttributes, WindowId};
 
 #[cfg(feature = "cef")]
 use cef_host::{cef_modifiers, winit_key_to_vk, AppEvent, CefHost};
@@ -1891,7 +1891,8 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
         }
 
         let attrs = WindowAttributes::default()
-            .with_title("Browser")
+            .with_title("Shizu")
+            .with_window_icon(load_shizu_window_icon())
             .with_decorations(false)
             .with_transparent(true)
             .with_inner_size(LogicalSize::new(1280.0, 800.0));
@@ -2409,6 +2410,13 @@ fn restore_state_from_snapshot(snap: SessionSnapshot) -> BrowserState {
     }
 
     state
+}
+
+fn load_shizu_window_icon() -> Option<Icon> {
+    let bytes = include_bytes!("../../../assets/shizu.png");
+    let img = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let (width, height) = img.dimensions();
+    Icon::from_rgba(img.into_raw(), width, height).ok()
 }
 
 fn clean_initial_state() -> BrowserState {

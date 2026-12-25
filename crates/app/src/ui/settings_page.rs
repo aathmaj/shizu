@@ -1240,7 +1240,7 @@ fn show_cat_about(
     actions: &mut Vec<UiAction>,
 ) {
     settings_card(ui, p, |ui| {
-        settings_row(ui, p, "Browser", Some("v0.1.0 (GPL-3.0-or-later)"), |_| {});
+        settings_row(ui, p, "Shizu", Some("v0.1.0 (GPL-3.0-or-later)"), |_| {});
         row_divider(ui, p);
         settings_row(ui, p, "Chromium Embedded Framework", Some("CEF 158.0.7 (Alloy OSR)"), |_| {});
         row_divider(ui, p);

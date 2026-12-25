@@ -131,8 +131,19 @@ pub fn show_viewport(
                 };
 
                 if tab.url.is_empty() {
+                    if let Some(tex) = shizu_logo_texture(ui.ctx()) {
+                        let size = Vec2::splat(52.0);
+                        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                        ui.painter().image(
+                            tex.id(),
+                            rect,
+                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                        ui.add_space(12.0);
+                    }
                     ui.label(
-                        RichText::new("New Tab")
+                        RichText::new("Shizu")
                             .size(22.0)
                             .strong()
                             .color(p.text_primary),
@@ -577,6 +588,20 @@ pub fn show_external_protocol_modal(
                     });
                 });
         });
+}
+
+fn shizu_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let id = Id::unique("shizu_logo_tex");
+    if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(tex);
+    }
+    let bytes = include_bytes!("../../../../assets/shizu.png");
+    let img = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let color_img = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+    let tex = ctx.load_texture("shizu_logo", color_img, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    Some(tex)
 }
 
 fn ctx_item(ui: &mut Ui, p: &Palette, label: &str) -> egui::Response {

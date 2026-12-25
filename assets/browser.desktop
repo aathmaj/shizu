@@ -1,11 +1,11 @@
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Browser
+Name=Shizu
 GenericName=Web Browser
 Comment=Resource-conscious Rust web browser
 Exec=app %u
-Icon=browser
+Icon=shizu
 Terminal=false
 Categories=Network;WebBrowser;
 MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
