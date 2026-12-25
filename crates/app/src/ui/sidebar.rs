@@ -246,17 +246,73 @@ pub fn show_vertical_tab_rail(
             }
             {
                 let ws_header = format!("{} — {}", ws.name, ws.tab_ids.len());
-                ui.horizontal(|ui| {
-                    ui.add_space(6.0);
-                    let dot_c = pos2(ui.cursor().left() + 3.0, ui.cursor().top() + 8.0);
-                    ui.painter().circle_filled(dot_c, 3.0, p.accent);
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new(ws_header)
-                            .size(11.5)
-                            .color(p.text_discarded),
-                    );
-                });
+                let pop_id = Id::unique("vrail_ws_menu_open");
+                let mut open = ui.ctx().data(|d| d.get_temp::<bool>(pop_id).unwrap_or(false));
+                let (h_rect, h_resp) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 24.0),
+                    Sense::click(),
+                );
+                if h_resp.hovered() || open {
+                    ui.painter().rect_filled(h_rect, CornerRadius::same(CHROME_RADIUS), p.surface_hover);
+                }
+                let dot_c = pos2((h_rect.left() + 10.0).round(), h_rect.center().y.round());
+                ui.painter().circle_filled(dot_c, 3.0, p.accent);
+                ui.painter().text(
+                    pos2((h_rect.left() + 22.0).round(), h_rect.center().y.round()),
+                    Align2::LEFT_CENTER,
+                    &ws_header,
+                    FontId::proportional(11.5),
+                    if h_resp.hovered() || open { p.text_primary } else { p.text_secondary },
+                );
+                if h_resp.on_hover_text("Switch or create workspace").clicked() {
+                    open = !open;
+                    ui.ctx().data_mut(|d| d.insert_temp(pop_id, open));
+                }
+                if open {
+                    let active_ws_id = state.active_workspace_id();
+                    let ws_list: Vec<(WorkspaceId, String, usize)> = state
+                        .workspaces()
+                        .map(|w| (w.id, w.name.clone(), w.tab_ids.len()))
+                        .collect();
+                    let area_resp = Area::new(Id::unique("vrail_ws_popover"))
+                        .order(Order::Foreground)
+                        .fixed_pos(pos2(h_rect.left(), h_rect.bottom() + 4.0))
+                        .show(ui.ctx(), |ui| {
+                            Frame::new()
+                                .fill(p.popover_bg)
+                                .stroke(Stroke::new(1.0, p.border_contrast))
+                                .corner_radius(CornerRadius::same(CHROME_RADIUS))
+                                .inner_margin(Margin::same(6))
+                                .show(ui, |ui| {
+                                    ui.set_width(188.0);
+                                    for (id, name, count) in ws_list {
+                                        let label = if id == active_ws_id {
+                                            format!("• {name}")
+                                        } else {
+                                            name
+                                        };
+                                        if menu_row(ui, &p, &label, &count.to_string()).clicked() {
+                                            actions.push(UiAction::SwitchWorkspace(id));
+                                            ui.ctx().data_mut(|d| d.insert_temp(pop_id, false));
+                                        }
+                                    }
+                                    draw_hairline(ui, &p);
+                                    if menu_row(ui, &p, "+ New Workspace", "").clicked() {
+                                        actions.push(UiAction::CreateWorkspace(String::new()));
+                                        ui.ctx().data_mut(|d| d.insert_temp(pop_id, false));
+                                    }
+                                });
+                        });
+                    let clicked_outside = ui.ctx().input(|i| {
+                        i.pointer.primary_clicked()
+                            && i.pointer
+                                .interact_pos()
+                                .is_some_and(|pt| !area_resp.response.rect.contains(pt) && !h_rect.contains(pt))
+                    });
+                    if clicked_outside || ui.ctx().input(|i| i.key_pressed(Key::Escape)) {
+                        ui.ctx().data_mut(|d| d.insert_temp(pop_id, false));
+                    }
+                }
                 ui.add_space(4.0);
             }
 

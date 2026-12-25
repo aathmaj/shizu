@@ -152,6 +152,7 @@ pub enum UiAction {
     NavigateUrl(String),
     ActivateEssential(usize),
     SwitchWorkspace(WorkspaceId),
+    CreateWorkspace(String),
     NewTab,
     ReopenClosedTab,
     ActivateTab(TabId),

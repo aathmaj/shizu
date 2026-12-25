@@ -747,6 +747,20 @@ impl BrowserApp {
                     self.sync_url_draft();
                     self.activate_cef_for_current_tab();
                 }
+                UiAction::CreateWorkspace(name) => {
+                    let trimmed = name.trim();
+                    let label = if trimmed.is_empty() {
+                        format!("Workspace {}", self.state.workspaces().count() + 1)
+                    } else {
+                        trimmed.to_owned()
+                    };
+                    let ws_id = self.state.create_workspace(label);
+                    self.state.switch_workspace(ws_id);
+                    self.state.open_tab(ws_id, "New Tab", "", true);
+                    self.sync_url_draft();
+                    self.activate_cef_for_current_tab();
+                    changed = true;
+                }
                 UiAction::NewTab => {
                     let ws = self.state.active_workspace_id();
                     self.state.open_tab(ws, "New Tab", "", true);
