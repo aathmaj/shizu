@@ -544,6 +544,41 @@ wrap_load_handler! {
                 frame.execute_java_script(Some(&pl_code), Some(&pl_url), 1);
             }
 
+            // Inject YouTube ad-slot CSS hiding & lightweight ad-skipper when Shields are active.
+            if self.adblock.is_enabled()
+                && (url.contains("youtube.com/") || url.contains("youtu.be/"))
+                && !self.adblock.is_allowlisted("youtube.com")
+            {
+                let yt_script = r#"(function(){
+if(window.__shizuYtAdblock)return;window.__shizuYtAdblock=1;
+var st=document.createElement('style');st.id='__shizu_yt_css';
+st.textContent='ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-banner-promo-renderer,ytd-statement-banner-renderer,#player-ads,#masthead-ad,.ytp-ad-overlay-container,.ytp-ad-message-container,ytd-promoted-sparkles-web-renderer,ytd-display-ad-renderer,tp-yt-paper-dialog:has(ytd-enforcement-message-view-model){display:none!important;}';
+(document.head||document.documentElement).appendChild(st);
+function skip(){
+  var p=document.querySelector('.html5-video-player');
+  if(!p)return;
+  var skipBtn=document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern');
+  if(skipBtn){try{skipBtn.click();}catch(_){}}
+  if(p.classList.contains('ad-showing')||p.classList.contains('ad-interrupting')){
+    var v=p.querySelector('video');
+    if(v){
+      try{
+        v.muted=true;
+        if(isFinite(v.duration)&&v.duration>0&&v.currentTime<v.duration-0.1){
+          v.currentTime=v.duration;
+        }
+      }catch(_){}
+    }
+  }
+}
+new MutationObserver(skip).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});
+setInterval(skip,400);
+})();"#;
+                let yt_code = CefString::from(yt_script);
+                let yt_url = CefString::from("adblock://youtube");
+                frame.execute_java_script(Some(&yt_code), Some(&yt_url), 1);
+            }
+
             let cosmetic = self.adblock.url_cosmetic_resources(&url);
             if !cosmetic.injected_script.is_empty() {
                 let script_url = CefString::from("adblock://scriptlet");

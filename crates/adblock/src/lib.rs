@@ -18,6 +18,10 @@ pub const EASYLIST_URL: &str = "https://easylist.to/easylist/easylist.txt";
 pub const EASYPRIVACY_URL: &str = "https://easylist.to/easylist/easyprivacy.txt";
 pub const PETER_LOWE_URL: &str =
     "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=0&mimetype=plaintext";
+pub const UBLOCK_FILTERS_URL: &str =
+    "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt";
+pub const UBLOCK_QUICK_FIXES_URL: &str =
+    "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/quick-fixes.txt";
 const CACHE_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Built-in minimal rule set used for instant startup fallback before disk cache loads.
@@ -30,6 +34,11 @@ pub const DEFAULT_SAMPLE_RULES: &str = "\
 ||googleadservices.com^
 ||adservice.google.com^
 ||pagead2.googlesyndication.com^
+||youtube.com/pagead/
+||youtube.com/api/stats/ads
+||youtube.com/get_midroll_info
+||youtube.com/ptracking
+||youtube.com/youtubei/v1/player/ad_break
 ||adnxs.com^
 ||adsrvr.org^
 ||amazon-adsystem.com^
@@ -372,7 +381,7 @@ pub fn default_cache_path() -> PathBuf {
     } else {
         std::env::temp_dir()
     };
-    base.join("browser-adblock").join("easylist-easyprivacy.fb")
+    base.join("browser-adblock").join("shizu-adblock-v2.fb")
 }
 
 fn cache_needs_refresh(path: &Path) -> bool {
@@ -398,8 +407,15 @@ fn fetch_filter_list(url: &str) -> Option<String> {
 }
 
 fn refresh_lists_into(target: &AdblockEngine, cache_path: &Path) {
-    let mut combined = String::new();
-    for list_url in [EASYLIST_URL, EASYPRIVACY_URL, PETER_LOWE_URL] {
+    let mut combined = String::from(DEFAULT_SAMPLE_RULES);
+    combined.push('\n');
+    for list_url in [
+        EASYLIST_URL,
+        EASYPRIVACY_URL,
+        PETER_LOWE_URL,
+        UBLOCK_FILTERS_URL,
+        UBLOCK_QUICK_FIXES_URL,
+    ] {
         if let Some(body) = fetch_filter_list(list_url) {
             combined.push_str(&body);
             combined.push('\n');
