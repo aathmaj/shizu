@@ -218,7 +218,7 @@ pub fn show_viewport(
                     let mut cust_open = ui.ctx().data(|d| d.get_temp::<bool>(cust_id).unwrap_or(false));
                     let card_rect = ui.ctx().content_rect();
                     let btn_rect = Rect::from_center_size(
-                        pos2(card_rect.right() - 32.0, card_rect.bottom() - 32.0),
+                        pos2(card_rect.right() - 40.0, card_rect.bottom() - 40.0),
                         Vec2::splat(34.0),
                     );
                     let btn_resp = ui.interact(btn_rect, Id::unique("newtab_cust_btn"), Sense::click());

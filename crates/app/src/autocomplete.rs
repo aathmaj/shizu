@@ -394,7 +394,50 @@ impl OmniboxState {
     ) -> Vec<OmniboxSuggestion> {
         let q = query.trim();
         if q.is_empty() {
-            return Vec::new();
+            let mut list = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            if include_history {
+                for h in history.iter().rev() {
+                    if h.url.is_empty() || h.url.starts_with("browser://") {
+                        continue;
+                    }
+                    if seen.insert(h.url.clone()) {
+                        let title = if h.title.trim().is_empty() {
+                            crate::ui::url_bar::format_display_url(&h.url)
+                        } else {
+                            h.title.clone()
+                        };
+                        list.push(OmniboxSuggestion {
+                            kind: SuggestionKind::History,
+                            title,
+                            url: h.url.clone(),
+                            display_url: crate::ui::url_bar::format_display_url(&h.url),
+                        });
+                        if list.len() >= 8 {
+                            return list;
+                        }
+                    }
+                }
+            }
+            if include_bookmarks {
+                for b in bookmarks {
+                    if b.url.is_empty() || b.url.starts_with("browser://") {
+                        continue;
+                    }
+                    if seen.insert(b.url.clone()) {
+                        list.push(OmniboxSuggestion {
+                            kind: SuggestionKind::Bookmark,
+                            title: b.title.clone(),
+                            url: b.url.clone(),
+                            display_url: crate::ui::url_bar::format_display_url(&b.url),
+                        });
+                        if list.len() >= 8 {
+                            return list;
+                        }
+                    }
+                }
+            }
+            return list;
         }
 
         let mut list = Vec::new();
