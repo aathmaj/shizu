@@ -1161,7 +1161,7 @@ pub fn save_settings_to(path: &Path, config: &UiConfig) {
             return;
         }
     }
-    if let Ok(json) = serde_json::to_string_pretty(config) {
+    if let Ok(json) = serde_json::to_string(config) {
         let _ = std::fs::write(path, json);
     }
 }
