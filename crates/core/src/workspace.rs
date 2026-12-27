@@ -9,6 +9,8 @@ pub struct Workspace {
     pub name: String,
     pub tab_ids: Vec<TabId>,
     pub active_tab: Option<TabId>,
+    /// When `true`, tabs in this workspace are skipped by the LRU discard scheduler.
+    pub exempt_from_discard: bool,
 }
 
 impl Workspace {
@@ -20,6 +22,7 @@ impl Workspace {
             name: name.into(),
             tab_ids: Vec::new(),
             active_tab: None,
+            exempt_from_discard: false,
         }
     }
 

@@ -168,3 +168,33 @@ fn reorder_duplicate_pin_and_user_protection() {
     assert!(state.unpin_essential_by_tab(t1));
     assert!(!state.is_pinned_essential(t1));
 }
+
+#[test]
+fn workspace_discard_exemption_and_tab_counts() {
+    let mut state = BrowserState::new("Personal");
+    let ws1 = state.active_workspace_id();
+    let ws2 = state.create_workspace("Work");
+
+    let t1 = state.open_tab(ws1, "P1", "https://p1.example", false).unwrap();
+    let t2 = state.open_tab(ws1, "P2", "https://p2.example", false).unwrap();
+    state.switch_workspace(ws2);
+    let w1 = state.open_tab(ws2, "W1", "https://w1.example", false).unwrap();
+    let w2 = state.open_tab(ws2, "W2", "https://w2.example", true).unwrap();
+
+    assert!(state.set_workspace_discard_exempt(ws1, true));
+    assert_eq!(state.workspace_tab_counts(ws1), (2, 2));
+    assert_eq!(state.workspace_tab_counts(ws2), (2, 2));
+
+    let discarded = state.run_discard_pass(DiscardPolicy {
+        max_live_tabs: 1,
+        max_discards_per_pass: None,
+        protect_muted_audio: false,
+    });
+    assert!(!discarded.contains(&t1));
+    assert!(!discarded.contains(&t2));
+    assert!(discarded.contains(&w1));
+    assert!(!discarded.contains(&w2));
+
+    assert_eq!(state.workspace_tab_counts(ws1), (2, 2));
+    assert_eq!(state.workspace_tab_counts(ws2), (1, 2));
+}

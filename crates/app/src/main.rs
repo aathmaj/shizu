@@ -8,6 +8,7 @@ mod autocomplete;
 mod config;
 mod favicons;
 mod fx_theme;
+mod platform;
 mod retro_audio;
 mod storage;
 #[cfg(test)]
@@ -91,6 +92,7 @@ struct CliLaunchOptions {
     focus_url: bool,
     query: Option<String>,
     positional_url: Option<String>,
+    open_palette: bool,
 }
 
 fn parse_cli_options() -> CliLaunchOptions {
@@ -122,6 +124,7 @@ fn parse_cli_options() -> CliLaunchOptions {
                 }
             }
             "--open-menu" => opts.open_menu = true,
+            "--open-palette" => opts.open_palette = true,
             "--open-url" => {
                 if let Some(u) = args.next() {
                     opts.open_url = Some(u);
@@ -176,6 +179,7 @@ struct BrowserApp {
     invaders: InvadersGame,
     audio: RetroAudio,
     find_bar: FindBarState,
+    command_palette: ui::command_palette::CommandPaletteState,
     context_menu: Option<ContextMenuPopup>,
     permission_prompt: Option<PermissionPromptPopup>,
     js_dialog: Option<JsDialogPopup>,
@@ -330,6 +334,11 @@ impl BrowserApp {
             invaders: InvadersGame::default(),
             audio: RetroAudio::default(),
             find_bar: FindBarState::default(),
+            command_palette: ui::command_palette::CommandPaletteState {
+                open: cli.open_palette,
+                focus_requested: cli.open_palette,
+                ..Default::default()
+            },
             context_menu: None,
             permission_prompt: None,
             js_dialog: None,
@@ -947,6 +956,44 @@ impl BrowserApp {
                         self.sync_url_draft();
                         self.activate_cef_for_current_tab();
                         changed = true;
+                    }
+                }
+                UiAction::ToggleWorkspaceDiscardExempt(ws_id) => {
+                    let current = self
+                        .state
+                        .workspace(ws_id)
+                        .is_some_and(|w| w.exempt_from_discard);
+                    if self.state.set_workspace_discard_exempt(ws_id, !current) {
+                        changed = true;
+                    }
+                }
+                UiAction::ExportSession => {
+                    if let Some(path) =
+                        platform::pick_save_file("Export Shizu Session", "shizu-session.json")
+                    {
+                        let snap = snapshot_from_state(&self.state, self.config.restore_session);
+                        let _ = storage::export_session_to_path(std::path::Path::new(&path), &snap);
+                    }
+                }
+                UiAction::ImportSession => {
+                    if let Some(path) = platform::pick_open_files(
+                        "Import Shizu Session",
+                        "",
+                        false,
+                        Some("JSON"),
+                        Some("*.json"),
+                    )
+                    .into_iter()
+                    .next()
+                    {
+                        if let Ok(snap) =
+                            storage::import_session_from_path(std::path::Path::new(&path))
+                        {
+                            self.state = restore_state_from_snapshot(snap);
+                            self.sync_url_draft();
+                            self.activate_cef_for_current_tab();
+                            changed = true;
+                        }
                     }
                 }
                 UiAction::NewTab => {
@@ -1763,6 +1810,8 @@ impl BrowserApp {
                     if allow {
                         #[cfg(target_os = "linux")]
                         let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+                        #[cfg(target_os = "macos")]
+                        let _ = std::process::Command::new("open").arg(&url).spawn();
                         #[cfg(target_os = "windows")]
                         let _ = std::process::Command::new("cmd")
                             .args(["/C", "start", "", &url])
@@ -1786,6 +1835,8 @@ impl BrowserApp {
                 UiAction::OpenDownloadFile(path) => {
                     #[cfg(target_os = "linux")]
                     let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
+                    #[cfg(target_os = "macos")]
+                    let _ = std::process::Command::new("open").arg(&path).spawn();
                     #[cfg(target_os = "windows")]
                     let _ = std::process::Command::new("explorer").arg(&path).spawn();
                 }
@@ -1793,6 +1844,8 @@ impl BrowserApp {
                     let dir = path.parent().unwrap_or(&path);
                     #[cfg(target_os = "linux")]
                     let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+                    #[cfg(target_os = "macos")]
+                    let _ = std::process::Command::new("open").arg(dir).spawn();
                     #[cfg(target_os = "windows")]
                     let _ = std::process::Command::new("explorer").arg(dir).spawn();
                 }
@@ -2027,6 +2080,19 @@ impl BrowserApp {
                         self.apply_actions(vec![UiAction::ActivateTab(id)]);
                         return true;
                     }
+                }
+                Key::Character(c) if c.eq_ignore_ascii_case("k") => {
+                    self.command_palette.toggle();
+                    if self.command_palette.open {
+                        self.webview_focused = false;
+                        #[cfg(feature = "cef")]
+                        if let (Some(cef), Some(tab_id)) =
+                            (&self.cef_host, self.state.active_tab_id())
+                        {
+                            cef.set_focus(tab_id, false);
+                        }
+                    }
+                    return true;
                 }
                 Key::Character(c) if c.eq_ignore_ascii_case("l") => {
                     self.focus_url_bar();
@@ -2634,6 +2700,13 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                     if let Some(ext_url) = &self.external_protocol_url {
                         show_external_protocol_modal(ui.ctx(), &modal_palette, ext_url, &mut actions);
                     }
+                    ui::command_palette::show_command_palette(
+                        ui.ctx(),
+                        &modal_palette,
+                        &self.state,
+                        &mut self.command_palette,
+                        &mut actions,
+                    );
                 });
 
                 #[cfg(feature = "cef")]
@@ -2795,40 +2868,15 @@ fn internal_title(url: &str) -> String {
 }
 
 fn pick_image_file_native() -> Option<String> {
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(out) = std::process::Command::new("zenity")
-            .args([
-                "--file-selection",
-                "--title=Choose New Tab Background",
-                "--file-filter=Images | *.png *.jpg *.jpeg *.webp",
-            ])
-            .output()
-        {
-            if out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                if !s.is_empty() {
-                    return Some(s);
-                }
-            }
-        }
-        if let Ok(out) = std::process::Command::new("kdialog")
-            .args([
-                "--getopenfilename",
-                ".",
-                "*.png *.jpg *.jpeg *.webp | Images",
-            ])
-            .output()
-        {
-            if out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                if !s.is_empty() {
-                    return Some(s);
-                }
-            }
-        }
-    }
-    None
+    platform::pick_open_files(
+        "Choose New Tab Background",
+        "",
+        false,
+        Some("Images"),
+        Some("*.png *.jpg *.jpeg *.webp"),
+    )
+    .into_iter()
+    .next()
 }
 
 fn percent_encode_query(input: &str) -> String {
@@ -2898,6 +2946,7 @@ fn snapshot_from_state(state: &BrowserState, restore_on_startup: bool) -> Sessio
             name: ws.name.clone(),
             tabs,
             active_tab_index,
+            exempt_from_discard: ws.exempt_from_discard,
         });
     }
 
@@ -2933,6 +2982,9 @@ fn restore_state_from_snapshot(snap: SessionSnapshot) -> BrowserState {
 
     for (ws_idx, ws_snap) in snap.workspaces.iter().enumerate() {
         let ws_id = ws_ids[ws_idx];
+        if ws_snap.exempt_from_discard {
+            state.set_workspace_discard_exempt(ws_id, true);
+        }
         for (t_idx, t_snap) in ws_snap.tabs.iter().enumerate() {
             let is_ws_active_tab = ws_snap.active_tab_index == Some(t_idx);
             if let Some(tid) = state.open_tab(ws_id, &t_snap.title, &t_snap.url, is_ws_active_tab) {

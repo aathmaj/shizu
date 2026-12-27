@@ -357,6 +357,34 @@ impl BrowserState {
         Some(new_id)
     }
 
+    /// Marks a workspace as exempt (or not) from automatic LRU tab discarding.
+    pub fn set_workspace_discard_exempt(&mut self, workspace_id: WorkspaceId, exempt: bool) -> bool {
+        let Some(ws) = self.workspaces.get_mut(&workspace_id) else {
+            return false;
+        };
+        ws.exempt_from_discard = exempt;
+        true
+    }
+
+    /// Returns `(live_tabs, total_tabs)` for the given workspace.
+    #[must_use]
+    pub fn workspace_tab_counts(&self, workspace_id: WorkspaceId) -> (usize, usize) {
+        let Some(ws) = self.workspaces.get(&workspace_id) else {
+            return (0, 0);
+        };
+        let total = ws.tab_ids.len();
+        let live = ws
+            .tab_ids
+            .iter()
+            .filter(|id| {
+                self.tabs
+                    .get(id)
+                    .is_some_and(|tab| tab.lifecycle == TabLifecycle::Live)
+            })
+            .count();
+        (live, total)
+    }
+
     /// Returns `true` if `tab_id` is currently bound to an Essentials slot.
     #[must_use]
     pub fn is_pinned_essential(&self, tab_id: TabId) -> bool {

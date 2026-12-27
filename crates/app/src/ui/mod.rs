@@ -1,5 +1,6 @@
 //! Reactive `egui` 0.38.1 UI components and understated finite transition state.
 
+pub mod command_palette;
 pub mod icons;
 pub mod internal_pages;
 pub mod invaders;
@@ -159,6 +160,9 @@ pub enum UiAction {
     SwitchWorkspace(WorkspaceId),
     CreateWorkspace(String),
     CloseWorkspace(WorkspaceId),
+    ToggleWorkspaceDiscardExempt(WorkspaceId),
+    ExportSession,
+    ImportSession,
     NewTab,
     ReopenClosedTab,
     ActivateTab(TabId),
