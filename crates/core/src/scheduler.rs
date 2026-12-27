@@ -48,7 +48,12 @@ impl LruDiscardScheduler {
 
         let mut eligible: Vec<_> = live_tabs
             .into_iter()
-            .filter(|tab| !tab.protection.is_protected(policy.protect_muted_audio))
+            .filter(|tab| {
+                !tab.protection.is_protected(policy.protect_muted_audio)
+                    && !state
+                        .workspace(tab.workspace_id)
+                        .is_some_and(|ws| ws.exempt_from_discard)
+            })
             .collect();
 
         eligible.sort_by_key(|tab| (tab.last_accessed_seq, tab.id));
