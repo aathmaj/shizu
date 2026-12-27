@@ -2502,30 +2502,7 @@ fn escape_js_single_quoted(input: &str) -> String {
 }
 
 fn pick_save_file_native(default_path: &str) -> Option<String> {
-    if let Ok(out) = std::process::Command::new("zenity")
-        .args(["--file-selection", "--save", "--confirm-overwrite", "--filename", default_path])
-        .output()
-    {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-            if !s.is_empty() {
-                return Some(s);
-            }
-        }
-        return None;
-    }
-    if let Ok(out) = std::process::Command::new("kdialog")
-        .args(["--getsavefilename", default_path])
-        .output()
-    {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-            if !s.is_empty() {
-                return Some(s);
-            }
-        }
-    }
-    None
+    crate::platform::pick_save_file("Save File", default_path)
 }
 
 fn pick_files_native(
@@ -2538,59 +2515,17 @@ fn pick_files_native(
     let is_multiple = base_mode == sys::cef_file_dialog_mode_t::FILE_DIALOG_OPEN_MULTIPLE as u32;
     let is_save = base_mode == sys::cef_file_dialog_mode_t::FILE_DIALOG_SAVE as u32;
 
-    let mut args = vec!["--file-selection"];
     if is_folder {
-        args.push("--directory");
-    } else if is_multiple {
-        args.push("--multiple");
-        args.push("--separator=\n");
+        crate::platform::pick_folder(title, default_path)
+            .into_iter()
+            .collect()
     } else if is_save {
-        args.push("--save");
-        args.push("--confirm-overwrite");
-    }
-    if !title.is_empty() {
-        args.push("--title");
-        args.push(title);
-    }
-    if !default_path.is_empty() {
-        args.push("--filename");
-        args.push(default_path);
-    }
-
-    if let Ok(out) = std::process::Command::new("zenity").args(&args).output() {
-        if out.status.success() {
-            return String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect();
-        }
-        return Vec::new();
-    }
-
-    let kd_flag = if is_folder {
-        "--getexistingdirectory"
-    } else if is_save {
-        "--getsavefilename"
+        crate::platform::pick_save_file(title, default_path)
+            .into_iter()
+            .collect()
     } else {
-        "--getopenfilename"
-    };
-    let start_dir = if default_path.is_empty() { "." } else { default_path };
-    if let Ok(out) = std::process::Command::new("kdialog")
-        .args([kd_flag, start_dir])
-        .output()
-    {
-        if out.status.success() {
-            return String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect();
-        }
+        crate::platform::pick_open_files(title, default_path, is_multiple, None, None)
     }
-    Vec::new()
 }
 
 fn describe_media_permissions(mask: u32) -> (String, String) {

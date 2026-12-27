@@ -235,7 +235,7 @@ pub const PROFILE_COLOR_SWATCHES: &[&str] = &[
 
 static ACTIVE_PROFILE_ID: OnceLock<String> = OnceLock::new();
 
-/// Resolves `$XDG_DOWNLOAD_DIR` or `$HOME/Downloads`.
+/// Resolves the platform Downloads directory (`$XDG_DOWNLOAD_DIR`, `$HOME/Downloads`, or `%USERPROFILE%\Downloads`).
 #[allow(dead_code)]
 #[must_use]
 pub fn downloads_dir() -> PathBuf {
@@ -244,6 +244,9 @@ pub fn downloads_dir() -> PathBuf {
     }
     if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(home).join("Downloads");
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+        return PathBuf::from(profile).join("Downloads");
     }
     std::env::temp_dir()
 }
@@ -278,9 +281,18 @@ pub fn unique_download_path(dir: &std::path::Path, suggested_name: &str) -> Path
     dir.join(format!("{stem}-overflow"))
 }
 
-/// Base profile directory (`$XDG_DATA_HOME/browser-profile` or `~/.local/share/browser-profile`).
+/// Base profile directory (`$XDG_DATA_HOME/browser-profile` on Linux,
+/// `~/Library/Application Support/browser-profile` on macOS,
+/// `%LOCALAPPDATA%\browser-profile` on Windows).
 #[must_use]
 pub fn base_profile_data_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("browser-profile");
+    }
     if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(xdg).join("browser-profile");
     }
@@ -293,9 +305,18 @@ pub fn base_profile_data_dir() -> PathBuf {
     std::env::temp_dir().join("browser-profile")
 }
 
-/// Base CEF cache directory (`$XDG_DATA_HOME/browser-cef-profile`).
+/// Base CEF cache directory (`$XDG_DATA_HOME/browser-cef-profile` on Linux,
+/// `~/Library/Caches/browser-cef-profile` on macOS,
+/// `%LOCALAPPDATA%\browser-cef-profile` on Windows).
 #[must_use]
 pub fn base_cef_profile_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home)
+            .join("Library")
+            .join("Caches")
+            .join("browser-cef-profile");
+    }
     if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(xdg).join("browser-cef-profile");
     }
@@ -495,6 +516,8 @@ pub struct SessionWorkspace {
     pub name: String,
     pub tabs: Vec<SessionTab>,
     pub active_tab_index: Option<usize>,
+    #[serde(default)]
+    pub exempt_from_discard: bool,
 }
 
 /// A saved Essential slot in `session.json`.
@@ -529,6 +552,27 @@ pub fn save_session(snapshot: &SessionSnapshot) {
     if let Ok(json) = serde_json::to_string_pretty(snapshot) {
         let _ = std::fs::write(dir.join("session.json"), json);
     }
+}
+
+/// Exports a `SessionSnapshot` as portable pretty-printed JSON to `path`.
+#[allow(dead_code)]
+pub fn export_session_to_path(
+    path: &std::path::Path,
+    snapshot: &SessionSnapshot,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create dir failed: {e}"))?;
+    }
+    let json =
+        serde_json::to_string_pretty(snapshot).map_err(|e| format!("serialize failed: {e}"))?;
+    std::fs::write(path, json).map_err(|e| format!("write failed: {e}"))
+}
+
+/// Imports a `SessionSnapshot` from a portable JSON file at `path`.
+#[allow(dead_code)]
+pub fn import_session_from_path(path: &std::path::Path) -> Result<SessionSnapshot, String> {
+    let raw = std::fs::read_to_string(path).map_err(|e| format!("read failed: {e}"))?;
+    serde_json::from_str(&raw).map_err(|e| format!("parse failed: {e}"))
 }
 
 pub fn save_high_score(score: u32) {
