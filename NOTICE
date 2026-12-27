@@ -1,0 +1,10 @@
+Shizu
+Copyright (C) 2026 Shizu contributors.
+
+This product includes software developed by:
+- ICantPlayChess/browser contributors (https://github.com/ICantPlayChess/browser, GPL-3.0-or-later) — upstream pure-Rust CEF + egui browser architecture
+- Brave Software / adblock-rust (https://github.com/brave/adblock-rust, MPL-2.0) — in-process ad and tracker blocking engine
+- Phosphor Icons / Helena Zhang & Tobias Fried (https://phosphoricons.com, MIT) — vector UI icons
+- BetterZenGradientPicker (https://github.com/JustAdumbPrsn/BetterZenGradientPicker) — interaction reference for the custom multi-dot gradient maker
+- Chromium Embedded Framework (CEF) (https://bitbucket.org/chromiumembedded/cef, BSD-3-Clause)
+- egui, wgpu, winit, and ash contributors (MIT / Apache-2.0)

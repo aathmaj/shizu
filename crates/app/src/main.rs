@@ -369,38 +369,90 @@ impl BrowserApp {
         let Some(render_state) = self.painter.render_state() else {
             return;
         };
-        let texture = match dmabuf::import_dmabuf_texture(&render_state.device, &frame) {
-            Ok(t) => t,
-            Err(err) => {
-                eprintln!("[shizu] DMA-BUF import failed: {err}");
-                return;
-            }
-        };
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut renderer = render_state.renderer.write();
-        let id = match &self.cef_texture {
-            Some(prev) => {
-                renderer.update_egui_texture_from_wgpu_texture(
+        if frame.width == 0 || frame.height == 0 {
+            return;
+        }
+        let needs_recreate = self
+            .cef_texture
+            .as_ref()
+            .is_none_or(|t| t.width != frame.width || t.height != frame.height);
+
+        if needs_recreate {
+            let texture = render_state.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("cef_dmabuf_target_bgra"),
+                size: wgpu::Extent3d {
+                    width: frame.width,
+                    height: frame.height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Bgra8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let mut renderer = render_state.renderer.write();
+            let id = match &self.cef_texture {
+                Some(prev) => {
+                    renderer.update_egui_texture_from_wgpu_texture(
+                        &render_state.device,
+                        &view,
+                        wgpu::FilterMode::Linear,
+                        prev.id,
+                    );
+                    prev.id
+                }
+                None => renderer.register_native_texture(
                     &render_state.device,
                     &view,
                     wgpu::FilterMode::Linear,
-                    prev.id,
-                );
-                prev.id
-            }
-            None => renderer.register_native_texture(
-                &render_state.device,
-                &view,
-                wgpu::FilterMode::Linear,
-            ),
+                ),
+            };
+            self.cef_texture = Some(NativeOsrTexture {
+                _texture: texture,
+                _view: view,
+                id,
+                width: frame.width,
+                height: frame.height,
+            });
+        }
+
+        let Some(tex) = &self.cef_texture else {
+            return;
         };
-        self.cef_texture = Some(NativeOsrTexture {
-            _texture: texture,
-            _view: view,
-            id,
-            width: frame.width,
-            height: frame.height,
-        });
+        if let Err(err) = dmabuf::copy_dmabuf_to_texture(
+            &render_state.device,
+            &render_state.queue,
+            &frame,
+            &tex._texture,
+            needs_recreate,
+        ) {
+            eprintln!("[shizu] DMA-BUF copy failed: {err}");
+        } else if std::env::var("SHIZU_PERF_LOG").as_deref() == Ok("1") {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static FRAMES: AtomicU64 = AtomicU64::new(0);
+            static LAST_MS: AtomicU64 = AtomicU64::new(0);
+            static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            let elapsed_ms = START.get_or_init(Instant::now).elapsed().as_millis() as u64;
+            let count = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+            let prev = LAST_MS.load(Ordering::Relaxed);
+            if elapsed_ms.saturating_sub(prev) >= 1000
+                && LAST_MS
+                    .compare_exchange(prev, elapsed_ms, Ordering::Relaxed, Ordering::Relaxed)
+                    .is_ok()
+            {
+                let dt = (elapsed_ms - prev).max(1) as f64 / 1000.0;
+                FRAMES.store(0, Ordering::Relaxed);
+                eprintln!(
+                    "[shizu-perf] dmabuf fps={:.1} ({}x{})",
+                    count as f64 / dt,
+                    frame.width,
+                    frame.height
+                );
+            }
+        }
     }
 
     #[cfg(feature = "cef")]

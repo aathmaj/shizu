@@ -254,6 +254,16 @@ wrap_app! {
                     if allow_vulkan {
                         features.push_str(",Vulkan");
                         cmd.append_switch(Some(&CefString::from("ignore-gpu-blocklist")));
+                        if std::env::var("SHIZU_DMABUF").as_deref() == Ok("1") {
+                            features.push_str(",DefaultANGLEVulkan,VulkanFromANGLE");
+                            cmd.append_switch_with_value(
+                                Some(&CefString::from("use-angle")),
+                                Some(&CefString::from("vulkan")),
+                            );
+                            cmd.append_switch(Some(&CefString::from(
+                                "enable-native-gpu-memory-buffers",
+                            )));
+                        }
                     }
                 }
                 if cfg.hardware_accel {
@@ -316,6 +326,14 @@ wrap_render_handler! {
         ) {
             if type_ != PaintElementType::VIEW || buffer.is_null() || width <= 0 || height <= 0 {
                 return;
+            }
+            if std::env::var("SHIZU_PERF_LOG").as_deref() == Ok("1") {
+                static SW_COUNT: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0);
+                let n = SW_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if n == 1 || n % 30 == 0 {
+                    eprintln!("[shizu-cef] on_paint #{n} ({width}x{height})");
+                }
             }
             let w = width as u32;
             let h = height as u32;
@@ -422,12 +440,62 @@ wrap_render_handler! {
             let Some(info) = info else {
                 return;
             };
+            if std::env::var("SHIZU_PERF_LOG").as_deref() == Ok("1") {
+                static ACC_COUNT: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0);
+                let n = ACC_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if n <= 5 || n % 30 == 0 {
+                    eprintln!(
+                        "[shizu-cef] on_accelerated_paint #{n} fmt={:?} planes={} {}x{}",
+                        info.format,
+                        info.plane_count,
+                        info.extra.coded_size.width,
+                        info.extra.coded_size.height
+                    );
+                }
+                static ACC_SEC_START: std::sync::OnceLock<std::time::Instant> =
+                    std::sync::OnceLock::new();
+                static ACC_SEC_FRAMES: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0);
+                static ACC_SEC_LAST_MS: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0);
+                let ems = ACC_SEC_START
+                    .get_or_init(std::time::Instant::now)
+                    .elapsed()
+                    .as_millis() as u64;
+                let fc = ACC_SEC_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                let pm = ACC_SEC_LAST_MS.load(std::sync::atomic::Ordering::Relaxed);
+                if ems.saturating_sub(pm) >= 1000
+                    && ACC_SEC_LAST_MS
+                        .compare_exchange(
+                            pm,
+                            ems,
+                            std::sync::atomic::Ordering::Relaxed,
+                            std::sync::atomic::Ordering::Relaxed,
+                        )
+                        .is_ok()
+                {
+                    ACC_SEC_FRAMES.store(0, std::sync::atomic::Ordering::Relaxed);
+                    eprintln!(
+                        "[shizu-cef-fps] on_accelerated_paint={:.1} fps",
+                        fc as f64 / ((ems - pm).max(1) as f64 / 1000.0)
+                    );
+                }
+            }
             if info.plane_count < 1 || info.format != ColorType::BGRA_8888 {
                 return;
             }
             let plane = &info.planes[0];
             let w = info.extra.coded_size.width.max(0) as u32;
             let h = info.extra.coded_size.height.max(0) as u32;
+            static LOGGED_ONCE: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !LOGGED_ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!(
+                    "[shizu] first DMA-BUF frame: {w}x{h} planes={} stride={} offset={} modifier=0x{:016x}",
+                    info.plane_count, plane.stride, plane.offset, info.modifier
+                );
+            }
             let Some(dmabuf) = crate::dmabuf::DmabufFrame::dup_from_raw(
                 plane.fd,
                 w,
@@ -2200,7 +2268,13 @@ impl CefHost {
                 None
             };
 
+            #[cfg(target_os = "linux")]
+            let has_dmabuf = dmabuf.is_some();
+            #[cfg(not(target_os = "linux"))]
+            let has_dmabuf = false;
+
             if frame.is_some()
+                || has_dmabuf
                 || cursor.is_some()
                 || title.is_some()
                 || url.is_some()

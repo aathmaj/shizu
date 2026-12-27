@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 pub const CURRENT_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const CURRENT_CEF_VERSION: &str = "158.0.7";
-const APP_RELEASES_API: &str = "https://api.github.com/repos/ICantPlayChess/browser/releases/latest";
+const APP_RELEASES_API: &str = "https://api.github.com/repos/triadwoozie/shizu/releases/latest";
 const CEF_INDEX_URL: &str = "https://cef-builds.spotifycdn.com/index.json";
 
 /// State machine mirroring Telekinesis's updater phases.
@@ -138,7 +138,7 @@ fn fetch_app_update() -> UpdateStatus {
     let url = val
         .get("html_url")
         .and_then(|v| v.as_str())
-        .unwrap_or("https://github.com/ICantPlayChess/browser/releases")
+        .unwrap_or("https://github.com/triadwoozie/shizu/releases")
         .to_owned();
     let notes = val
         .get("body")
