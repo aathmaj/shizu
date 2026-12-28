@@ -241,3 +241,110 @@ fn url_display_and_internal_tab_icons() {
     assert_eq!(internal_tab_icon("browser://history"), IconKind::Clock);
     assert_eq!(internal_tab_icon("browser://downloads"), IconKind::Download);
 }
+
+#[test]
+fn webstore_id_and_crx_zip_offset_parsing() {
+    use crate::config::{extract_webstore_extension_id, parse_crx_zip_offset};
+
+    let sample_id = "ddkjiahejlhfcafbddmgiahcphecmpfh";
+    assert_eq!(
+        extract_webstore_extension_id(sample_id).as_deref(),
+        Some(sample_id)
+    );
+    assert_eq!(
+        extract_webstore_extension_id(&format!(
+            "https://chromewebstore.google.com/detail/ublock-origin-lite/{sample_id}?hl=en"
+        ))
+        .as_deref(),
+        Some(sample_id)
+    );
+    assert_eq!(
+        extract_webstore_extension_id(&format!(
+            "https://clients2.google.com/service/update2/crx?response=redirect&x=id%3D{sample_id}%26uc"
+        ))
+        .as_deref(),
+        Some(sample_id)
+    );
+    assert!(extract_webstore_extension_id("https://example.com/not-an-ext").is_none());
+
+    // Synthetic CRX3 header: "Cr24" + version 3 + header_len 4 + 4 bytes + "PK\x03\x04"
+    let mut crx3 = Vec::new();
+    crx3.extend_from_slice(b"Cr24");
+    crx3.extend_from_slice(&3u32.to_le_bytes());
+    crx3.extend_from_slice(&4u32.to_le_bytes());
+    crx3.extend_from_slice(&[0xaa, 0xbb, 0xcc, 0xdd]);
+    crx3.extend_from_slice(b"PK\x03\x04rest");
+    assert_eq!(parse_crx_zip_offset(&crx3), Ok(16));
+
+    // Synthetic CRX2 header: "Cr24" + version 2 + pub_len 2 + sig_len 3 + 5 bytes + "PK\x03\x04"
+    let mut crx2 = Vec::new();
+    crx2.extend_from_slice(b"Cr24");
+    crx2.extend_from_slice(&2u32.to_le_bytes());
+    crx2.extend_from_slice(&2u32.to_le_bytes());
+    crx2.extend_from_slice(&3u32.to_le_bytes());
+    crx2.extend_from_slice(&[1, 2, 3, 4, 5]);
+    crx2.extend_from_slice(b"PK\x03\x04rest");
+    assert_eq!(parse_crx_zip_offset(&crx2), Ok(21));
+
+    assert!(parse_crx_zip_offset(b"NOT_A_CRX_FILE_AT_ALL").is_err());
+}
+
+#[test]
+fn base64_and_download_percent_math() {
+    use crate::storage::{DownloadEntry, DownloadState};
+    assert_eq!(crate::encode_base64(b"hello"), "aGVsbG8=");
+    assert_eq!(crate::encode_base64(b"ab"), "YWI=");
+    assert_eq!(crate::encode_base64(b""), "");
+
+    let dl = DownloadEntry {
+        id: 1,
+        filename: "file.iso".to_owned(),
+        url: "https://example.com/file.iso".to_owned(),
+        path: std::path::PathBuf::from("/tmp/file.iso"),
+        received_bytes: 50,
+        total_bytes: 200,
+        speed_bps: 1024,
+        is_paused: false,
+        state: DownloadState::InProgress,
+        timestamp_unix: 0,
+    };
+    assert!((dl.percent() - 25.0).abs() < 0.01);
+
+    let unknown = DownloadEntry {
+        total_bytes: 0,
+        ..dl
+    };
+    assert_eq!(unknown.percent(), 0.0);
+}
+
+#[test]
+fn window_controls_styles_positions_and_persistence() {
+    use crate::config::{UiConfig, WindowControlsPosition, WindowControlsStyle};
+
+    let styles = [
+        WindowControlsStyle::Standard,
+        WindowControlsStyle::TrafficLights,
+        WindowControlsStyle::CloseOnly,
+        WindowControlsStyle::None,
+    ];
+    let positions = [WindowControlsPosition::Left, WindowControlsPosition::Right];
+
+    assert_eq!(WindowControlsStyle::None.reserved_width(), 0.0);
+    assert!(WindowControlsStyle::CloseOnly.reserved_width() > 0.0);
+    assert!(WindowControlsStyle::TrafficLights.reserved_width() > WindowControlsStyle::CloseOnly.reserved_width());
+    assert!(WindowControlsStyle::Standard.reserved_width() >= WindowControlsStyle::TrafficLights.reserved_width());
+
+    for &pos in &positions {
+        for &style in &styles {
+            let mut cfg = UiConfig::default();
+            cfg.window_controls_position = pos;
+            cfg.window_controls_style = style;
+            let json = serde_json::to_string(&cfg).expect("serialize UiConfig");
+            let back: UiConfig = serde_json::from_str(&json).expect("deserialize UiConfig");
+            assert_eq!(back.window_controls_position, pos);
+            assert_eq!(back.window_controls_style, style);
+            assert!(!pos.label().is_empty());
+            assert!(!style.label().is_empty());
+        }
+    }
+}

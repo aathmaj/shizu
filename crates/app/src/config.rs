@@ -70,6 +70,57 @@ pub enum GradientTheme {
     None,
 }
 
+/// Which side of the chrome hosts window controls (Minimize / Maximize / Close).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum WindowControlsPosition {
+    Left,
+    #[default]
+    Right,
+}
+
+impl WindowControlsPosition {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Right => "Right",
+        }
+    }
+}
+
+/// Visual style for in-window titlebar controls.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum WindowControlsStyle {
+    #[default]
+    Standard,
+    TrafficLights,
+    CloseOnly,
+    None,
+}
+
+impl WindowControlsStyle {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard",
+            Self::TrafficLights => "macOS Traffic Lights",
+            Self::CloseOnly => "Close Only",
+            Self::None => "None (hidden)",
+        }
+    }
+
+    /// Returns the horizontal width reserved for this window control style (in logical px).
+    #[must_use]
+    pub const fn reserved_width(self) -> f32 {
+        match self {
+            Self::Standard => 86.0,
+            Self::TrafficLights => 66.0,
+            Self::CloseOnly => 30.0,
+            Self::None => 0.0,
+        }
+    }
+}
+
 impl GradientTheme {
     pub const ALL: &'static [Self] = &[
         Self::WarmDusk,
@@ -474,6 +525,234 @@ pub fn read_extension_manifest(dir_path: &str) -> ExtensionManifestInfo {
     }
 }
 
+/// Extracts a 32-character Chrome Web Store extension ID (`a`–`p`) from either a raw ID
+/// or a `chromewebstore.google.com` / `chrome.google.com/webstore` URL.
+#[must_use]
+pub fn extract_webstore_extension_id(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let is_ext_id = |s: &str| s.len() == 32 && s.bytes().all(|b| matches!(b, b'a'..=b'p' | b'A'..=b'P'));
+    if is_ext_id(trimmed) {
+        return Some(trimmed.to_ascii_lowercase());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("chromewebstore.google.com")
+        || lower.contains("chrome.google.com/webstore")
+        || lower.contains("clients2.google.com/service/update2/crx")
+        || lower.starts_with("shizu://install-ext/")
+    {
+        if let Some(after_id) = lower
+            .split("id%3d")
+            .nth(1)
+            .or_else(|| lower.split("id=").nth(1))
+        {
+            let cand: String = after_id.chars().take(32).collect();
+            if is_ext_id(&cand) {
+                return Some(cand);
+            }
+        }
+        let path_part = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+        for seg in path_part.split('/').rev() {
+            if is_ext_id(seg) {
+                return Some(seg.to_ascii_lowercase());
+            }
+        }
+    }
+    None
+}
+
+/// Parses a CRX2 or CRX3 header and returns the byte offset where the ZIP payload (`PK\x03\x04`) starts.
+pub fn parse_crx_zip_offset(bytes: &[u8]) -> Result<usize, String> {
+    if bytes.len() < 16 {
+        return Err("CRX payload too short".to_owned());
+    }
+    let offset = if &bytes[0..4] == b"Cr24" {
+        let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        match version {
+            2 => {
+                let pub_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+                let sig_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+                16usize
+                    .checked_add(pub_len)
+                    .and_then(|v| v.checked_add(sig_len))
+                    .ok_or_else(|| "CRX2 header overflow".to_owned())?
+            }
+            3 => {
+                let hdr_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+                12usize
+                    .checked_add(hdr_len)
+                    .ok_or_else(|| "CRX3 header overflow".to_owned())?
+            }
+            other => return Err(format!("Unsupported CRX version {other}")),
+        }
+    } else if &bytes[0..4] == b"PK\x03\x04" {
+        0
+    } else {
+        return Err("Invalid CRX magic (expected Cr24)".to_owned());
+    };
+
+    if offset + 4 <= bytes.len() && &bytes[offset..offset + 4] == b"PK\x03\x04" {
+        return Ok(offset);
+    }
+    // Fallback scan within the first 64 KiB for a ZIP local file header.
+    let scan_end = bytes.len().min(65_536);
+    if let Some(pos) = bytes[..scan_end].windows(4).position(|w| w == b"PK\x03\x04") {
+        return Ok(pos);
+    }
+    Err("Could not locate ZIP payload inside CRX archive".to_owned())
+}
+
+/// Downloads a Chrome Web Store `.crx`, unpacks it into `<profile>/extensions/<id>/`,
+/// validates `manifest.json` (requiring MV3 for CEF 158), and returns `(dir_path, info)`.
+pub fn install_crx_from_webstore(id_or_url: &str) -> Result<(String, ExtensionManifestInfo), String> {
+    let ext_id = extract_webstore_extension_id(id_or_url)
+        .ok_or_else(|| "Invalid Chrome Web Store URL or 32-character extension ID".to_owned())?;
+
+    let crx_url = format!(
+        "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=134.0.6998.0&acceptformat=crx2,crx3&x=id%3D{ext_id}%26installsource%3Dondemand%26uc"
+    );
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(30)))
+        .build()
+        .new_agent();
+    let resp = agent
+        .get(&crx_url)
+        .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+        .call()
+        .map_err(|e| format!("Failed to download CRX for {ext_id}: {e}"))?;
+
+    let mut crx_bytes = Vec::new();
+    use std::io::Read;
+    resp.into_body()
+        .into_reader()
+        .take(64 * 1024 * 1024)
+        .read_to_end(&mut crx_bytes)
+        .map_err(|e| format!("Failed reading CRX response: {e}"))?;
+
+    let zip_offset = parse_crx_zip_offset(&crx_bytes)?;
+    let zip_slice = &crx_bytes[zip_offset..];
+
+    let dest_dir = crate::storage::profile_data_dir()
+        .join("extensions")
+        .join(&ext_id);
+    if dest_dir.exists() {
+        let _ = std::fs::remove_dir_all(&dest_dir);
+    }
+    std::fs::create_dir_all(&dest_dir)
+        .map_err(|e| format!("Failed to create {}: {e}", dest_dir.display()))?;
+
+    let tmp_zip = std::env::temp_dir().join(format!("shizu-ext-{ext_id}.zip"));
+    std::fs::write(&tmp_zip, zip_slice)
+        .map_err(|e| format!("Failed to write temp zip: {e}"))?;
+
+    let unpack_res = unpack_zip_to_dir(&tmp_zip, &dest_dir);
+    let _ = std::fs::remove_file(&tmp_zip);
+    unpack_res?;
+
+    let dest_str = dest_dir.to_string_lossy().into_owned();
+    let info = read_extension_manifest(&dest_str);
+    if !info.valid {
+        let _ = std::fs::remove_dir_all(&dest_dir);
+        return Err("Unpacked extension does not contain a valid manifest.json".to_owned());
+    }
+    if info.manifest_version < 3 {
+        let _ = std::fs::remove_dir_all(&dest_dir);
+        return Err(format!(
+            "'{}' uses Manifest V{} (MV2). CEF 158 / Chrome 151+ only supports Manifest V3 (MV3) extensions.",
+            info.name, info.manifest_version
+        ));
+    }
+
+    Ok((dest_str, info))
+}
+
+fn unpack_zip_to_dir(zip_path: &std::path::Path, dest_dir: &std::path::Path) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = std::process::Command::new("unzip")
+            .arg("-q")
+            .arg("-o")
+            .arg(zip_path)
+            .arg("-d")
+            .arg(dest_dir)
+            .output()
+        {
+            if out.status.success() {
+                return Ok(());
+            }
+        }
+        if let Ok(out) = std::process::Command::new("python3")
+            .args(["-m", "zipfile", "-e"])
+            .arg(zip_path)
+            .arg(dest_dir)
+            .output()
+        {
+            if out.status.success() {
+                return Ok(());
+            }
+        }
+        Err("Failed to unpack extension archive (requires `unzip` or `python3`)".to_owned())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let script = format!(
+            "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+            zip_path.display().to_string().replace('\'', "''"),
+            dest_dir.display().to_string().replace('\'', "''")
+        );
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .output()
+            .map_err(|e| format!("Failed to invoke powershell Expand-Archive: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err("PowerShell Expand-Archive failed".to_owned())
+        }
+    }
+}
+
+/// Opens a native folder picker for selecting an unpacked extension directory.
+#[must_use]
+pub fn pick_extension_folder_native() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = std::process::Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--directory",
+                "--title=Select Unpacked Extension Folder",
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                if !s.is_empty() {
+                    return Some(s);
+                }
+            }
+        }
+        if let Ok(out) = std::process::Command::new("kdialog")
+            .args(["--getexistingdirectory", "."])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                if !s.is_empty() {
+                    return Some(s);
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 /// Detects host CPU model name, logical core count, and nominal performance tier.
 #[must_use]
 pub fn host_cpu_info() -> (String, usize, &'static str) {
@@ -529,6 +808,8 @@ pub struct UiConfig {
     pub default_zoom_percent: i32,
     pub compact_mode: bool,
     pub window_blur: bool,
+    pub window_controls_position: WindowControlsPosition,
+    pub window_controls_style: WindowControlsStyle,
     pub search_engine: SearchEngine,
     pub custom_search_url: String,
     pub search_suggestions: bool,
@@ -586,6 +867,8 @@ impl Default for UiConfig {
             default_zoom_percent: 100,
             compact_mode: false,
             window_blur: true,
+            window_controls_position: WindowControlsPosition::Right,
+            window_controls_style: WindowControlsStyle::Standard,
             search_engine: SearchEngine::DuckDuckGo,
             custom_search_url: String::from("https://duckduckgo.com/?q={q}"),
             search_suggestions: true,

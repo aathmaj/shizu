@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 pub const CURRENT_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const CURRENT_CEF_VERSION: &str = "158.0.7";
 const APP_RELEASES_API: &str = "https://api.github.com/repos/triadwoozie/shizu/releases/latest";
+/// Override via `SHIZU_CEF_INDEX_URL` to point at a `proprietary_codecs=true` CEF build index.
 const CEF_INDEX_URL: &str = "https://cef-builds.spotifycdn.com/index.json";
 
 /// State machine mirroring Telekinesis's updater phases.
@@ -160,7 +161,11 @@ fn fetch_app_update() -> UpdateStatus {
 }
 
 fn fetch_cef_update() -> UpdateStatus {
-    let body = match curl_get_https(CEF_INDEX_URL, "application/json") {
+    let index_url = std::env::var("SHIZU_CEF_INDEX_URL")
+        .ok()
+        .filter(|s| s.starts_with("https://"))
+        .unwrap_or_else(|| CEF_INDEX_URL.to_owned());
+    let body = match curl_get_https(&index_url, "application/json") {
         Ok(b) => b,
         Err(e) => return UpdateStatus::Failed(e),
     };

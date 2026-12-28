@@ -78,7 +78,17 @@ pub fn show_sidebar(
         .frame(frame)
         .show(ui, |ui| {
             if is_collapsed_visual {
-                show_collapsed_sidebar(ui, state, &p, menu_open, anim, actions);
+                show_collapsed_sidebar(
+                    ui,
+                    state,
+                    config,
+                    favicons,
+                    favicon_urls,
+                    &p,
+                    menu_open,
+                    anim,
+                    actions,
+                );
             } else {
                 show_expanded_sidebar(
                     ui,
@@ -101,18 +111,16 @@ pub fn show_sidebar(
             }
         });
 
-    if *menu_open {
-        show_browser_menu(
-            ui.ctx(),
-            panel_resp.response.rect,
-            config.tab_layout,
-            &p,
-            menu_open,
-            zoom_percent,
-            anim,
-            actions,
-        );
-    }
+    show_browser_menu(
+        ui.ctx(),
+        panel_resp.response.rect,
+        config.tab_layout,
+        &p,
+        menu_open,
+        zoom_percent,
+        anim,
+        actions,
+    );
 
     // Adjustable drag-to-resize handle on right edge of vertical tab rail
     if !config.sidebar_collapsed {
@@ -216,15 +224,22 @@ pub fn show_vertical_tab_rail(
                             .show(ui, |ui| {
                                 for &tab_id in &ws.tab_ids {
                                     if let Some(tab) = state.tab(tab_id) {
-                                        let initial =
-                                            tab.title.chars().next().unwrap_or('T').to_string();
-                                        let btn = compact_tile_button(
+                                        let is_active = active_tab == Some(tab_id);
+                                        let (rect, btn) = compact_tile_button(
                                             ui,
                                             &p,
                                             ("vtab_c", tab_id.0),
-                                            &initial,
-                                            active_tab == Some(tab_id),
+                                            is_active,
                                             tab.is_discarded(),
+                                        );
+                                        paint_tab_icon_at(
+                                            ui,
+                                            rect.center(),
+                                            tab,
+                                            favicons,
+                                            favicon_urls,
+                                            &p,
+                                            is_active,
                                         );
                                         if btn.on_hover_text(&tab.title).clicked() {
                                             actions.push(UiAction::ActivateTab(tab_id));
@@ -846,69 +861,126 @@ fn show_expanded_sidebar(
 ) {
     // 1. Slim Zen-style top row: muted window-control dots left, nav icons right, drag gap between
     let is_fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
-    ui.allocate_ui_with_layout(
+    let (row_rect, _) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), NAV_ROW_HEIGHT),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let row_rect = ui.max_rect();
-            if !is_fullscreen {
-                show_traffic_light_dots(ui, p, actions);
-            }
-
-            let left_end = ui.cursor().left();
-            let right_reserve = 114.0;
-            let drag_right = (row_rect.right() - right_reserve).max(left_end);
-            if drag_right > left_end + 4.0 {
-                let drag_rect = Rect::from_min_max(
-                    pos2(left_end, row_rect.top()),
-                    pos2(drag_right, row_rect.bottom()),
-                );
-                let drag_resp = ui.interact(
-                    drag_rect,
-                    Id::unique("sidebar_window_drag"),
-                    Sense::click_and_drag(),
-                );
-                if drag_resp.drag_started_by(egui::PointerButton::Primary) {
-                    actions.push(UiAction::DragWindow);
-                }
-                if drag_resp.double_clicked() {
-                    actions.push(UiAction::ToggleMaximizeWindow);
-                }
-            }
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 1.0;
-                let active_loading = state
-                    .active_tab_id()
-                    .and_then(|id| state.tab(id))
-                    .is_some_and(|t| t.protection.is_loading);
-                if reload_icon_button(ui, p, "reload", active_loading).clicked() {
-                    actions.push(UiAction::Reload);
-                }
-                if nav_icon_button(ui, p, "fwd", "Forward (Alt+Right)", IconKind::ArrowRight)
-                    .clicked()
-                {
-                    actions.push(UiAction::Forward);
-                }
-                if nav_icon_button(ui, p, "back", "Back (Alt+Left)", IconKind::ArrowLeft).clicked()
-                {
-                    actions.push(UiAction::Back);
-                }
-                if nav_icon_button(
+        Sense::hover(),
+    );
+    let mut row_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(row_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    {
+        let ui = &mut row_ui;
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let compact_row = row_rect.width() < 208.0;
+        if !is_fullscreen {
+            if config.window_controls_position == crate::config::WindowControlsPosition::Left {
+                render_window_controls(
                     ui,
                     p,
-                    "collapse",
-                    "Collapse sidebar",
-                    IconKind::SidebarLeft,
-                )
-                .clicked()
-                {
-                    actions.push(UiAction::ToggleSidebar);
+                    config.window_controls_style,
+                    config.window_controls_position,
+                    false,
+                    actions,
+                );
+            }
+        }
+
+        let left_end = ui.cursor().left();
+        let right_ctrl_w = if !is_fullscreen
+            && config.window_controls_position == crate::config::WindowControlsPosition::Right
+        {
+            if compact_row && config.window_controls_style == crate::config::WindowControlsStyle::Standard {
+                64.0
+            } else {
+                config.window_controls_style.reserved_width() + 2.0
+            }
+        } else {
+            0.0
+        };
+        let nav_w = if compact_row { 96.0 } else { 114.0 };
+        let right_reserve = nav_w + right_ctrl_w;
+        let drag_right = (row_rect.right() - right_reserve).max(left_end);
+        if drag_right > left_end + 4.0 {
+            let drag_rect = Rect::from_min_max(
+                pos2(left_end, row_rect.top()),
+                pos2(drag_right, row_rect.bottom()),
+            );
+            let drag_resp = ui.interact(
+                drag_rect,
+                Id::unique("sidebar_window_drag"),
+                Sense::click_and_drag(),
+            );
+            if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                actions.push(UiAction::DragWindow);
+            }
+            if drag_resp.double_clicked() {
+                actions.push(UiAction::ToggleMaximizeWindow);
+            }
+        }
+
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = if compact_row { 0.0 } else { 1.0 };
+            if !is_fullscreen
+                && config.window_controls_position == crate::config::WindowControlsPosition::Right
+            {
+                if compact_row && config.window_controls_style == crate::config::WindowControlsStyle::Standard {
+                    for (kind, tip, glyph, sz) in [
+                        (WindowControlKind::Close, "Close", IconKind::Close, 12.0),
+                        (WindowControlKind::Maximize, "Maximize / Restore", IconKind::Maximize, 10.5),
+                        (WindowControlKind::Minimize, "Minimize", IconKind::Minimize, 12.0),
+                    ] {
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(20.0, 20.0), Sense::click());
+                        let fg = if resp.hovered() { p.accent } else { p.text_secondary };
+                        icons::paint_sized(ui.painter(), r.center(), glyph, sz, fg);
+                        if resp.on_hover_text(tip).clicked() {
+                            match kind {
+                                WindowControlKind::Close => actions.push(UiAction::Quit),
+                                WindowControlKind::Minimize => actions.push(UiAction::MinimizeWindow),
+                                WindowControlKind::Maximize => actions.push(UiAction::ToggleMaximizeWindow),
+                            }
+                        }
+                    }
+                } else {
+                    render_window_controls(
+                        ui,
+                        p,
+                        config.window_controls_style,
+                        config.window_controls_position,
+                        true,
+                        actions,
+                    );
                 }
-            });
-        },
-    );
+            }
+            let active_loading = state
+                .active_tab_id()
+                .and_then(|id| state.tab(id))
+                .is_some_and(|t| t.protection.is_loading);
+            if reload_icon_button(ui, p, "reload", active_loading).clicked() {
+                actions.push(UiAction::Reload);
+            }
+            if nav_icon_button(ui, p, "fwd", "Forward (Alt+Right)", IconKind::ArrowRight)
+                .clicked()
+            {
+                actions.push(UiAction::Forward);
+            }
+            if nav_icon_button(ui, p, "back", "Back (Alt+Left)", IconKind::ArrowLeft).clicked() {
+                actions.push(UiAction::Back);
+            }
+            if nav_icon_button(
+                ui,
+                p,
+                "collapse",
+                "Collapse sidebar",
+                IconKind::SidebarLeft,
+            )
+            .clicked()
+            {
+                actions.push(UiAction::ToggleSidebar);
+            }
+        });
+    }
 
     ui.add_space(SPACING_SECTION);
 
@@ -1072,7 +1144,9 @@ fn show_sidebar_footer(
                     title: "Settings",
                 });
             }
-            if morphing_menu_button(ui, p, "browser_menu", *menu_open).clicked() {
+            let menu_btn = morphing_menu_button(ui, p, "browser_menu", *menu_open);
+            anim.menu_anchor = Some(menu_btn.rect);
+            if menu_btn.clicked() {
                 *menu_open = !*menu_open;
                 if *menu_open {
                     anim.menu_opened_at = Some(Instant::now());
@@ -1135,6 +1209,9 @@ fn show_sidebar_footer(
 fn show_collapsed_sidebar(
     ui: &mut Ui,
     state: &BrowserState,
+    config: &UiConfig,
+    favicons: &mut FaviconCache,
+    favicon_urls: &HashMap<TabId, String>,
     p: &Palette,
     menu_open: &mut bool,
     anim: &mut SidebarAnimState,
@@ -1148,10 +1225,12 @@ fn show_collapsed_sidebar(
         if drag_resp.double_clicked() {
             actions.push(UiAction::ToggleMaximizeWindow);
         }
-        if window_control_button(ui, p, "Close", WindowControlKind::Close).clicked() {
-            actions.push(UiAction::Quit);
+        if config.window_controls_style != crate::config::WindowControlsStyle::None {
+            if window_control_button(ui, p, "Close", WindowControlKind::Close).clicked() {
+                actions.push(UiAction::Quit);
+            }
+            ui.add_space(SPACING_ITEM);
         }
-        ui.add_space(SPACING_ITEM);
         if nav_icon_button(
             ui,
             p,
@@ -1164,16 +1243,16 @@ fn show_collapsed_sidebar(
             actions.push(UiAction::ToggleSidebar);
         }
         ui.add_space(SPACING_ITEM);
-        if nav_icon_button_colored(
+        let menu_btn = nav_icon_button_colored(
             ui,
             p,
             "browser_menu_c",
             "Menu",
             IconKind::DotsVertical,
             *menu_open,
-        )
-        .clicked()
-        {
+        );
+        anim.menu_anchor = Some(menu_btn.rect);
+        if menu_btn.clicked() {
             *menu_open = !*menu_open;
             if *menu_open {
                 anim.menu_opened_at = Some(Instant::now());
@@ -1186,20 +1265,32 @@ fn show_collapsed_sidebar(
         ui.add_space(SPACING_SECTION);
 
         for slot in state.essentials() {
-            let initial = slot.title.chars().next().unwrap_or('?').to_string();
             let is_active = slot.tab_id.is_some() && slot.tab_id == state.active_tab_id();
             let is_discarded = slot
                 .tab_id
                 .and_then(|id| state.tab(id))
                 .is_some_and(core::TabState::is_discarded);
 
-            let btn = compact_tile_button(
+            let (rect, btn) = compact_tile_button(
                 ui,
                 p,
                 ("ess_c", slot.index),
-                &initial,
                 is_active,
                 is_discarded,
+            );
+            let text_color = if is_discarded {
+                p.text_discarded
+            } else {
+                p.text_primary
+            };
+            paint_essential_icon_at(
+                ui,
+                rect.center(),
+                slot,
+                favicons,
+                favicon_urls,
+                is_discarded,
+                text_color,
             );
             if btn.on_hover_text(&slot.title).clicked() {
                 actions.push(UiAction::ActivateEssential(slot.index));
@@ -1220,15 +1311,22 @@ fn show_collapsed_sidebar(
                 .show(ui, |ui| {
                     for &tab_id in &ws.tab_ids {
                         if let Some(tab) = state.tab(tab_id) {
-                            let initial = tab.title.chars().next().unwrap_or('T').to_string();
                             let is_active = ws.active_tab == Some(tab_id);
-                            let btn = compact_tile_button(
+                            let (rect, btn) = compact_tile_button(
                                 ui,
                                 p,
                                 ("tab_c", tab_id.0),
-                                &initial,
                                 is_active,
                                 tab.is_discarded(),
+                            );
+                            paint_tab_icon_at(
+                                ui,
+                                rect.center(),
+                                tab,
+                                favicons,
+                                favicon_urls,
+                                p,
+                                is_active,
                             );
                             if btn.on_hover_text(&tab.title).clicked() {
                                 actions.push(UiAction::ActivateTab(tab_id));
@@ -1344,34 +1442,16 @@ fn show_essentials_grid(
                     egui::StrokeKind::Inside,
                 );
 
-                let host = extract_host(&slot.url).unwrap_or_default();
-                let fav_url = slot
-                    .tab_id
-                    .and_then(|id| favicon_urls.get(&id).map(String::as_str));
-                if let Some(tex) = favicons.get_or_fetch(ui.ctx(), &host, fav_url) {
-                    let center = pos2(draw_rect.center().x.round(), draw_rect.center().y.round());
-                    let icon_rect = Rect::from_center_size(center, Vec2::splat(18.0));
-                    let tint = if is_discarded {
-                        Color32::from_white_alpha(120)
-                    } else {
-                        Color32::WHITE
-                    };
-                    ui.painter().image(
-                        tex.id(),
-                        icon_rect,
-                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                        tint,
-                    );
-                } else {
-                    let monogram = slot.title.chars().next().unwrap_or('E').to_string();
-                    ui.painter().text(
-                        pos2(draw_rect.center().x.round(), draw_rect.center().y.round()),
-                        Align2::CENTER_CENTER,
-                        monogram,
-                        FontId::proportional(14.0),
-                        text_color,
-                    );
-                }
+                let center = pos2(draw_rect.center().x.round(), draw_rect.center().y.round());
+                paint_essential_icon_at(
+                    ui,
+                    center,
+                    slot,
+                    favicons,
+                    favicon_urls,
+                    is_discarded,
+                    text_color,
+                );
 
                 let tip = if slot.url.is_empty() {
                     slot.title.clone()
@@ -1782,31 +1862,74 @@ pub(crate) fn show_browser_menu(
     anim: &SidebarAnimState,
     actions: &mut Vec<UiAction>,
 ) {
-    if ctx.input(|i| i.key_pressed(Key::Escape)) {
+    if *menu_open && ctx.input(|i| i.key_pressed(Key::Escape)) {
         *menu_open = false;
-        return;
     }
 
-    let fade = anim
-        .menu_opened_at
-        .map_or(1.0, |t| (t.elapsed().as_secs_f32() / 0.10).clamp(0.0, 1.0));
-
-    let pos = pos2(
-        (sidebar_rect.right() - 8.0).round(),
-        (sidebar_rect.top() + SIDEBAR_PADDING + NAV_ROW_HEIGHT + 4.0).round(),
+    let open_t = ctx.animate_bool_with_time(
+        Id::unique("browser_menu_open_anim"),
+        *menu_open,
+        0.16,
     );
+    if !*menu_open && open_t <= 0.01 {
+        return;
+    }
+    let ease = 1.0 - (1.0 - open_t).powi(3);
 
+    let bounds = ctx.content_rect();
+    let trigger_rect = anim.menu_anchor.unwrap_or_else(|| {
+        Rect::from_min_size(
+            pos2((sidebar_rect.right() - 36.0).round(), sidebar_rect.top() + 8.0),
+            Vec2::splat(28.0),
+        )
+    });
+    let open_downward = trigger_rect.center().y < bounds.center().y;
+    let menu_w = 228.0;
+    let (pivot, anchor_pos) = if open_downward {
+        let right_x = trigger_rect
+            .right()
+            .clamp(bounds.left() + menu_w + 8.0, bounds.right() - 8.0);
+        let top_y = trigger_rect.bottom() + 6.0 + (1.0 - ease) * -6.0;
+        (Align2::RIGHT_TOP, pos2(right_x.round(), top_y.round()))
+    } else {
+        let left_x = trigger_rect
+            .left()
+            .clamp(bounds.left() + 8.0, (bounds.right() - menu_w - 8.0).max(bounds.left() + 8.0));
+        let bot_y = trigger_rect.top() - 6.0 + (1.0 - ease) * 6.0;
+        (Align2::LEFT_BOTTOM, pos2(left_x.round(), bot_y.round()))
+    };
+
+    let approx_full_h = 520.0;
+    let clip_h = (approx_full_h * ease).max(12.0);
     let area_resp = Area::new(Id::unique("three_dots_browser_menu"))
         .order(Order::Foreground)
-        .fixed_pos(pos)
-        .pivot(Align2::RIGHT_TOP)
+        .fixed_pos(anchor_pos)
+        .pivot(pivot)
         .show(ctx, |ui| {
-            ui.set_opacity(fade);
+            ui.set_opacity(ease);
+            if open_t < 0.999 {
+                let max_r = ui.available_rect_before_wrap();
+                let clip_rect = if open_downward {
+                    Rect::from_min_size(max_r.min, Vec2::new(max_r.width(), clip_h))
+                } else {
+                    Rect::from_min_max(
+                        pos2(max_r.left(), (max_r.bottom() - clip_h).max(bounds.top() + 8.0)),
+                        max_r.max,
+                    )
+                };
+                ui.set_clip_rect(clip_rect);
+            }
             Frame::new()
                 .fill(p.popover_bg)
                 .stroke(Stroke::new(1.0, p.border_contrast))
                 .corner_radius(CornerRadius::same(CHROME_RADIUS))
                 .inner_margin(Margin::same(6))
+                .shadow(egui::Shadow {
+                    offset: [0, 8],
+                    blur: 20,
+                    spread: 0,
+                    color: Color32::from_black_alpha((110.0 * ease).round() as u8),
+                })
                 .show(ui, |ui| {
                     ui.set_width(216.0);
 
@@ -1910,13 +2033,13 @@ pub(crate) fn show_browser_menu(
                 });
         });
 
-    let clicked_outside = ctx.input(|i| {
-        i.pointer.primary_clicked()
-            && i.pointer.interact_pos().is_some_and(|pt| {
-                !area_resp.response.rect.contains(pt)
-                    && pt.y > sidebar_rect.top() + SIDEBAR_PADDING + NAV_ROW_HEIGHT
-            })
-    });
+    let clicked_outside = *menu_open
+        && ctx.input(|i| {
+            i.pointer.primary_clicked()
+                && i.pointer.interact_pos().is_some_and(|pt| {
+                    !area_resp.response.rect.contains(pt) && !trigger_rect.contains(pt)
+                })
+        });
     if clicked_outside {
         *menu_open = false;
     }
@@ -2109,14 +2232,108 @@ pub(crate) fn morphing_menu_button(
     resp.on_hover_text("Menu")
 }
 
+fn paint_essential_icon_at(
+    ui: &mut Ui,
+    center: egui::Pos2,
+    slot: &core::EssentialSlot,
+    favicons: &mut FaviconCache,
+    favicon_urls: &HashMap<TabId, String>,
+    is_discarded: bool,
+    text_color: Color32,
+) {
+    let host = extract_host(&slot.url).unwrap_or_default();
+    let fav_url = slot
+        .tab_id
+        .and_then(|id| favicon_urls.get(&id).map(String::as_str));
+    if let Some(tex) = favicons.get_or_fetch(ui.ctx(), &host, fav_url) {
+        let icon_rect = Rect::from_center_size(center, Vec2::splat(18.0));
+        let tint = if is_discarded {
+            Color32::from_white_alpha(120)
+        } else {
+            Color32::WHITE
+        };
+        ui.painter().image(
+            tex.id(),
+            icon_rect,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            tint,
+        );
+    } else {
+        let monogram = slot.title.chars().next().unwrap_or('E').to_string();
+        ui.painter().text(
+            center,
+            Align2::CENTER_CENTER,
+            monogram,
+            FontId::proportional(14.0),
+            text_color,
+        );
+    }
+}
+
+fn paint_tab_icon_at(
+    ui: &mut Ui,
+    icon_center: egui::Pos2,
+    tab: &core::TabState,
+    favicons: &mut FaviconCache,
+    favicon_urls: &HashMap<TabId, String>,
+    p: &Palette,
+    is_active: bool,
+) {
+    let is_discarded = tab.lifecycle == TabLifecycle::Discarded;
+    let fallback_icon = internal_tab_icon(&tab.url);
+    let fallback_color = if is_discarded {
+        p.text_discarded
+    } else if is_active {
+        p.text_primary
+    } else {
+        p.text_secondary
+    };
+    if is_discarded {
+        icons::paint_sized(ui.painter(), icon_center, fallback_icon, 14.0, fallback_color);
+    } else if tab.protection.is_muted {
+        icons::paint(ui, icon_center, IconKind::VolumeOff, p.text_secondary);
+    } else if tab.protection.playing_audio {
+        icons::paint(ui, icon_center, IconKind::Volume2, p.accent);
+    } else if tab.protection.is_loading {
+        icons::paint_spinner(ui, icon_center, 6.2, p.accent);
+    } else if tab.url.is_empty() {
+        if let Some(tex) = crate::ui::viewport::shizu_logo_texture(ui.ctx()) {
+            let img_rect = Rect::from_center_size(icon_center, Vec2::splat(16.0));
+            ui.painter().image(
+                tex.id(),
+                img_rect,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            icons::paint_sized(ui.painter(), icon_center, fallback_icon, 14.0, fallback_color);
+        }
+    } else if parse_internal_url(&tab.url).is_none() {
+        let host = extract_host(&tab.url).unwrap_or_default();
+        let fav_url = favicon_urls.get(&tab.id).map(String::as_str);
+        if let Some(tex) = favicons.get_or_fetch(ui.ctx(), &host, fav_url) {
+            let img_rect = Rect::from_center_size(icon_center, Vec2::splat(16.0));
+            ui.painter().image(
+                tex.id(),
+                img_rect,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            icons::paint(ui, icon_center, fallback_icon, fallback_color);
+        }
+    } else {
+        icons::paint_sized(ui.painter(), icon_center, fallback_icon, 14.0, fallback_color);
+    }
+}
+
 fn compact_tile_button(
     ui: &mut Ui,
     p: &Palette,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
-    label: &str,
     is_active: bool,
     is_discarded: bool,
-) -> egui::Response {
+) -> (Rect, egui::Response) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
     let hover_t = ui.ctx().animate_bool_with_time(
         Id::unique(("compact_hover", &id_salt)),
@@ -2133,22 +2350,10 @@ fn compact_tile_button(
         p.surface_active,
         active_t,
     );
-    let text_color = if is_discarded {
-        p.text_discarded
-    } else {
-        lerp_color(p.text_secondary, p.text_primary, active_t.max(hover_t))
-    };
-
+    let _ = is_discarded;
     ui.painter()
         .rect_filled(rect, CornerRadius::same(CHROME_RADIUS), bg);
-    ui.painter().text(
-        pos2(rect.center().x.round(), rect.center().y.round()),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(13.0),
-        text_color,
-    );
-    resp
+    (rect, resp)
 }
 
 pub(crate) fn show_tab_context_menu(
@@ -2371,31 +2576,44 @@ enum WindowControlKind {
     Close,
 }
 
-/// Renders muted Zen-style traffic-light window dots on the top-left of the sidebar.
-/// Subtle dark circles at rest; warm color tint + glyph appears cleanly on hover.
-fn show_traffic_light_dots(ui: &mut Ui, p: &Palette, actions: &mut Vec<UiAction>) {
-    let dots = [
+/// Renders macOS-style `14×14px` traffic-light dots (`10px` gap) with `×`, `−`, `⤢` glyphs revealed on group hover.
+fn show_traffic_light_dots(ui: &mut Ui, p: &Palette, rtl: bool, actions: &mut Vec<UiAction>) {
+    let dots_ltr = [
         (WindowControlKind::Close, "Close", Color32::from_rgb(0xE0, 0x62, 0x5A), IconKind::Close),
         (WindowControlKind::Minimize, "Minimize", Color32::from_rgb(0xDF, 0xA8, 0x4A), IconKind::Minimize),
         (WindowControlKind::Maximize, "Maximize / Restore", Color32::from_rgb(0x5E, 0xB8, 0x6A), IconKind::Maximize),
     ];
-    let group_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(48.0, 20.0));
+    let order: [usize; 3] = if rtl { [2, 1, 0] } else { [0, 1, 2] };
+    ui.spacing_mut().item_spacing.x = 10.0;
+    let group_w = 14.0 * 3.0 + 10.0 * 2.0;
+    let group_rect = if rtl {
+        Rect::from_min_size(
+            pos2(ui.cursor().right() - group_w, ui.cursor().center().y - 10.0),
+            Vec2::new(group_w, 20.0),
+        )
+    } else {
+        Rect::from_min_size(
+            pos2(ui.cursor().left(), ui.cursor().center().y - 10.0),
+            Vec2::new(group_w, 20.0),
+        )
+    };
     let group_hovered = ui
         .input(|i| i.pointer.hover_pos().is_some_and(|pt| group_rect.contains(pt)));
-    for (kind, tip, hover_col, glyph) in dots {
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(12.0, 12.0), Sense::click());
+    for idx in order {
+        let (kind, tip, hover_col, glyph) = dots_ltr[idx];
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::click());
         let bg = if group_hovered || resp.hovered() {
             hover_col
         } else {
-            Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, if p.is_dark { 28 } else { 42 })
+            Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, if p.is_dark { 32 } else { 48 })
         };
-        ui.painter().circle_filled(rect.center(), 5.5, bg);
-        if resp.hovered() {
+        ui.painter().circle_filled(rect.center(), 7.0, bg);
+        if group_hovered || resp.hovered() {
             icons::paint_sized(
                 ui.painter(),
                 rect.center(),
                 glyph,
-                7.5,
+                8.5,
                 Color32::from_rgb(0x1E, 0x1A, 0x18),
             );
         }
@@ -2404,6 +2622,73 @@ fn show_traffic_light_dots(ui: &mut Ui, p: &Palette, actions: &mut Vec<UiAction>
                 WindowControlKind::Close => actions.push(UiAction::Quit),
                 WindowControlKind::Minimize => actions.push(UiAction::MinimizeWindow),
                 WindowControlKind::Maximize => actions.push(UiAction::ToggleMaximizeWindow),
+            }
+        }
+    }
+}
+
+/// Renders a single crisp circular `×` button (`26×26px` subtle circle on idle/hover).
+fn show_close_only_button(ui: &mut Ui, p: &Palette, actions: &mut Vec<UiAction>) {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+    let hov_t = ui.ctx().animate_bool_with_time(
+        Id::unique("win_ctrl_close_only_hov"),
+        resp.hovered(),
+        0.10,
+    );
+    let bg = lerp_color(
+        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, if p.is_dark { 14 } else { 18 }),
+        Color32::from_rgba_unmultiplied(0xE0, 0x52, 0x52, 200),
+        hov_t,
+    );
+    ui.painter().circle_filled(rect.center(), 12.0, bg);
+    let fg = lerp_color(p.text_secondary, Color32::WHITE, hov_t);
+    icons::paint_sized(ui.painter(), rect.center(), IconKind::Close, 12.0, fg);
+    if resp.on_hover_text("Close").clicked() {
+        actions.push(UiAction::Quit);
+    }
+}
+
+/// Renders window controls according to `style` and `position` (`rtl` indicates `Layout::right_to_left`).
+pub fn render_window_controls(
+    ui: &mut Ui,
+    p: &Palette,
+    style: crate::config::WindowControlsStyle,
+    _position: crate::config::WindowControlsPosition,
+    rtl: bool,
+    actions: &mut Vec<UiAction>,
+) {
+    match style {
+        crate::config::WindowControlsStyle::None => {}
+        crate::config::WindowControlsStyle::CloseOnly => show_close_only_button(ui, p, actions),
+        crate::config::WindowControlsStyle::TrafficLights => {
+            show_traffic_light_dots(ui, p, rtl, actions);
+        }
+        crate::config::WindowControlsStyle::Standard => {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if rtl {
+                if window_control_button(ui, p, "Close", WindowControlKind::Close).clicked() {
+                    actions.push(UiAction::Quit);
+                }
+                if window_control_button(ui, p, "Maximize / Restore", WindowControlKind::Maximize)
+                    .clicked()
+                {
+                    actions.push(UiAction::ToggleMaximizeWindow);
+                }
+                if window_control_button(ui, p, "Minimize", WindowControlKind::Minimize).clicked() {
+                    actions.push(UiAction::MinimizeWindow);
+                }
+            } else {
+                if window_control_button(ui, p, "Minimize", WindowControlKind::Minimize).clicked() {
+                    actions.push(UiAction::MinimizeWindow);
+                }
+                if window_control_button(ui, p, "Maximize / Restore", WindowControlKind::Maximize)
+                    .clicked()
+                {
+                    actions.push(UiAction::ToggleMaximizeWindow);
+                }
+                if window_control_button(ui, p, "Close", WindowControlKind::Close).clicked() {
+                    actions.push(UiAction::Quit);
+                }
             }
         }
     }
@@ -2432,6 +2717,7 @@ pub(crate) fn internal_tab_icon(url: &str) -> IconKind {
 }
 
 /// Renders compact in-window Close / Maximize / Minimize buttons (expects a right-to-left layout).
+#[allow(dead_code)]
 pub fn show_window_controls(ui: &mut Ui, p: &Palette, actions: &mut Vec<UiAction>) {
     ui.spacing_mut().item_spacing.x = 2.0;
     if window_control_button(ui, p, "Close", WindowControlKind::Close).clicked() {

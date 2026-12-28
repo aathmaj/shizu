@@ -71,7 +71,9 @@ pub fn show_viewport(
             .corner_radius(CornerRadius::ZERO)
     };
 
+    let mut inner_viewport_rect: Option<Rect> = None;
     let resp = CentralPanel::default().frame(frame).show(ui, |ui| {
+        inner_viewport_rect = Some(ui.max_rect());
         if !has_opaque_page && !is_fullscreen {
             let card_rect = ui.max_rect();
             let scrim = if p.is_dark {
@@ -431,7 +433,7 @@ pub fn show_viewport(
         });
     });
 
-    let viewport_rect = resp.response.rect;
+    let viewport_rect = inner_viewport_rect.unwrap_or(resp.response.rect);
 
     if find_bar.open {
         show_find_bar(ui.ctx(), viewport_rect, &p, find_bar, actions);
@@ -532,9 +534,19 @@ fn show_context_menu(
         return;
     }
 
+    let bounds = ctx.content_rect();
+    let clamped_pos = pos2(
+        menu.screen_pos
+            .x
+            .clamp(bounds.left() + 8.0, (bounds.right() - 196.0).max(bounds.left() + 8.0)),
+        menu.screen_pos
+            .y
+            .clamp(bounds.top() + 8.0, (bounds.bottom() - 260.0).max(bounds.top() + 8.0)),
+    );
+
     let area_resp = Area::new(Id::unique("webview_context_menu"))
         .order(Order::Foreground)
-        .fixed_pos(menu.screen_pos)
+        .fixed_pos(clamped_pos)
         .show(ctx, |ui| {
             Frame::new()
                 .fill(p.popover_bg)

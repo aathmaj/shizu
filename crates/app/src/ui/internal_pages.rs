@@ -1486,30 +1486,9 @@ fn show_download_card(
             ui.add_space(4.0);
             let bar_w = ui.available_width().max(80.0);
             let (bar_r, _) = ui.allocate_exact_size(Vec2::new(bar_w, 4.0), Sense::hover());
-            ui.painter()
-                .rect_filled(bar_r, CornerRadius::same(2), p.surface_active);
-            let frac = (dl.percent() / 100.0).clamp(0.0, 1.0);
-            if frac > 0.0 {
-                let fill_r = Rect::from_min_size(bar_r.min, Vec2::new(bar_w * frac, 4.0));
-                ui.painter()
-                    .rect_filled(fill_r, CornerRadius::same(2), p.accent);
-            }
+            paint_download_progress_bar(ui, bar_r, dl, p);
             ui.add_space(2.0);
-            let meta = if dl.total_bytes > 0 {
-                let sp = if !dl.is_paused && dl.speed_bps > 0 {
-                    format!(" · {}/s", format_bytes(dl.speed_bps))
-                } else {
-                    String::new()
-                };
-                format!(
-                    "{} / {} ({:.0}%){sp}",
-                    format_bytes(dl.received_bytes),
-                    format_bytes(dl.total_bytes),
-                    dl.percent()
-                )
-            } else {
-                format_bytes(dl.received_bytes)
-            };
+            let meta = format_download_meta(dl);
             ui.label(RichText::new(meta).size(11.0).color(p.text_secondary));
         }
     });
@@ -1642,7 +1621,7 @@ fn show_extensions_page(
     page_header(
         ui,
         p,
-        "Load and manage unpacked Chromium extensions (--load-extension, restart required for CEF reload).",
+        "Install MV3 extensions from a Chrome Web Store URL / ID or load an unpacked folder (--load-extension; restart Shizu to activate in CEF).",
         "Extensions",
     );
 
@@ -1650,30 +1629,57 @@ fn show_extensions_page(
         ui.horizontal(|ui| {
             let resp = ui.add(
                 TextEdit::singleline(&mut page_state.extension_path_draft)
-                    .hint_text("/path/to/unpacked-extension (contains manifest.json)")
-                    .desired_width(420.0),
+                    .hint_text("Chrome Web Store URL, 32-char extension ID, or /path/to/unpacked-extension")
+                    .desired_width(400.0),
             );
             if resp.hovered() || resp.has_focus() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
             }
             ui.add_space(6.0);
-            if pill_btn(ui, p, "Load unpacked", false).clicked() {
-                let path = page_state.extension_path_draft.trim().to_owned();
-                if !path.is_empty() {
-                    if std::path::Path::new(&path).join("manifest.json").is_file() {
-                        page_state.extension_status = format!("Loaded: {path} (restart Shizu to activate in CEF)");
-                        actions.push(UiAction::LoadUnpackedExtension(path));
+            let submit = pill_btn(ui, p, "Install / Load", true).clicked()
+                || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            if submit {
+                let raw = page_state.extension_path_draft.trim().to_owned();
+                if !raw.is_empty() {
+                    if let Some(ext_id) = crate::config::extract_webstore_extension_id(&raw) {
+                        page_state.extension_status =
+                            format!("Downloading & unpacking Chrome Web Store extension {ext_id}…");
+                        actions.push(UiAction::InstallWebstoreExtension(ext_id));
+                        page_state.extension_path_draft.clear();
+                    } else if std::path::Path::new(&raw).join("manifest.json").is_file() {
+                        let info = crate::config::read_extension_manifest(&raw);
+                        if info.valid && info.manifest_version < 3 {
+                            page_state.extension_status = format!(
+                                "Warning: '{}' uses Manifest V{} (MV2). CEF 158 / Chrome 151+ only supports MV3.",
+                                info.name, info.manifest_version
+                            );
+                        } else {
+                            page_state.extension_status =
+                                format!("Loaded: {raw} (restart Shizu to activate in CEF)");
+                        }
+                        actions.push(UiAction::LoadUnpackedExtension(raw));
                         page_state.extension_path_draft.clear();
                     } else {
                         page_state.extension_status =
-                            "Directory must contain a valid manifest.json file".to_owned();
+                            "Enter a valid Chrome Web Store URL/ID or a folder containing manifest.json".to_owned();
                     }
                 }
+            }
+            ui.add_space(4.0);
+            if pill_btn(ui, p, "Browse folder…", false).clicked() {
+                actions.push(UiAction::PickExtensionFolder);
             }
         });
         if !page_state.extension_status.is_empty() {
             ui.add_space(6.0);
-            ui.label(RichText::new(&page_state.extension_status).size(12.0).color(p.accent));
+            let status_col = if page_state.extension_status.starts_with("Warning:")
+                || page_state.extension_status.starts_with("Error:")
+            {
+                p.danger
+            } else {
+                p.accent
+            };
+            ui.label(RichText::new(&page_state.extension_status).size(12.0).color(status_col));
         }
     });
 
@@ -1739,8 +1745,19 @@ fn show_extensions_page(
                         ui.label(
                             RichText::new(format!("v{} · MV{}", info.version, info.manifest_version))
                                 .size(11.5)
-                                .color(p.text_secondary),
+                                .color(if info.valid && info.manifest_version < 3 {
+                                    p.danger
+                                } else {
+                                    p.text_secondary
+                                }),
                         );
+                        if info.valid && info.manifest_version < 3 {
+                            ui.label(
+                                RichText::new("MV2 unsupported in CEF 158 (MV3 required)")
+                                    .size(11.0)
+                                    .color(p.danger),
+                            );
+                        }
                     });
                     if !info.description.is_empty() {
                         ui.label(
@@ -1954,7 +1971,62 @@ fn show_about(ui: &mut Ui, p: &Palette, actions: &mut Vec<UiAction>) {
 }
 
 /// Formats a byte count into human-readable units.
-fn format_bytes(bytes: i64) -> String {
+pub(crate) fn paint_download_progress_bar(
+    ui: &mut Ui,
+    bar_r: Rect,
+    dl: &DownloadEntry,
+    p: &Palette,
+) {
+    ui.painter()
+        .rect_filled(bar_r, CornerRadius::same(2), p.surface_active);
+    let fill_col = if dl.is_paused {
+        p.text_secondary
+    } else {
+        p.accent
+    };
+    if dl.total_bytes > 0 {
+        let frac = (dl.percent() / 100.0).clamp(0.0, 1.0);
+        if frac > 0.0 {
+            let fill_r = Rect::from_min_size(bar_r.min, Vec2::new(bar_r.width() * frac, bar_r.height()));
+            ui.painter()
+                .rect_filled(fill_r, CornerRadius::same(2), fill_col);
+        }
+    } else {
+        let seg_w = (bar_r.width() * 0.30).max(16.0).min(bar_r.width());
+        let x0 = if dl.is_paused {
+            bar_r.left()
+        } else {
+            let t = ui.ctx().input(|i| i.time);
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(33));
+            let phase = ((t * 0.85) % 1.0) as f32;
+            bar_r.left() + phase * (bar_r.width() - seg_w)
+        };
+        let fill_r = Rect::from_min_size(pos2(x0, bar_r.top()), Vec2::new(seg_w, bar_r.height()));
+        ui.painter()
+            .rect_filled(fill_r, CornerRadius::same(2), fill_col);
+    }
+}
+
+pub(crate) fn format_download_meta(dl: &DownloadEntry) -> String {
+    let sp = if !dl.is_paused && dl.speed_bps > 0 {
+        format!(" · {}/s", format_bytes(dl.speed_bps))
+    } else {
+        String::new()
+    };
+    if dl.total_bytes > 0 {
+        format!(
+            "{} / {} ({:.0}%){sp}",
+            format_bytes(dl.received_bytes),
+            format_bytes(dl.total_bytes),
+            dl.percent()
+        )
+    } else {
+        format!("{} (downloading…){sp}", format_bytes(dl.received_bytes))
+    }
+}
+
+pub(crate) fn format_bytes(bytes: i64) -> String {
     let b = bytes.max(0) as f64;
     if b < 1024.0 {
         format!("{bytes} B")

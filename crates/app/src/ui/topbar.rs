@@ -11,18 +11,18 @@ use egui::{
 };
 
 use crate::autocomplete::OmniboxState;
-use crate::config::{TabLayout, UiConfig};
+use crate::config::{TabLayout, UiConfig, WindowControlsPosition};
 use crate::favicons::FaviconCache;
 use crate::storage::{Bookmark, DownloadEntry, DownloadState, HistoryEntry};
 use crate::theme::{
-    lerp_color, Palette, CHROME_RADIUS, NAV_TOOLBAR_HEIGHT, SIDEBAR_PADDING, SPACING_ITEM,
-    TAB_ROW_HEIGHT, TAB_STRIP_HEIGHT, URL_PILL_HEIGHT,
+    lerp_color, Palette, CHROME_RADIUS, NAV_TOOLBAR_HEIGHT, SIDEBAR_PADDING, TAB_STRIP_HEIGHT,
+    URL_PILL_HEIGHT,
 };
 use crate::ui::icons::{self, IconKind};
 use crate::ui::internal_pages::parse_internal_url;
 use crate::ui::sidebar::{
     internal_tab_icon, morphing_menu_button, nav_icon_button, nav_icon_button_colored,
-    reload_icon_button, show_browser_menu, show_tab_context_menu, show_window_controls,
+    reload_icon_button, render_window_controls, show_browser_menu, show_tab_context_menu,
 };
 use crate::ui::url_bar::{show_bookmarks_bar, show_url_bar};
 use crate::ui::{ClosingTabAnim, SidebarAnimState, TabContextMenu, UiAction};
@@ -64,10 +64,10 @@ pub fn show_topbar(
     let frame = Frame::new()
         .fill(bar_bg)
         .inner_margin(Margin {
-            left: pad,
-            right: pad,
-            top: 8,
-            bottom: if show_horiz_strip { 4 } else { 0 },
+            left: if show_horiz_strip { 0 } else { pad },
+            right: if show_horiz_strip { 0 } else { pad },
+            top: if show_horiz_strip { 0 } else { 8 },
+            bottom: 0,
         })
         .outer_margin(Margin::ZERO)
         .stroke(Stroke::NONE)
@@ -78,105 +78,160 @@ pub fn show_topbar(
         .show_separator_line(false)
         .frame(frame)
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             let is_fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+            let toolbar_bg = if p.is_dark {
+                Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 16)
+            } else {
+                p.surface_elevated
+            };
 
-            // 1. Sleek centered-pill navigation toolbar (matching reference topbar)
-            ui.allocate_ui_with_layout(
+            // 1. In HorizontalTopBar mode, the 36px tab strip sits at the very top with window controls.
+            if show_horiz_strip {
+                show_horizontal_tab_strip(
+                    ui,
+                    state,
+                    config,
+                    &p,
+                    toolbar_bg,
+                    is_fullscreen,
+                    favicons,
+                    favicon_urls,
+                    anim,
+                    actions,
+                );
+            }
+
+            // 2. Grounded 42px navigation toolbar (active tab blends cleanly into this bar).
+            let (nav_outer_rect, _) = ui.allocate_exact_size(
                 Vec2::new(ui.available_width(), NAV_TOOLBAR_HEIGHT),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let row_rect = ui.max_rect();
+                Sense::hover(),
+            );
+            if show_horiz_strip {
+                ui.painter().rect_filled(nav_outer_rect, CornerRadius::ZERO, toolbar_bg);
+                ui.painter().line_segment(
+                    [
+                        pos2(nav_outer_rect.left(), nav_outer_rect.bottom() - 0.5),
+                        pos2(nav_outer_rect.right(), nav_outer_rect.bottom() - 0.5),
+                    ],
+                    Stroke::new(1.0, p.border),
+                );
+            }
+            let nav_inner_rect = nav_outer_rect.shrink2(Vec2::new(pad as f32, 0.0));
+            let mut nav_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(nav_inner_rect)
+                    .layout(Layout::left_to_right(Align::Center)),
+            );
+            {
+                let ui = &mut nav_ui;
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let row_rect = nav_inner_rect;
 
-                    // Sidebar toggle button inside a soft circular pill (matches reference left icon)
-                    let (sb_rect, sb_resp) =
-                        ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
-                    let sb_bg = if sb_resp.hovered() {
-                        p.surface_active
-                    } else {
-                        p.surface_elevated
-                    };
-                    ui.painter()
-                        .circle_filled(sb_rect.center(), 14.0, sb_bg);
-                    icons::paint_sized(
-                        ui.painter(),
-                        sb_rect.center(),
-                        IconKind::SidebarLeft,
-                        15.0,
-                        if sb_resp.hovered() {
-                            p.text_primary
-                        } else {
-                            p.text_secondary
-                        },
+                if !show_horiz_strip
+                    && !is_fullscreen
+                    && config.window_controls_position == WindowControlsPosition::Left
+                    && config.window_controls_style != crate::config::WindowControlsStyle::None
+                {
+                    render_window_controls(
+                        ui,
+                        &p,
+                        config.window_controls_style,
+                        config.window_controls_position,
+                        false,
+                        actions,
                     );
-                    let sb_tip = if config.tab_layout == TabLayout::TopbarWithVerticalTabs {
-                        "Collapse / expand vertical tabs"
+                    ui.add_space(4.0);
+                }
+
+                // Sidebar toggle button (flat transparent idle state, matching Back/Forward/Reload)
+                let sb_tip = if config.tab_layout == TabLayout::TopbarWithVerticalTabs {
+                    "Collapse / expand vertical tabs"
+                } else {
+                    "Switch to vertical sidebar"
+                };
+                if nav_icon_button(ui, &p, "top_sb_toggle", sb_tip, IconKind::SidebarLeft).clicked()
+                {
+                    if config.tab_layout == TabLayout::TopbarWithVerticalTabs {
+                        actions.push(UiAction::ToggleSidebar);
                     } else {
-                        "Switch to vertical sidebar"
+                        actions.push(UiAction::ToggleTabLayout);
+                    }
+                }
+
+                if nav_icon_button(ui, &p, "top_back", "Back (Alt+Left)", IconKind::ArrowLeft)
+                    .clicked()
+                {
+                    actions.push(UiAction::Back);
+                }
+                if nav_icon_button(ui, &p, "top_fwd", "Forward (Alt+Right)", IconKind::ArrowRight)
+                    .clicked()
+                {
+                    actions.push(UiAction::Forward);
+                }
+                let active_loading = state
+                    .active_tab_id()
+                    .and_then(|id| state.tab(id))
+                    .is_some_and(|t| t.protection.is_loading);
+                if reload_icon_button(ui, &p, "top_reload", active_loading).clicked() {
+                    actions.push(UiAction::Reload);
+                }
+                if config.show_home_button
+                    && nav_icon_button(ui, &p, "top_home", "Home", IconKind::Globe).clicked()
+                {
+                    let target = if config.startup_url.trim().is_empty() {
+                        String::new()
+                    } else {
+                        config.startup_url.clone()
                     };
-                    if sb_resp.on_hover_text(sb_tip).clicked() {
-                        if config.tab_layout == TabLayout::TopbarWithVerticalTabs {
-                            actions.push(UiAction::ToggleSidebar);
-                        } else {
-                            actions.push(UiAction::ToggleTabLayout);
-                        }
-                    }
+                    actions.push(UiAction::NavigateUrl(target));
+                }
 
-                    if nav_icon_button(ui, &p, "top_back", "Back (Alt+Left)", IconKind::ArrowLeft)
-                        .clicked()
-                    {
-                        actions.push(UiAction::Back);
-                    }
-                    if nav_icon_button(ui, &p, "top_fwd", "Forward (Alt+Right)", IconKind::ArrowRight)
-                        .clicked()
-                    {
-                        actions.push(UiAction::Forward);
-                    }
-                    let active_loading = state
-                        .active_tab_id()
-                        .and_then(|id| state.tab(id))
-                        .is_some_and(|t| t.protection.is_loading);
-                    if reload_icon_button(ui, &p, "top_reload", active_loading).clicked() {
-                        actions.push(UiAction::Reload);
-                    }
-                    if config.show_home_button
-                        && nav_icon_button(ui, &p, "top_home", "Home", IconKind::Globe).clicked()
-                    {
-                        let target = if config.startup_url.trim().is_empty() {
-                            String::new()
-                        } else {
-                            config.startup_url.clone()
-                        };
-                        actions.push(UiAction::NavigateUrl(target));
-                    }
+                // Compute right-side toolbar icons width accurately so the URL pill sits cleanly between left nav and right icons.
+                let active_dl = downloads.iter().any(|d| d.state == DownloadState::InProgress);
+                let pinned_exts: Vec<&str> = config
+                    .pinned_extensions
+                    .iter()
+                    .filter(|ep| {
+                        config.unpacked_extensions.contains(*ep)
+                            && !config.disabled_extensions.contains(*ep)
+                    })
+                    .map(String::as_str)
+                    .collect();
+                let ext_reserve = 30.0 + (pinned_exts.len() as f32) * 26.0;
+                // 3 buttons (Extensions, Downloads, Menu) = ~88px + pinned extensions + optional right window controls
+                let win_ctrl_right_w = if !show_horiz_strip
+                    && !is_fullscreen
+                    && config.window_controls_position == WindowControlsPosition::Right
+                    && config.window_controls_style != crate::config::WindowControlsStyle::None
+                {
+                    config.window_controls_style.reserved_width() + 6.0
+                } else {
+                    0.0
+                };
+                let right_reserve = 88.0 + ext_reserve + win_ctrl_right_w;
+                let left_end = ui.cursor().left();
+                let right_start = (row_rect.right() - right_reserve).max(left_end + 8.0);
+                let max_url_w = (right_start - left_end - 20.0).max(160.0);
 
-                    // Center the rounded URL pill strictly on the window's horizontal center.
-                    let active_dl = downloads.iter().any(|d| d.state == DownloadState::InProgress);
-                    let pinned_exts: Vec<&str> = config
-                        .pinned_extensions
-                        .iter()
-                        .filter(|ep| {
-                            config.unpacked_extensions.contains(*ep)
-                                && !config.disabled_extensions.contains(*ep)
-                        })
-                        .map(String::as_str)
-                        .collect();
-                    let ext_reserve = 30.0 + (pinned_exts.len() as f32) * 26.0;
-                    let right_reserve = if is_fullscreen { 66.0 } else { 154.0 } + ext_reserve;
-                    let left_end = ui.cursor().left();
-                    let right_start = (row_rect.right() - right_reserve).max(left_end + 8.0);
-                    let max_url_w = (right_start - left_end - 16.0).max(160.0);
-                    let url_w = if config.wide_address_bar {
+                let (lead_gap, url_w) = if show_horiz_strip {
+                    // In HorizontalTopBar mode, expand cleanly with balanced 10px margins (no dead gap).
+                    (10.0, max_url_w)
+                } else {
+                    let uw = if config.wide_address_bar {
                         max_url_w
                     } else {
                         max_url_w.min(620.0)
                     };
-                    let desired_left = (row_rect.center().x - url_w * 0.5).round();
+                    let desired_left = (row_rect.center().x - uw * 0.5).round();
                     let clamped_left = desired_left
-                        .max(left_end + 8.0)
-                        .min((right_start - url_w - 8.0).max(left_end + 8.0));
-                    let lead_gap = (clamped_left - left_end).max(0.0);
-                    if lead_gap > 4.0 {
+                        .max(left_end + 10.0)
+                        .min((right_start - uw - 10.0).max(left_end + 10.0));
+                    ((clamped_left - left_end).max(0.0), uw)
+                };
+
+                if lead_gap > 0.0 {
+                    if !show_horiz_strip && lead_gap > 4.0 {
                         let drag_rect = Rect::from_min_size(
                             pos2(left_end, row_rect.top()),
                             Vec2::new(lead_gap, row_rect.height()),
@@ -192,27 +247,29 @@ pub fn show_topbar(
                         if drag_resp.double_clicked() {
                             actions.push(UiAction::ToggleMaximizeWindow);
                         }
-                        ui.add_space(lead_gap);
                     }
+                    ui.add_space(lead_gap);
+                }
 
-                    ui.allocate_ui(Vec2::new(url_w, URL_PILL_HEIGHT), |ui| {
-                        show_url_bar(
-                            ui,
-                            state,
-                            config,
-                            adblock,
-                            bookmarks,
-                            history,
-                            &p,
-                            url_draft,
-                            focus_url,
-                            omnibox,
-                            anim,
-                            actions,
-                        );
-                    });
+                ui.allocate_ui(Vec2::new(url_w, URL_PILL_HEIGHT), |ui| {
+                    show_url_bar(
+                        ui,
+                        state,
+                        config,
+                        adblock,
+                        bookmarks,
+                        history,
+                        &p,
+                        url_draft,
+                        focus_url,
+                        omnibox,
+                        anim,
+                        actions,
+                    );
+                });
 
-                    // Trailing drag gap between URL pill and right controls
+                // Trailing drag gap between URL pill and right controls (in non-horizontal modes)
+                if !show_horiz_strip {
                     let trail_left = ui.cursor().left();
                     let trail_right = (row_rect.right() - right_reserve).max(trail_left);
                     if trail_right > trail_left + 4.0 {
@@ -232,93 +289,106 @@ pub fn show_topbar(
                             actions.push(UiAction::ToggleMaximizeWindow);
                         }
                     }
+                }
 
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        if !is_fullscreen {
-                            show_window_controls(ui, &p, actions);
-                            ui.add_space(4.0);
-                        }
-                        if morphing_menu_button(ui, &p, "top_browser_menu", *menu_open).clicked() {
-                            *menu_open = !*menu_open;
-                            if *menu_open {
-                                anim.menu_opened_at = Some(Instant::now());
-                            }
-                        }
-                        let dl_btn = nav_icon_button_colored(
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if !show_horiz_strip
+                        && !is_fullscreen
+                        && config.window_controls_position == WindowControlsPosition::Right
+                        && config.window_controls_style != crate::config::WindowControlsStyle::None
+                    {
+                        render_window_controls(
                             ui,
                             &p,
-                            "top_dl_active",
-                            if active_dl {
-                                "Downloads (in progress)"
-                            } else {
-                                "Downloads (Ctrl+J for full view)"
-                            },
-                            IconKind::Download,
-                            active_dl || anim.downloads_popover_open,
+                            config.window_controls_style,
+                            config.window_controls_position,
+                            true,
+                            actions,
                         );
-                        if dl_btn.clicked() {
-                            anim.downloads_popover_open = !anim.downloads_popover_open;
-                            if anim.downloads_popover_open {
-                                anim.extensions_popover_open = false;
-                                anim.extensions_menu_for = None;
-                                *menu_open = false;
-                            }
+                        ui.add_space(4.0);
+                    }
+                    let menu_btn = morphing_menu_button(ui, &p, "top_browser_menu", *menu_open);
+                    anim.menu_anchor = Some(menu_btn.rect);
+                    if menu_btn.clicked() {
+                        *menu_open = !*menu_open;
+                        if *menu_open {
+                            anim.menu_opened_at = Some(Instant::now());
                         }
-                        anim.downloads_popover_anchor = Some(dl_btn.rect);
-                        let ext_btn = nav_icon_button_colored(
-                            ui,
-                            &p,
-                            "top_extensions_btn",
-                            "Extensions",
-                            IconKind::PuzzlePiece,
-                            anim.extensions_popover_open,
-                        );
-                        if ext_btn.clicked() {
-                            anim.extensions_popover_open = !anim.extensions_popover_open;
+                    }
+                    let dl_btn = nav_icon_button_colored(
+                        ui,
+                        &p,
+                        "top_dl_active",
+                        if active_dl {
+                            "Downloads (in progress)"
+                        } else {
+                            "Downloads (Ctrl+J for full view)"
+                        },
+                        IconKind::Download,
+                        active_dl || anim.downloads_popover_open,
+                    );
+                    if dl_btn.clicked() {
+                        anim.downloads_popover_open = !anim.downloads_popover_open;
+                        if anim.downloads_popover_open {
+                            anim.extensions_popover_open = false;
                             anim.extensions_menu_for = None;
-                            if anim.extensions_popover_open {
-                                *menu_open = false;
-                            }
+                            *menu_open = false;
                         }
-                        anim.extensions_popover_anchor = Some(ext_btn.rect);
-                        // Render pinned enabled extension badges
-                        for ext_path in pinned_exts.iter().rev() {
-                            let info = crate::config::read_extension_manifest(ext_path);
-                            let initial = info
-                                .name
-                                .chars()
-                                .next()
-                                .unwrap_or('E')
-                                .to_ascii_uppercase()
-                                .to_string();
-                            let badge_col = extension_badge_color(&info.name);
-                            let (br, bresp) =
-                                ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
-                            if bresp.hovered() {
-                                ui.painter().rect_filled(
-                                    br,
-                                    CornerRadius::same(6),
-                                    p.surface_hover,
-                                );
-                            }
-                            let dot = Rect::from_center_size(br.center(), Vec2::splat(17.0));
-                            ui.painter().rect_filled(dot, CornerRadius::same(4), badge_col);
-                            ui.painter().text(
-                                dot.center(),
-                                egui::Align2::CENTER_CENTER,
-                                initial,
-                                egui::FontId::proportional(10.0),
-                                Color32::WHITE,
+                    }
+                    anim.downloads_popover_anchor = Some(dl_btn.rect);
+                    let ext_btn = nav_icon_button_colored(
+                        ui,
+                        &p,
+                        "top_extensions_btn",
+                        "Extensions",
+                        IconKind::PuzzlePiece,
+                        anim.extensions_popover_open,
+                    );
+                    if ext_btn.clicked() {
+                        anim.extensions_popover_open = !anim.extensions_popover_open;
+                        anim.extensions_menu_for = None;
+                        if anim.extensions_popover_open {
+                            *menu_open = false;
+                        }
+                    }
+                    anim.extensions_popover_anchor = Some(ext_btn.rect);
+                    // Render pinned enabled extension badges
+                    for ext_path in pinned_exts.iter().rev() {
+                        let info = crate::config::read_extension_manifest(ext_path);
+                        let initial = info
+                            .name
+                            .chars()
+                            .next()
+                            .unwrap_or('E')
+                            .to_ascii_uppercase()
+                            .to_string();
+                        let badge_col = extension_badge_color(&info.name);
+                        let (br, bresp) =
+                            ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
+                        if bresp.hovered() {
+                            ui.painter().rect_filled(
+                                br,
+                                CornerRadius::same(6),
+                                p.surface_hover,
                             );
-                            if bresp.on_hover_text(&info.name).clicked() {
-                                anim.extensions_popover_open = true;
-                                anim.extensions_menu_for = None;
-                            }
                         }
-                    });
-                },
-            );
+                        let dot = Rect::from_center_size(br.center(), Vec2::splat(17.0));
+                        ui.painter().rect_filled(dot, CornerRadius::same(4), badge_col);
+                        ui.painter().text(
+                            dot.center(),
+                            egui::Align2::CENTER_CENTER,
+                            initial,
+                            egui::FontId::proportional(10.0),
+                            Color32::WHITE,
+                        );
+                        if bresp.on_hover_text(&info.name).clicked() {
+                            anim.extensions_popover_open = true;
+                            anim.extensions_menu_for = None;
+                        }
+                    }
+                });
+            }
 
             let ext_fade = ui.ctx().animate_bool_with_time(
                 Id::unique("ext_pop_fade"),
@@ -337,12 +407,6 @@ pub fn show_topbar(
                 show_downloads_popover(ui, downloads, &p, anim, dl_fade, actions);
             }
 
-            // 2. Slim horizontal tab strip below toolbar (only in HorizontalTopBar mode)
-            if show_horiz_strip {
-                ui.add_space(4.0);
-                show_horizontal_tab_strip(ui, state, &p, favicons, favicon_urls, anim, actions);
-            }
-
             // 3. Optional Bookmarks Bar
             let is_new_tab = state
                 .active_tab_id()
@@ -354,23 +418,21 @@ pub fn show_topbar(
             }
         });
 
-    if *menu_open {
-        let r = panel_resp.response.rect;
-        let anchor = Rect::from_min_max(
-            pos2((r.right() - 236.0).max(r.left() + 8.0), r.top() + 4.0),
-            pos2(r.right(), r.top() + 4.0),
-        );
-        show_browser_menu(
-            ui.ctx(),
-            anchor,
-            config.tab_layout,
-            &p,
-            menu_open,
-            zoom_percent,
-            anim,
-            actions,
-        );
-    }
+    let r = panel_resp.response.rect;
+    let anchor = Rect::from_min_max(
+        pos2((r.right() - 236.0).max(r.left() + 8.0), r.top() + 4.0),
+        pos2(r.right(), r.top() + 4.0),
+    );
+    show_browser_menu(
+        ui.ctx(),
+        anchor,
+        config.tab_layout,
+        &p,
+        menu_open,
+        zoom_percent,
+        anim,
+        actions,
+    );
 
     if let Some(ctx_menu) = anim.tab_context_menu.clone() {
         show_tab_context_menu(
@@ -384,10 +446,40 @@ pub fn show_topbar(
     }
 }
 
+fn ellipsize_text(ui: &Ui, text: &str, font: &FontId, color: Color32, max_w: f32) -> std::sync::Arc<egui::Galley> {
+    let full = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), color);
+    if full.size().x <= max_w {
+        return full;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    let mut best = ui.painter().layout_no_wrap("…".to_owned(), font.clone(), color);
+    while lo <= hi {
+        let mid = (lo + hi) / 2;
+        let mut s: String = chars[..mid].iter().collect();
+        s.push('…');
+        let g = ui.painter().layout_no_wrap(s, font.clone(), color);
+        if g.size().x <= max_w {
+            best = g;
+            lo = mid + 1;
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    best
+}
+
+#[allow(clippy::too_many_arguments)]
 fn show_horizontal_tab_strip(
     ui: &mut Ui,
     state: &BrowserState,
+    config: &UiConfig,
     p: &Palette,
+    toolbar_bg: Color32,
+    is_fullscreen: bool,
     favicons: &mut FaviconCache,
     favicon_urls: &HashMap<TabId, String>,
     anim: &mut SidebarAnimState,
@@ -395,19 +487,300 @@ fn show_horizontal_tab_strip(
 ) {
     let ws = state.active_workspace();
     let active_tab = ws.active_tab;
-    let tab_count = ws.tab_ids.len().max(1) as f32;
-    let avail_w = (ui.available_width() - 36.0).max(120.0);
-    let tab_w = ((avail_w - SPACING_ITEM * tab_count) / tab_count).clamp(96.0, 200.0);
-
-    ui.allocate_ui_with_layout(
+    let count = ws.tab_ids.len().max(1) as f32;
+    let (strip_outer_rect, _) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), TAB_STRIP_HEIGHT),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = SPACING_ITEM;
-            let row_rect = ui.max_rect();
-            let drag_resp = ui.interact(
-                row_rect,
-                Id::unique("topbar_window_drag"),
+        Sense::hover(),
+    );
+    let strip_rect = strip_outer_rect.shrink2(Vec2::new(8.0, 0.0));
+    let show_ctrls =
+        !is_fullscreen && config.window_controls_style != crate::config::WindowControlsStyle::None;
+    let win_ctrl_w = if show_ctrls {
+        config.window_controls_style.reserved_width() + 8.0
+    } else {
+        0.0
+    };
+    let new_btn_w = 28.0;
+    let gap = 2.0;
+    let max_tabs_area = (strip_rect.width() - win_ctrl_w - new_btn_w - 12.0).max(100.0);
+    let tab_w = ((max_tabs_area - gap * (count - 1.0)) / count).clamp(76.0, 210.0);
+    let total_tabs_w = count * tab_w + (count - 1.0) * gap;
+    let scroll_w = total_tabs_w.min(max_tabs_area);
+
+    let mut strip_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(strip_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    {
+        let ui = &mut strip_ui;
+        ui.spacing_mut().item_spacing.x = 2.0;
+
+        if show_ctrls && config.window_controls_position == WindowControlsPosition::Left {
+            render_window_controls(
+                ui,
+                p,
+                config.window_controls_style,
+                config.window_controls_position,
+                false,
+                actions,
+            );
+            ui.add_space(6.0);
+        }
+
+        let tabs_rect = Rect::from_min_size(
+            pos2(ui.cursor().left(), strip_rect.top()),
+            Vec2::new(scroll_w, TAB_STRIP_HEIGHT),
+        );
+        let _ = ui.allocate_exact_size(tabs_rect.size(), Sense::hover());
+        let mut tabs_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(tabs_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        tabs_ui.set_clip_rect(tabs_rect);
+        ScrollArea::horizontal()
+            .id_salt(Id::unique("horiz_tab_scroll"))
+            .max_width(scroll_w)
+            .max_height(TAB_STRIP_HEIGHT)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(&mut tabs_ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    let pointer_x = ui.input(|i| i.pointer.interact_pos().map(|pt| pt.x));
+                    let mut drop_target: Option<(usize, f32, f32, f32)> = None;
+                    let mut drag_from_idx: Option<usize> = None;
+
+                    for (idx, &tab_id) in ws.tab_ids.iter().enumerate() {
+                        if anim.dragging_tab == Some(tab_id) {
+                            drag_from_idx = Some(idx);
+                        }
+                        let Some(tab) = state.tab(tab_id) else {
+                            continue;
+                        };
+                        let is_active = active_tab == Some(tab_id);
+                        let next_is_active = ws
+                            .tab_ids
+                            .get(idx + 1)
+                            .is_some_and(|&nid| active_tab == Some(nid));
+
+                        let (slot_rect, row_resp) = ui.allocate_exact_size(
+                            Vec2::new(tab_w, TAB_STRIP_HEIGHT),
+                            Sense::click_and_drag(),
+                        );
+                        // Anchor tab geometry strictly to `strip_rect` so `ScrollArea` never shifts
+                        // the active tab downward into the 42px nav toolbar below it.
+                        let rect = Rect::from_min_max(
+                            pos2(slot_rect.left(), strip_rect.top() + 4.0),
+                            pos2(slot_rect.right(), strip_rect.bottom()),
+                        );
+                        let visual_center_y = strip_rect.center().y + 1.0;
+                        if row_resp.drag_started_by(egui::PointerButton::Primary) {
+                            anim.dragging_tab = Some(tab.id);
+                        }
+
+                        let show_close = is_active || row_resp.hovered() || tab_w >= 110.0;
+                        let close_rect = Rect::from_center_size(
+                            pos2((rect.right() - 14.0).round(), visual_center_y.round()),
+                            Vec2::splat(16.0),
+                        );
+                        let close_resp = if show_close {
+                            ui.interact(
+                                close_rect,
+                                Id::unique(("htab_close", tab.id.0)),
+                                Sense::click(),
+                            )
+                        } else {
+                            row_resp.clone()
+                        };
+
+                        let hovered = row_resp.hovered() || (show_close && close_resp.hovered());
+                        let hover_t = ui.ctx().animate_bool_with_time(
+                            Id::unique(("htab_hover", tab.id.0)),
+                            hovered && !is_active,
+                            0.09,
+                        );
+
+                        if is_active {
+                            let attached_r = CornerRadius {
+                                nw: CHROME_RADIUS,
+                                ne: CHROME_RADIUS,
+                                sw: 0,
+                                se: 0,
+                            };
+                            ui.painter().rect_filled(rect, attached_r, toolbar_bg);
+                        } else if hover_t > 0.01 {
+                            let pill_r = Rect::from_min_max(
+                                pos2(rect.left() + 1.0, rect.top()),
+                                pos2(rect.right() - 1.0, rect.bottom() - 4.0),
+                            );
+                            ui.painter().rect_filled(
+                                pill_r,
+                                CornerRadius::same(CHROME_RADIUS),
+                                lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t),
+                            );
+                        }
+
+                        if !is_active && !next_is_active && !hovered && idx + 1 < ws.tab_ids.len() {
+                            let sx = (rect.right() + 1.0).round();
+                            ui.painter().line_segment(
+                                [pos2(sx, slot_rect.top() + 9.0), pos2(sx, slot_rect.bottom() - 9.0)],
+                                Stroke::new(1.0, p.border),
+                            );
+                        }
+
+                        let icon_center = pos2((rect.left() + 14.0).round(), visual_center_y.round());
+                        let is_discarded = tab.lifecycle == TabLifecycle::Discarded;
+                        let fallback_icon = internal_tab_icon(&tab.url);
+                        if is_discarded {
+                            icons::paint_sized(ui.painter(), icon_center, fallback_icon, 14.0, p.text_discarded);
+                        } else if tab.protection.is_muted {
+                            icons::paint(ui, icon_center, IconKind::VolumeOff, p.text_secondary);
+                        } else if tab.protection.playing_audio {
+                            icons::paint(ui, icon_center, IconKind::Volume2, p.accent);
+                        } else if tab.protection.is_loading {
+                            icons::paint_spinner(ui, icon_center, 6.2, p.accent);
+                        } else if tab.url.is_empty() {
+                            if let Some(tex) = crate::ui::viewport::shizu_logo_texture(ui.ctx()) {
+                                ui.painter().image(
+                                    tex.id(),
+                                    Rect::from_center_size(icon_center, Vec2::splat(16.0)),
+                                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
+                            } else {
+                                icons::paint_sized(ui.painter(), icon_center, fallback_icon, 14.0, p.text_secondary);
+                            }
+                        } else if parse_internal_url(&tab.url).is_none() {
+                            let host = extract_host(&tab.url).unwrap_or_default();
+                            if let Some(tex) = favicons.get_or_fetch(
+                                ui.ctx(),
+                                &host,
+                                favicon_urls.get(&tab.id).map(String::as_str),
+                            ) {
+                                ui.painter().image(
+                                    tex.id(),
+                                    Rect::from_center_size(icon_center, Vec2::splat(16.0)),
+                                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
+                            } else {
+                                icons::paint(ui, icon_center, fallback_icon, p.text_secondary);
+                            }
+                        } else {
+                            icons::paint_sized(ui.painter(), icon_center, fallback_icon, 14.0, p.text_secondary);
+                        }
+
+                        let title_color = if is_discarded {
+                            p.text_discarded
+                        } else if is_active {
+                            p.text_primary
+                        } else {
+                            lerp_color(p.text_secondary, p.text_primary, hover_t * 0.6)
+                        };
+                        let right_reserve = if is_active || hovered { 26.0 } else { 8.0 };
+                        let title_left = rect.left() + 28.0;
+                        let max_title_w = (rect.right() - right_reserve - title_left).max(12.0);
+                        let font = FontId::proportional(12.5);
+                        let galley = ellipsize_text(ui, &tab.title, &font, title_color, max_title_w);
+                        let title_pos = pos2(
+                            title_left.round(),
+                            (visual_center_y - galley.size().y * 0.5).round(),
+                        );
+                        ui.painter().galley(title_pos, galley, title_color);
+
+                        if hovered || is_active {
+                            let x_col = if show_close && close_resp.hovered() {
+                                p.danger
+                            } else {
+                                p.text_secondary
+                            };
+                            icons::paint_sized(ui.painter(), close_rect.center(), IconKind::Close, 11.5, x_col);
+                        }
+
+                        if show_close && close_resp.clicked() {
+                            anim.closing_tabs.push(ClosingTabAnim {
+                                title: tab.title.clone(),
+                                started_at: Instant::now(),
+                            });
+                            actions.push(UiAction::CloseTab(tab.id));
+                        } else if row_resp.clicked() {
+                            actions.push(UiAction::ActivateTab(tab.id));
+                        } else if row_resp.secondary_clicked() {
+                            anim.tab_context_menu = Some(TabContextMenu {
+                                tab_id: tab.id,
+                                screen_pos: row_resp
+                                    .interact_pointer_pos()
+                                    .unwrap_or_else(|| rect.center_bottom()),
+                            });
+                        }
+
+                        if anim.dragging_tab.is_some() {
+                            if let Some(px) = pointer_x {
+                                if px >= rect.left() - gap && px <= rect.right() + gap {
+                                    let (tidx, lx) = if px < rect.center().x {
+                                        (idx, rect.left() - 1.0)
+                                    } else {
+                                        (idx + 1, rect.right() + 1.0)
+                                    };
+                                    drop_target = Some((tidx, lx, slot_rect.top() + 6.0, slot_rect.bottom() - 6.0));
+                                }
+                            }
+                        }
+                    }
+
+                    if let Some(drag_id) = anim.dragging_tab {
+                        if let Some((target_idx, lx, top, bottom)) = drop_target {
+                            ui.painter().line_segment(
+                                [pos2(lx.round(), top), pos2(lx.round(), bottom)],
+                                Stroke::new(1.5, p.accent),
+                            );
+                            if ui.input(|i| i.pointer.primary_released()) {
+                                let adjusted = match drag_from_idx {
+                                    Some(from) if target_idx > from => target_idx - 1,
+                                    _ => target_idx,
+                                };
+                                actions.push(UiAction::ReorderTab {
+                                    tab_id: drag_id,
+                                    target_index: adjusted,
+                                });
+                                anim.dragging_tab = None;
+                            }
+                        } else if ui.input(|i| i.pointer.primary_released()) {
+                            anim.dragging_tab = None;
+                        }
+                    }
+                });
+            });
+
+        // '+' button tucked right after the last tab, vertically centered with the tab row
+        let (plus_r, plus_resp) = ui.allocate_exact_size(Vec2::new(28.0, TAB_STRIP_HEIGHT), Sense::click());
+        let plus_center = pos2(plus_r.center().x.round(), (strip_rect.center().y + 1.0).round());
+        if plus_resp.hovered() {
+            ui.painter().circle_filled(plus_center, 12.0, p.surface_hover);
+        }
+        icons::paint_sized(
+            ui.painter(),
+            plus_center,
+            IconKind::Plus,
+            14.0,
+            if plus_resp.hovered() { p.text_primary } else { p.text_secondary },
+        );
+        if plus_resp.on_hover_text("New Tab (Ctrl+T)").clicked() {
+            actions.push(UiAction::NewTab);
+        }
+
+        // Draggable empty space up to right-aligned window controls
+        let right_ctrl_reserve = if show_ctrls && config.window_controls_position == WindowControlsPosition::Right {
+            config.window_controls_style.reserved_width() + 4.0
+        } else {
+            0.0
+        };
+        let drag_w = (ui.available_width() - right_ctrl_reserve).max(0.0);
+        if drag_w > 4.0 {
+            let (_drag_rect, drag_resp) = ui.allocate_exact_size(
+                Vec2::new(drag_w, TAB_STRIP_HEIGHT),
                 Sense::click_and_drag(),
             );
             if drag_resp.drag_started_by(egui::PointerButton::Primary) {
@@ -416,197 +789,21 @@ fn show_horizontal_tab_strip(
             if drag_resp.double_clicked() {
                 actions.push(UiAction::ToggleMaximizeWindow);
             }
-            ScrollArea::horizontal()
-                .id_salt(Id::unique("horiz_tab_scroll"))
-                .max_width(avail_w)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = SPACING_ITEM;
-                        let pointer_x = ui.input(|i| i.pointer.interact_pos().map(|pt| pt.x));
-                        let mut drop_target: Option<(usize, f32, f32, f32)> = None;
-                        let mut drag_from_idx: Option<usize> = None;
+        }
 
-                        for (idx, &tab_id) in ws.tab_ids.iter().enumerate() {
-                            if anim.dragging_tab == Some(tab_id) {
-                                drag_from_idx = Some(idx);
-                            }
-                            let Some(tab) = state.tab(tab_id) else {
-                                continue;
-                            };
-                            let is_active = active_tab == Some(tab_id);
-                            let (rect, row_resp) = ui.allocate_exact_size(
-                                Vec2::new(tab_w, TAB_ROW_HEIGHT),
-                                Sense::click_and_drag(),
-                            );
-                            if row_resp.drag_started_by(egui::PointerButton::Primary) {
-                                anim.dragging_tab = Some(tab.id);
-                            }
-
-                            let close_rect = Rect::from_center_size(
-                                pos2((rect.right() - 14.0).round(), rect.center().y.round()),
-                                Vec2::splat(18.0),
-                            );
-                            let close_resp = ui.interact(
-                                close_rect,
-                                Id::unique(("htab_close", tab.id.0)),
-                                Sense::click(),
-                            );
-
-                            let hovered = row_resp.hovered() || close_resp.hovered();
-                            let hover_t = ui.ctx().animate_bool_with_time(
-                                Id::unique(("htab_hover", tab.id.0)),
-                                hovered && !is_active,
-                                0.10,
-                            );
-                            let active_t = ui.ctx().animate_bool_with_time(
-                                Id::unique(("htab_active", tab.id.0)),
-                                is_active,
-                                0.12,
-                            );
-                            let bg = lerp_color(
-                                lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t),
-                                p.surface_active,
-                                active_t,
-                            );
-                            ui.painter()
-                                .rect_filled(rect, CornerRadius::same(CHROME_RADIUS), bg);
-
-                            let icon_center = pos2((rect.left() + 14.0).round(), rect.center().y.round());
-                            let is_discarded = tab.lifecycle == TabLifecycle::Discarded;
-                            let fallback_icon = internal_tab_icon(&tab.url);
-                            if is_discarded {
-                                icons::paint_sized(ui.painter(), icon_center, fallback_icon, 14.0, p.text_discarded);
-                            } else if tab.protection.is_muted {
-                                icons::paint(ui, icon_center, IconKind::VolumeOff, p.text_secondary);
-                            } else if tab.protection.playing_audio {
-                                icons::paint(ui, icon_center, IconKind::Volume2, p.accent);
-                            } else if tab.protection.is_loading {
-                                icons::paint_spinner(ui, icon_center, 6.2, p.accent);
-                            } else if tab.url.is_empty() {
-                                if let Some(tex) = crate::ui::viewport::shizu_logo_texture(ui.ctx()) {
-                                    ui.painter().image(
-                                        tex.id(),
-                                        Rect::from_center_size(icon_center, Vec2::splat(16.0)),
-                                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                                        Color32::WHITE,
-                                    );
-                                } else {
-                                    icons::paint_sized(ui.painter(), icon_center, fallback_icon, 14.0, p.text_secondary);
-                                }
-                            } else if parse_internal_url(&tab.url).is_none() {
-                                let host = extract_host(&tab.url).unwrap_or_default();
-                                if let Some(tex) = favicons.get_or_fetch(
-                                    ui.ctx(),
-                                    &host,
-                                    favicon_urls.get(&tab.id).map(String::as_str),
-                                ) {
-                                    ui.painter().image(
-                                        tex.id(),
-                                        Rect::from_center_size(icon_center, Vec2::splat(16.0)),
-                                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                                        Color32::WHITE,
-                                    );
-                                } else {
-                                    icons::paint(ui, icon_center, fallback_icon, p.text_secondary);
-                                }
-                            } else {
-                                icons::paint_sized(ui.painter(), icon_center, fallback_icon, 14.0, p.text_secondary);
-                            }
-
-                            let title_color = if is_discarded {
-                                p.text_discarded
-                            } else {
-                                lerp_color(p.text_secondary, p.text_primary, active_t.max(hover_t * 0.6))
-                            };
-                            let title_left = rect.left() + 26.0;
-                            let title_clip = Rect::from_min_size(
-                                pos2(title_left, rect.top()),
-                                Vec2::new((rect.width() - 50.0).max(20.0), rect.height()),
-                            );
-                            let galley = ui.painter().layout_no_wrap(
-                                tab.title.clone(),
-                                FontId::proportional(12.5),
-                                title_color,
-                            );
-                            let title_pos = pos2(
-                                title_left.round(),
-                                (rect.center().y - galley.size().y * 0.5).round(),
-                            );
-                            ui.painter()
-                                .with_clip_rect(title_clip)
-                                .galley(title_pos, galley, title_color);
-
-                            if hovered || is_active {
-                                let x_col = if close_resp.hovered() {
-                                    p.danger
-                                } else {
-                                    p.text_secondary
-                                };
-                                icons::paint(ui, close_rect.center(), IconKind::Close, x_col);
-                            }
-
-                            if close_resp.clicked() {
-                                anim.closing_tabs.push(ClosingTabAnim {
-                                    title: tab.title.clone(),
-                                    started_at: Instant::now(),
-                                });
-                                actions.push(UiAction::CloseTab(tab.id));
-                            } else if row_resp.clicked() {
-                                actions.push(UiAction::ActivateTab(tab.id));
-                            } else if row_resp.secondary_clicked() {
-                                anim.tab_context_menu = Some(TabContextMenu {
-                                    tab_id: tab.id,
-                                    screen_pos: row_resp
-                                        .interact_pointer_pos()
-                                        .unwrap_or_else(|| rect.center_bottom()),
-                                });
-                            }
-
-                            if anim.dragging_tab.is_some() {
-                                if let Some(px) = pointer_x {
-                                    if px >= rect.left() - SPACING_ITEM
-                                        && px <= rect.right() + SPACING_ITEM
-                                    {
-                                        let (tidx, lx) = if px < rect.center().x {
-                                            (idx, rect.left() - 2.0)
-                                        } else {
-                                            (idx + 1, rect.right() + 2.0)
-                                        };
-                                        drop_target = Some((tidx, lx, rect.top(), rect.bottom()));
-                                    }
-                                }
-                            }
-                        }
-
-                        if let Some(drag_id) = anim.dragging_tab {
-                            if let Some((target_idx, lx, top, bottom)) = drop_target {
-                                ui.painter().line_segment(
-                                    [pos2(lx.round(), top), pos2(lx.round(), bottom)],
-                                    Stroke::new(1.0, p.accent),
-                                );
-                                if ui.input(|i| i.pointer.primary_released()) {
-                                    let adjusted = match drag_from_idx {
-                                        Some(from) if target_idx > from => target_idx - 1,
-                                        _ => target_idx,
-                                    };
-                                    actions.push(UiAction::ReorderTab {
-                                        tab_id: drag_id,
-                                        target_index: adjusted,
-                                    });
-                                    anim.dragging_tab = None;
-                                }
-                            } else if ui.input(|i| i.pointer.primary_released()) {
-                                anim.dragging_tab = None;
-                            }
-                        }
-                    });
-                });
-
-            if nav_icon_button(ui, p, "htab_new", "New Tab (Ctrl+T)", IconKind::Plus).clicked() {
-                actions.push(UiAction::NewTab);
-            }
-        },
-    );
+        if show_ctrls && config.window_controls_position == WindowControlsPosition::Right {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                render_window_controls(
+                    ui,
+                    p,
+                    config.window_controls_style,
+                    config.window_controls_position,
+                    true,
+                    actions,
+                );
+            });
+        }
+    }
 }
 
 pub(crate) fn extension_badge_color(name: &str) -> Color32 {
@@ -1084,10 +1281,12 @@ fn show_downloads_popover(
                                         ui.add_space(6.0);
                                     }
                                     let is_deleted = dl.is_deleted();
+                                    let is_active = dl.state == DownloadState::InProgress;
                                     let file_exists =
                                         dl.state == DownloadState::Completed && !is_deleted;
+                                    let row_h = if is_active { 58.0 } else { 44.0 };
                                     let (row_r, row_resp) = ui.allocate_exact_size(
-                                        Vec2::new(ui.available_width(), 44.0),
+                                        Vec2::new(ui.available_width(), row_h),
                                         Sense::click(),
                                     );
                                     if row_resp.hovered() && file_exists {
@@ -1113,20 +1312,86 @@ fn show_downloads_popover(
                                         badge_r.center(),
                                         IconKind::File,
                                         17.0,
-                                        if file_exists {
+                                        if file_exists || is_active {
                                             p.accent
                                         } else {
                                             p.text_discarded
                                         },
                                     );
 
-                                    // Right folder icon button (when file exists)
-                                    let folder_r = Rect::from_center_size(
-                                        pos2(row_r.right() - 16.0, row_r.center().y),
-                                        Vec2::splat(26.0),
-                                    );
-                                    let mut folder_clicked = false;
-                                    if file_exists {
+                                    // Right action buttons (Pause/Resume + Cancel for active, Folder for completed)
+                                    let mut action_clicked = false;
+                                    let mut right_edge = row_r.right() - 4.0;
+                                    if is_active {
+                                        let can_r = Rect::from_center_size(
+                                            pos2(right_edge - 12.0, row_r.top() + 20.0),
+                                            Vec2::splat(24.0),
+                                        );
+                                        let can_resp = ui.interact(
+                                            can_r,
+                                            Id::unique(("dl_pop_can", dl.id)),
+                                            Sense::click(),
+                                        );
+                                        if can_resp.hovered() {
+                                            ui.painter().rect_filled(
+                                                can_r,
+                                                CornerRadius::same(6),
+                                                p.surface_active,
+                                            );
+                                        }
+                                        crate::ui::icons::paint_sized(
+                                            ui.painter(),
+                                            can_r.center(),
+                                            IconKind::Close,
+                                            13.0,
+                                            if can_resp.hovered() { p.danger } else { p.text_secondary },
+                                        );
+                                        if can_resp.on_hover_text("Cancel").clicked() {
+                                            actions.push(UiAction::DownloadCancel(dl.id));
+                                            action_clicked = true;
+                                        }
+                                        right_edge -= 26.0;
+
+                                        let toggle_r = Rect::from_center_size(
+                                            pos2(right_edge - 12.0, row_r.top() + 20.0),
+                                            Vec2::splat(24.0),
+                                        );
+                                        let toggle_resp = ui.interact(
+                                            toggle_r,
+                                            Id::unique(("dl_pop_tog", dl.id)),
+                                            Sense::click(),
+                                        );
+                                        if toggle_resp.hovered() {
+                                            ui.painter().rect_filled(
+                                                toggle_r,
+                                                CornerRadius::same(6),
+                                                p.surface_active,
+                                            );
+                                        }
+                                        crate::ui::icons::paint_sized(
+                                            ui.painter(),
+                                            toggle_r.center(),
+                                            if dl.is_paused { IconKind::Play } else { IconKind::Pause },
+                                            13.0,
+                                            if toggle_resp.hovered() { p.text_primary } else { p.text_secondary },
+                                        );
+                                        if toggle_resp
+                                            .on_hover_text(if dl.is_paused { "Resume" } else { "Pause" })
+                                            .clicked()
+                                        {
+                                            actions.push(if dl.is_paused {
+                                                UiAction::DownloadResume(dl.id)
+                                            } else {
+                                                UiAction::DownloadPause(dl.id)
+                                            });
+                                            action_clicked = true;
+                                        }
+                                        right_edge -= 26.0;
+                                    } else if file_exists {
+                                        let folder_r = Rect::from_center_size(
+                                            pos2(row_r.right() - 16.0, row_r.center().y),
+                                            Vec2::splat(26.0),
+                                        );
                                         let fresp = ui.interact(
                                             folder_r,
                                             Id::unique(("dl_pop_dir", dl.id)),
@@ -1154,18 +1419,20 @@ fn show_downloads_popover(
                                             actions.push(UiAction::OpenDownloadFolder(
                                                 dl.path.clone(),
                                             ));
-                                            folder_clicked = true;
+                                            action_clicked = true;
                                             anim.downloads_popover_open = false;
                                         }
+                                        right_edge -= 30.0;
                                     }
 
-                                    // Filename + status subtitle
+                                    // Filename + progress bar + status subtitle
                                     let text_left = badge_r.right() + 12.0;
                                     let mut short_name = dl.filename.clone();
-                                    if short_name.chars().count() > 28 {
+                                    let max_chars = if is_active { 24 } else { 28 };
+                                    if short_name.chars().count() > max_chars {
                                         short_name = format!(
                                             "{}...",
-                                            short_name.chars().take(25).collect::<String>()
+                                            short_name.chars().take(max_chars - 3).collect::<String>()
                                         );
                                     }
                                     ui.painter().text(
@@ -1179,40 +1446,47 @@ fn show_downloads_popover(
                                             p.text_primary
                                         },
                                     );
-                                    let size_mb = dl.total_bytes.max(dl.received_bytes) as f64
-                                        / (1024.0 * 1024.0);
-                                    let size_str = if size_mb >= 0.1 {
-                                        format!("{size_mb:.1} MB")
+                                    if is_active {
+                                        let bar_w = (right_edge - text_left - 4.0).max(60.0);
+                                        let bar_r = Rect::from_min_size(
+                                            pos2(text_left, row_r.top() + 25.0),
+                                            Vec2::new(bar_w, 4.0),
+                                        );
+                                        crate::ui::internal_pages::paint_download_progress_bar(
+                                            ui, bar_r, dl, p,
+                                        );
+                                        let meta = crate::ui::internal_pages::format_download_meta(dl);
+                                        ui.painter().text(
+                                            pos2(text_left, row_r.top() + 43.0),
+                                            egui::Align2::LEFT_CENTER,
+                                            meta,
+                                            egui::FontId::proportional(11.0),
+                                            p.text_secondary,
+                                        );
                                     } else {
-                                        format!(
-                                            "{} KB",
-                                            (dl.total_bytes.max(dl.received_bytes) / 1024).max(1)
-                                        )
-                                    };
-                                    let status = match dl.state {
-                                        DownloadState::Completed if is_deleted => {
-                                            "Deleted".to_owned()
-                                        }
-                                        DownloadState::Completed => {
-                                            format!("Completed — {size_str}")
-                                        }
-                                        DownloadState::Canceled => "Canceled".to_owned(),
-                                        DownloadState::InProgress if dl.is_paused => {
-                                            format!("Paused — {:.0}%", dl.percent())
-                                        }
-                                        DownloadState::InProgress => {
-                                            format!("Downloading — {:.0}%", dl.percent())
-                                        }
-                                    };
-                                    ui.painter().text(
-                                        pos2(text_left, row_r.top() + 31.0),
-                                        egui::Align2::LEFT_CENTER,
-                                        status,
-                                        egui::FontId::proportional(11.5),
-                                        p.text_secondary,
-                                    );
+                                        let size_str = crate::ui::internal_pages::format_bytes(
+                                            dl.total_bytes.max(dl.received_bytes),
+                                        );
+                                        let status = match dl.state {
+                                            DownloadState::Completed if is_deleted => {
+                                                "Deleted".to_owned()
+                                            }
+                                            DownloadState::Completed => {
+                                                format!("Completed — {size_str}")
+                                            }
+                                            DownloadState::Canceled => "Canceled".to_owned(),
+                                            DownloadState::InProgress => String::new(),
+                                        };
+                                        ui.painter().text(
+                                            pos2(text_left, row_r.top() + 31.0),
+                                            egui::Align2::LEFT_CENTER,
+                                            status,
+                                            egui::FontId::proportional(11.5),
+                                            p.text_secondary,
+                                        );
+                                    }
 
-                                    if row_resp.clicked() && !folder_clicked && file_exists {
+                                    if row_resp.clicked() && !action_clicked && file_exists {
                                         actions.push(UiAction::OpenDownloadFile(dl.path.clone()));
                                         anim.downloads_popover_open = false;
                                     }

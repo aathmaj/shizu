@@ -56,9 +56,10 @@ use storage::{
     save_profiles, save_session, save_settings, Bookmark, DownloadEntry, HistoryEntry,
     ProfileInfo, SessionEssential, SessionSnapshot, SessionTab, SessionWorkspace,
 };
+#[cfg(feature = "cef")]
+use theme::clamp_adaptive_rgb;
 use theme::{
-    apply_theme, clamp_adaptive_rgb, load_fonts, paint_adaptive_gradient,
-    paint_zen_gradient_with_custom, Palette,
+    apply_theme, load_fonts, paint_adaptive_gradient, paint_zen_gradient_with_custom, Palette,
 };
 use ui::internal_pages::{parse_internal_url, InternalPageState};
 use ui::invaders::InvadersGame;
@@ -198,12 +199,23 @@ struct BrowserApp {
     screenshot_deadline: Option<Instant>,
     screenshot_in_flight: bool,
     screenshot_done: Arc<AtomicBool>,
+    pending_bg_tasks: Arc<std::sync::Mutex<Vec<BgTaskResult>>>,
     #[cfg(feature = "cef")]
     cef_texture: Option<NativeOsrTexture>,
     #[cfg(feature = "cef")]
     cef_host: Option<CefHost>,
     #[cfg(feature = "cef")]
     dmabuf_enabled: bool,
+}
+
+enum BgTaskResult {
+    ExtensionInstalled(Result<(String, crate::config::ExtensionManifestInfo), String>),
+    ExtensionFolderPicked(Option<String>),
+    #[cfg(feature = "cef")]
+    ClipboardPaste {
+        tab_id: TabId,
+        image: Option<(String, String)>,
+    },
 }
 
 impl BrowserApp {
@@ -288,7 +300,7 @@ impl BrowserApp {
             (egui_wgpu::WgpuConfiguration::default(), false)
         };
         #[cfg(not(all(feature = "cef", target_os = "linux")))]
-        let (wgpu_cfg, dmabuf_enabled) = (egui_wgpu::WgpuConfiguration::default(), false);
+        let (wgpu_cfg, _dmabuf_enabled) = (egui_wgpu::WgpuConfiguration::default(), false);
 
         let painter = pollster::block_on(Painter::new(
             egui_ctx.clone(),
@@ -355,6 +367,7 @@ impl BrowserApp {
             screenshot_deadline: None,
             screenshot_in_flight: false,
             screenshot_done: Arc::new(AtomicBool::new(false)),
+            pending_bg_tasks: Arc::new(std::sync::Mutex::new(Vec::new())),
             #[cfg(feature = "cef")]
             cef_texture: None,
             #[cfg(feature = "cef")]
@@ -739,9 +752,13 @@ impl BrowserApp {
             }
         }
 
+        let mut webstore_installs = Vec::new();
+        let mut internal_navs = Vec::new();
         let mut popup_urls = Vec::new();
         if let Some(cef) = &self.cef_host {
             popup_urls = cef.take_popups();
+            webstore_installs = cef.take_webstore_installs();
+            internal_navs = cef.take_internal_navs();
             for p in cef.take_permissions() {
                 if self.permission_prompt.is_none() {
                     self.permission_prompt = Some(PermissionPromptPopup {
@@ -803,11 +820,115 @@ impl BrowserApp {
         for url in popup_urls {
             self.apply_actions(vec![UiAction::OpenNewTabWithUrl(url)]);
         }
+        for (nav_tab_id, nav_url) in internal_navs {
+            if let Some(tab) = self.state.tab_mut(nav_tab_id) {
+                tab.url = nav_url;
+                tab.title = "Extensions".to_owned();
+                tab.protection.is_loading = false;
+            }
+            if let Some(cef) = &self.cef_host {
+                cef.discard_tab(nav_tab_id);
+            }
+            if self.state.active_tab_id() == Some(nav_tab_id) {
+                self.sync_url_draft();
+                self.clear_cef_texture();
+            }
+        }
+        for ext_id in webstore_installs {
+            self.open_or_focus_internal("browser://extensions", "Extensions");
+            self.page_state.extension_status =
+                format!("Downloading & unpacking Chrome Web Store extension {ext_id}…");
+            self.spawn_webstore_install(ext_id);
+        }
     }
 
     #[cfg(not(feature = "cef"))]
     fn poll_cef_updates(&mut self) {
         let _ = std::mem::size_of::<wgpu::TextureFormat>();
+    }
+
+    fn spawn_webstore_install(&self, id_or_url: String) {
+        let pending = Arc::clone(&self.pending_bg_tasks);
+        let ctx = self.egui_ctx.clone();
+        #[cfg(feature = "cef")]
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let res = crate::config::install_crx_from_webstore(&id_or_url);
+            if let Ok(mut guard) = pending.lock() {
+                guard.push(BgTaskResult::ExtensionInstalled(res));
+            }
+            ctx.request_repaint();
+            #[cfg(feature = "cef")]
+            let _ = proxy.send_event(AppEvent::CefDirty);
+        });
+    }
+
+    #[cfg(feature = "cef")]
+    fn spawn_smart_paste(&self, tab_id: TabId) {
+        let pending = Arc::clone(&self.pending_bg_tasks);
+        let ctx = self.egui_ctx.clone();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let image = read_clipboard_image().map(|(mime, bytes)| (mime, encode_base64(&bytes)));
+            if let Ok(mut guard) = pending.lock() {
+                guard.push(BgTaskResult::ClipboardPaste { tab_id, image });
+            }
+            ctx.request_repaint();
+            let _ = proxy.send_event(AppEvent::CefDirty);
+        });
+    }
+
+    fn drain_bg_tasks(&mut self) {
+        let items: Vec<BgTaskResult> = {
+            let mut guard = self.pending_bg_tasks.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *guard)
+        };
+        for item in items {
+            match item {
+                BgTaskResult::ExtensionInstalled(Ok((path, info))) => {
+                    if !self.config.unpacked_extensions.contains(&path) {
+                        self.config.unpacked_extensions.push(path.clone());
+                        save_settings(&self.config);
+                    }
+                    self.page_state.extension_status = format!(
+                        "Installed '{}' v{} (MV{}). Restart Shizu to activate in CEF.",
+                        info.name, info.version, info.manifest_version
+                    );
+                }
+                BgTaskResult::ExtensionInstalled(Err(err)) => {
+                    self.page_state.extension_status = format!("Error: {err}");
+                }
+                BgTaskResult::ExtensionFolderPicked(Some(path)) => {
+                    if std::path::Path::new(&path).join("manifest.json").is_file() {
+                        let info = crate::config::read_extension_manifest(&path);
+                        if info.valid && info.manifest_version < 3 {
+                            self.page_state.extension_status = format!(
+                                "Warning: '{}' uses Manifest V{} (MV2). CEF 158 / Chrome 151+ only supports MV3.",
+                                info.name, info.manifest_version
+                            );
+                        } else {
+                            self.page_state.extension_status =
+                                format!("Loaded: {path} (restart Shizu to activate in CEF)");
+                        }
+                        self.apply_actions(vec![UiAction::LoadUnpackedExtension(path)]);
+                    } else {
+                        self.page_state.extension_status =
+                            "Error: Selected folder does not contain a valid manifest.json".to_owned();
+                    }
+                }
+                BgTaskResult::ExtensionFolderPicked(None) => {}
+                #[cfg(feature = "cef")]
+                BgTaskResult::ClipboardPaste { tab_id, image } => {
+                    if let Some(cef) = &self.cef_host {
+                        if let Some((mime, b64)) = image {
+                            cef.paste_image_base64(tab_id, &mime, &b64);
+                        } else {
+                            cef.edit_paste(tab_id);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn record_history(&mut self, title: &str, url: &str) {
@@ -1141,6 +1262,24 @@ impl BrowserApp {
                         cef.load_unpacked_extension(&path);
                     }
                 }
+                UiAction::InstallWebstoreExtension(id_or_url) => {
+                    self.spawn_webstore_install(id_or_url);
+                }
+                UiAction::PickExtensionFolder => {
+                    let pending = Arc::clone(&self.pending_bg_tasks);
+                    let ctx = self.egui_ctx.clone();
+                    #[cfg(feature = "cef")]
+                    let proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        let picked = crate::config::pick_extension_folder_native();
+                        if let Ok(mut guard) = pending.lock() {
+                            guard.push(BgTaskResult::ExtensionFolderPicked(picked));
+                        }
+                        ctx.request_repaint();
+                        #[cfg(feature = "cef")]
+                        let _ = proxy.send_event(AppEvent::CefDirty);
+                    });
+                }
                 UiAction::RemoveUnpackedExtension(path) => {
                     self.config.unpacked_extensions.retain(|p| p != &path);
                     self.config.pinned_extensions.retain(|p| p != &path);
@@ -1187,6 +1326,14 @@ impl BrowserApp {
                 }
                 UiAction::SetTabLayout(layout) => {
                     self.config.tab_layout = layout;
+                    save_settings(&self.config);
+                }
+                UiAction::SetWindowControlsPosition(pos) => {
+                    self.config.window_controls_position = pos;
+                    save_settings(&self.config);
+                }
+                UiAction::SetWindowControlsStyle(style) => {
+                    self.config.window_controls_style = style;
                     save_settings(&self.config);
                 }
                 UiAction::ToggleBookmarkCurrent => {
@@ -1538,8 +1685,8 @@ impl BrowserApp {
                 }
                 UiAction::ContextPaste => {
                     #[cfg(feature = "cef")]
-                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
-                        cef.edit_paste(tab_id);
+                    if let Some(tab_id) = self.state.active_tab_id() {
+                        self.spawn_smart_paste(tab_id);
                     }
                 }
                 UiAction::ContextSelectAll => {
@@ -2261,6 +2408,9 @@ impl BrowserApp {
         {
             self.left_button_down = true;
             if in_viewport {
+                if self.context_menu.is_some() {
+                    self.context_menu = None;
+                }
                 self.focus_webview();
             } else if self.webview_focused {
                 self.webview_focused = false;
@@ -2268,6 +2418,15 @@ impl BrowserApp {
                 if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
                     cef.set_focus(tab_id, false);
                 }
+            }
+        } else if let WindowEvent::MouseInput {
+            state: ElementState::Pressed,
+            button: MouseButton::Right,
+            ..
+        } = event
+        {
+            if in_viewport {
+                self.focus_webview();
             }
         } else if let WindowEvent::MouseInput {
             state: ElementState::Released,
@@ -2322,9 +2481,23 @@ impl BrowserApp {
                 WindowEvent::MouseWheel { delta, .. } if in_viewport => {
                     let (dx, dy) = match delta {
                         MouseScrollDelta::LineDelta(x, y) => {
-                            ((*x * 60.0) as i32, (*y * 60.0) as i32)
+                            ((*x * 120.0).round() as i32, (*y * 120.0).round() as i32)
                         }
-                        MouseScrollDelta::PixelDelta(p) => (p.x.round() as i32, p.y.round() as i32),
+                        MouseScrollDelta::PixelDelta(p) => {
+                            let sx = p.x / scale as f64;
+                            let sy = p.y / scale as f64;
+                            let rx = if sx.abs() > 0.0 && sx.round() == 0.0 {
+                                sx.signum() as i32
+                            } else {
+                                sx.round() as i32
+                            };
+                            let ry = if sy.abs() > 0.0 && sy.round() == 0.0 {
+                                sy.signum() as i32
+                            } else {
+                                sy.round() as i32
+                            };
+                            (rx, ry)
+                        }
                     };
                     cef.send_mouse_wheel(tab_id, vx, vy, dx, dy, mods);
                 }
@@ -2333,6 +2506,15 @@ impl BrowserApp {
                         || (self.webview_focused && !self.egui_ctx.egui_wants_keyboard_input()) =>
                 {
                     let pressed = key_ev.state == ElementState::Pressed;
+                    let is_ctrl_v = pressed
+                        && self.modifiers.control_key()
+                        && !self.modifiers.shift_key()
+                        && !self.modifiers.alt_key()
+                        && matches!(&key_ev.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("v"));
+                    if is_ctrl_v && !self.pointer_locked {
+                        self.spawn_smart_paste(tab_id);
+                        return;
+                    }
                     let vk = winit_key_to_vk(&key_ev.logical_key);
                     let native_code = key_ev.physical_key.to_scancode().unwrap_or(0) as i32;
                     let ch = key_ev
@@ -2523,6 +2705,7 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                 needs_redraw = true;
             }
             WindowEvent::RedrawRequested => {
+                self.drain_bg_tasks();
                 self.poll_cef_updates();
                 self.favicons.drain_pending(&self.egui_ctx);
 
@@ -3038,6 +3221,87 @@ fn clean_initial_state() -> BrowserState {
     let ws = state.active_workspace_id();
     state.open_tab(ws, "New Tab", "", true);
     state
+}
+
+#[cfg(feature = "cef")]
+fn read_clipboard_image() -> Option<(String, Vec<u8>)> {
+    #[cfg(target_os = "linux")]
+    {
+        let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+        if has_wayland {
+            if let Ok(types_out) = std::process::Command::new("wl-paste")
+                .arg("--list-types")
+                .output()
+            {
+                if types_out.status.success() {
+                    let list = String::from_utf8_lossy(&types_out.stdout);
+                    for mime in ["image/png", "image/jpeg", "image/webp"] {
+                        if list.lines().any(|l| l.trim() == mime) {
+                            if let Ok(img_out) = std::process::Command::new("wl-paste")
+                                .args(["--type", mime])
+                                .output()
+                            {
+                                if img_out.status.success() && !img_out.stdout.is_empty() {
+                                    return Some((mime.to_owned(), img_out.stdout));
+                                }
+                            }
+                        }
+                    }
+                    return None;
+                }
+            }
+        }
+        if let Ok(targets_out) = std::process::Command::new("xclip")
+            .args(["-o", "-selection", "clipboard", "-t", "TARGETS"])
+            .output()
+        {
+            if targets_out.status.success() {
+                let list = String::from_utf8_lossy(&targets_out.stdout);
+                for mime in ["image/png", "image/jpeg", "image/webp"] {
+                    if list.lines().any(|l| l.trim() == mime) {
+                        if let Ok(img_out) = std::process::Command::new("xclip")
+                            .args(["-o", "-selection", "clipboard", "-t", mime])
+                            .output()
+                        {
+                            if img_out.status.success() && !img_out.stdout.is_empty() {
+                                return Some((mime.to_owned(), img_out.stdout));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 fn main() {

@@ -143,6 +143,8 @@ struct CefShared {
     pending_jsdialogs: Vec<PendingJsDialog>,
     jsdialog_callbacks: HashMap<u64, JsdialogCallback>,
     pending_external_protocols: Vec<String>,
+    pending_webstore_installs: Vec<String>,
+    pending_internal_navs: Vec<(TabId, String)>,
     sampled_grid: Option<[[u8; 3]; 9]>,
     last_sample_at: Option<std::time::Instant>,
     target_fps: i32,
@@ -199,6 +201,10 @@ wrap_app! {
                 ] {
                     cmd.append_switch(Some(&CefString::from(sw)));
                 }
+                cmd.append_switch_with_value(
+                    Some(&CefString::from("autoplay-policy")),
+                    Some(&CefString::from("no-user-gesture-required")),
+                );
                 let enabled_exts: Vec<&str> = cfg
                     .unpacked_extensions
                     .iter()
@@ -920,6 +926,103 @@ setInterval(cleanFeedAds,2000);
         frame.execute_java_script(Some(&yt_code), Some(&yt_url), 1);
     }
 
+    if url.contains("instagram.com/") {
+        let ig_script = r#"(function(){
+if(window.__shizuIgMediaHelper)return;
+window.__shizuIgMediaHelper=true;
+function attachFallback(v){
+  if(!v||v.__shizuMpvHooked)return;
+  v.__shizuMpvHooked=true;
+  v.addEventListener('error',function(){
+    var err=v.error;
+    if(!err||(err.code!==3&&err.code!==4))return;
+    var src=v.currentSrc||v.src||'';
+    if(!src||src.indexOf('blob:')===0)return;
+    var host=v.parentElement;
+    if(!host||host.querySelector('.__shizu_mpv_btn'))return;
+    var btn=document.createElement('button');
+    btn.type='button';
+    btn.className='__shizu_mpv_btn';
+    btn.textContent='Open video in mpv (H.264/AAC)';
+    btn.style.cssText='position:absolute;bottom:14px;right:14px;z-index:999999;padding:6px 10px;border-radius:6px;border:1px solid rgba(255,255,255,0.2);background:rgba(16,16,20,0.88);color:#f4f4f6;font:12px/1.2 system-ui,sans-serif;cursor:pointer;';
+    btn.addEventListener('click',function(e){
+      e.preventDefault();e.stopPropagation();
+      window.location.href='shizu://mpv-play?url='+encodeURIComponent(src);
+    });
+    if(getComputedStyle(host).position==='static')host.style.position='relative';
+    host.appendChild(btn);
+  });
+}
+new MutationObserver(function(){
+  var vids=document.querySelectorAll('video');
+  for(var i=0;i<vids.length;i++)attachFallback(vids[i]);
+}).observe(document.documentElement,{childList:true,subtree:true});
+})();"#;
+        let ig_code = CefString::from(ig_script);
+        let ig_url = CefString::from("shizu://ig-media-helper");
+        frame.execute_java_script(Some(&ig_code), Some(&ig_url), 1);
+    }
+
+    if url.starts_with("https://chromewebstore.google.com")
+        || url.starts_with("https://chrome.google.com/webstore")
+    {
+        let cws_script = r#"(function(){
+if(window.__shizuCwsInstalled)return;
+window.__shizuCwsInstalled=true;
+function extractExtId(){
+  var parts=location.pathname.split('/').filter(Boolean);
+  for(var i=parts.length-1;i>=0;i--){
+    if(/^[a-p]{32}$/i.test(parts[i]))return parts[i].toLowerCase();
+  }
+  return null;
+}
+function ensureBanner(){
+  var id=extractExtId();
+  var bar=document.getElementById('__shizu_cws_bar');
+  if(!id){if(bar)bar.remove();return;}
+  if(bar&&bar.dataset.extId===id)return;
+  if(!bar){
+    bar=document.createElement('div');
+    bar.id='__shizu_cws_bar';
+    bar.style.cssText='position:fixed;top:12px;right:16px;z-index:2147483647;display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:10px;background:rgba(24,24,28,0.96);color:#f4f4f6;border:1px solid rgba(255,255,255,0.16);box-shadow:0 8px 24px rgba(0,0,0,0.45);font:13px/1.3 system-ui,sans-serif;';
+    var txt=document.createElement('span');
+    txt.textContent='Shizu Extensions:';
+    var btn=document.createElement('button');
+    btn.type='button';
+    btn.textContent='Install via Shizu Extensions';
+    btn.style.cssText='cursor:pointer;padding:6px 12px;border-radius:6px;border:0;background:#5e9bff;color:#0b0d12;font-weight:600;font-size:12.5px;';
+    btn.addEventListener('click',function(){
+      var cur=extractExtId();
+      if(cur)window.location.href='shizu://install-ext/'+cur;
+    });
+    bar.appendChild(txt);
+    bar.appendChild(btn);
+    (document.body||document.documentElement).appendChild(bar);
+  }
+  bar.dataset.extId=id;
+}
+document.addEventListener('click',function(e){
+  var t=e.target&&e.target.closest?e.target.closest('button,[role="button"]'):null;
+  if(!t)return;
+  var label=(t.innerText||t.textContent||'').trim().toLowerCase();
+  if(label.indexOf('add to chrome')!==-1||label.indexOf('remove from chrome')!==-1){
+    var id=extractExtId();
+    if(id){
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      window.location.href='shizu://install-ext/'+id;
+    }
+  }
+},true);
+setInterval(ensureBanner,700);
+ensureBanner();
+})();"#;
+        let cws_code = CefString::from(cws_script);
+        let cws_url = CefString::from("shizu://cws-helper");
+        frame.execute_java_script(Some(&cws_code), Some(&cws_url), 1);
+    }
+
     let cosmetic = adblock.url_cosmetic_resources(url);
     if !cosmetic.injected_script.is_empty() {
         let script_url = CefString::from("adblock://scriptlet");
@@ -975,6 +1078,39 @@ wrap_life_span_handler! {
             // and route valid URLs to an in-app tab instead.
             if let Some(url) = target_url.map(|s| s.to_string()) {
                 let trimmed = url.trim();
+                let lower = trimmed.to_ascii_lowercase();
+                if lower.starts_with("shizu://install-ext/")
+                    || lower.contains("clients2.google.com/service/update2/crx")
+                    || lower.ends_with(".crx")
+                {
+                    if let Some(id) = crate::config::extract_webstore_extension_id(trimmed) {
+                        self.shared
+                            .inner
+                            .lock()
+                            .unwrap()
+                            .pending_webstore_installs
+                            .push(id);
+                    } else {
+                        self.shared
+                            .inner
+                            .lock()
+                            .unwrap()
+                            .pending_popups
+                            .push("browser://extensions".to_owned());
+                    }
+                    let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
+                    return 1;
+                }
+                if lower.starts_with("chrome://extensions") {
+                    self.shared
+                        .inner
+                        .lock()
+                        .unwrap()
+                        .pending_popups
+                        .push("browser://extensions".to_owned());
+                    let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
+                    return 1;
+                }
                 if !trimmed.is_empty() && trimmed != "about:blank" {
                     self.shared.inner.lock().unwrap().pending_popups.push(url);
                     let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
@@ -1034,6 +1170,14 @@ wrap_resource_request_handler! {
             }
 
             let url = CefString::from(&req.url()).to_string();
+            let lower_url = url.to_ascii_lowercase();
+            if rt == ResourceType::MEDIA
+                && (lower_url.contains("cdninstagram.com")
+                    || lower_url.contains("fbcdn.net")
+                    || lower_url.contains("instagram.com"))
+            {
+                return ReturnValue::CONTINUE;
+            }
             let mut source_url = CefString::from(&req.first_party_for_cookies()).to_string();
             if !(source_url.starts_with("http://") || source_url.starts_with("https://")) {
                 if let Some(f) = _frame.as_deref() {
@@ -1092,6 +1236,52 @@ wrap_request_handler! {
             if let Some(req) = request {
                 let url = CefString::from(&req.url()).to_string();
                 let lower = url.to_ascii_lowercase();
+                if lower.starts_with("shizu://mpv-play?url=") {
+                    let encoded = &url["shizu://mpv-play?url=".len()..];
+                    let decoded = percent_decode(encoded);
+                    if decoded.starts_with("http://") || decoded.starts_with("https://") {
+                        let _ = std::process::Command::new(crate::platform::DEFAULT_MPV_BIN)
+                            .args(["--hwdec=auto", "--demuxer-max-bytes=10M", &decoded])
+                            .spawn();
+                    }
+                    return 1;
+                }
+                if lower.starts_with("shizu://install-ext/") {
+                    if let Some(id) = crate::config::extract_webstore_extension_id(&url) {
+                        self.shared
+                            .inner
+                            .lock()
+                            .unwrap()
+                            .pending_webstore_installs
+                            .push(id);
+                        let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
+                    }
+                    return 1;
+                }
+                if lower.starts_with("chrome://extensions") {
+                    self.shared
+                        .inner
+                        .lock()
+                        .unwrap()
+                        .pending_internal_navs
+                        .push((self.tab_id, "browser://extensions".to_owned()));
+                    let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
+                    return 1;
+                }
+                if lower.contains("clients2.google.com/service/update2/crx")
+                    || lower.ends_with(".crx")
+                {
+                    if let Some(id) = crate::config::extract_webstore_extension_id(&url) {
+                        self.shared
+                            .inner
+                            .lock()
+                            .unwrap()
+                            .pending_webstore_installs
+                            .push(id);
+                        let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
+                    }
+                    return 1;
+                }
                 let is_internal_or_web = lower.starts_with("http://")
                     || lower.starts_with("https://")
                     || lower.starts_with("browser://")
@@ -1180,6 +1370,8 @@ wrap_context_menu_handler! {
         ) {
             if let Some(model) = model {
                 model.clear();
+                // Keep at least one item in MenuModel so CEF Alloy guarantees calling `run_context_menu`.
+                model.add_item(1, Some(&CefString::from("Shizu")));
             }
             if let Some(p) = params {
                 let info = ContextMenuInfo {
@@ -1230,9 +1422,26 @@ wrap_download_handler! {
         fn can_download(
             &self,
             _browser: Option<&mut Browser>,
-            _url: Option<&CefString>,
+            url: Option<&CefString>,
             _request_method: Option<&CefString>,
         ) -> i32 {
+            if let Some(u) = url.map(|s| s.to_string()) {
+                let lower = u.to_ascii_lowercase();
+                if lower.contains("clients2.google.com/service/update2/crx")
+                    || lower.ends_with(".crx")
+                {
+                    if let Some(id) = crate::config::extract_webstore_extension_id(&u) {
+                        self.shared
+                            .inner
+                            .lock()
+                            .unwrap()
+                            .pending_webstore_installs
+                            .push(id);
+                        let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
+                    }
+                    return 0;
+                }
+            }
             1
         }
 
@@ -1971,6 +2180,56 @@ impl CefHost {
         }
     }
 
+    /// Injects a synthetic `ClipboardEvent('paste', { clipboardData })` carrying an image `File`
+    /// into the focused frame (with `<input type="file">` fallback).
+    pub fn paste_image_base64(&self, tab_id: TabId, mime: &str, b64: &str) {
+        let Some(frame) = self
+            .browser_for(tab_id)
+            .and_then(|b| b.focused_frame().or_else(|| b.main_frame()))
+        else {
+            return;
+        };
+        let ext = match mime {
+            "image/jpeg" => "jpg",
+            "image/webp" => "webp",
+            _ => "png",
+        };
+        let safe_mime = escape_js_single_quoted(mime);
+        let safe_b64 = escape_js_single_quoted(b64);
+        let js = format!(
+            r#"(function(){{
+  try {{
+    var bin = atob('{safe_b64}');
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    var file = new File([bytes], 'pasted-image.{ext}', {{ type: '{safe_mime}' }});
+    var dt = new DataTransfer();
+    dt.items.add(file);
+    var target = document.activeElement || document.body || document.documentElement;
+    if (target && target.tagName === 'INPUT' && target.type === 'file') {{
+      target.files = dt.files;
+      target.dispatchEvent(new Event('change', {{ bubbles: true }}));
+      return;
+    }}
+    var ev = new ClipboardEvent('paste', {{ bubbles: true, cancelable: true, clipboardData: dt }});
+    var handled = target ? !target.dispatchEvent(ev) : false;
+    if (!handled) {{
+      var fileInput = document.querySelector('input[type="file"]');
+      if (fileInput && (document.activeElement === fileInput)) {{
+        fileInput.files = dt.files;
+        fileInput.dispatchEvent(new Event('change', {{ bubbles: true }}));
+      }}
+    }}
+  }} catch (err) {{
+    console.warn('Shizu image paste failed:', err);
+  }}
+}})();"#
+        );
+        let code = CefString::from(js.as_str());
+        let url = CefString::from("shizu://clipboard-paste");
+        frame.execute_java_script(Some(&code), Some(&url), 1);
+    }
+
     pub fn edit_select_all(&self, tab_id: TabId) {
         if let Some(frame) = self.browser_for(tab_id).and_then(|b| b.focused_frame().or_else(|| b.main_frame())) {
             frame.select_all();
@@ -2145,6 +2404,16 @@ impl CefHost {
     pub fn take_external_protocols(&self) -> Vec<String> {
         let mut guard = self.shared.inner.lock().unwrap();
         std::mem::take(&mut guard.pending_external_protocols)
+    }
+
+    pub fn take_webstore_installs(&self) -> Vec<String> {
+        let mut guard = self.shared.inner.lock().unwrap();
+        std::mem::take(&mut guard.pending_webstore_installs)
+    }
+
+    pub fn take_internal_navs(&self) -> Vec<(TabId, String)> {
+        let mut guard = self.shared.inner.lock().unwrap();
+        std::mem::take(&mut guard.pending_internal_navs)
     }
 
     pub fn respond_permission(&self, id: u64, allow: bool) {
@@ -2485,6 +2754,27 @@ fn map_cef_cursor(kind: CursorType) -> CursorIcon {
     } else {
         CursorIcon::Default
     }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn escape_js_single_quoted(input: &str) -> String {

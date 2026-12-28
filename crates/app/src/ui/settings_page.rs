@@ -896,6 +896,56 @@ fn show_cat_appearance(
         });
         row_divider(ui, p);
 
+        settings_row(
+            ui,
+            p,
+            "Window controls position",
+            Some("Place window buttons on the left or right"),
+            |ui| {
+                let mut cur = config.window_controls_position;
+                ComboBox::from_id_salt(Id::unique("combo_win_ctrl_pos"))
+                    .selected_text(cur.label())
+                    .width(140.0)
+                    .show_ui(ui, |ui| {
+                        for opt in [
+                            crate::config::WindowControlsPosition::Left,
+                            crate::config::WindowControlsPosition::Right,
+                        ] {
+                            if ui.selectable_value(&mut cur, opt, opt.label()).clicked() {
+                                actions.push(UiAction::SetWindowControlsPosition(opt));
+                            }
+                        }
+                    });
+            },
+        );
+        row_divider(ui, p);
+
+        settings_row(
+            ui,
+            p,
+            "Window controls style",
+            Some("Standard, macOS traffic lights, close-only, or hidden for tiling WMs"),
+            |ui| {
+                let mut cur = config.window_controls_style;
+                ComboBox::from_id_salt(Id::unique("combo_win_ctrl_style"))
+                    .selected_text(cur.label())
+                    .width(180.0)
+                    .show_ui(ui, |ui| {
+                        for opt in [
+                            crate::config::WindowControlsStyle::Standard,
+                            crate::config::WindowControlsStyle::TrafficLights,
+                            crate::config::WindowControlsStyle::CloseOnly,
+                            crate::config::WindowControlsStyle::None,
+                        ] {
+                            if ui.selectable_value(&mut cur, opt, opt.label()).clicked() {
+                                actions.push(UiAction::SetWindowControlsStyle(opt));
+                            }
+                        }
+                    });
+            },
+        );
+        row_divider(ui, p);
+
         settings_row(ui, p, "Theme", Some("Translucent chrome color scheme"), |ui| {
             let mut cur = config.theme;
             ComboBox::from_id_salt(Id::unique("combo_theme"))

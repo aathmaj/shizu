@@ -28,9 +28,9 @@ pub const SIDEBAR_COLLAPSED_WIDTH: f32 = 54.0;
 pub const SIDEBAR_PADDING: f32 = 10.0;
 
 pub const NAV_ROW_HEIGHT: f32 = 28.0;
-pub const TAB_STRIP_HEIGHT: f32 = 34.0;
-pub const NAV_TOOLBAR_HEIGHT: f32 = 34.0;
-pub const URL_PILL_HEIGHT: f32 = 34.0;
+pub const TAB_STRIP_HEIGHT: f32 = 36.0;
+pub const NAV_TOOLBAR_HEIGHT: f32 = 42.0;
+pub const URL_PILL_HEIGHT: f32 = 30.0;
 pub const BOOKMARKS_BAR_HEIGHT: f32 = 28.0;
 #[allow(dead_code)]
 pub const ICON_BUTTON_SIZE: f32 = 26.0;
@@ -188,6 +188,7 @@ impl Palette {
 }
 
 /// Converts an RGB color (`0..=255`) to HSL (`h` in `0..360`, `s`/`l` in `0..=1`).
+#[allow(dead_code)]
 #[must_use]
 pub fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
     let rf = r as f32 / 255.0;
@@ -216,6 +217,7 @@ pub fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
 }
 
 /// Clamps a sampled page RGB color into a legible chrome background range for dark/light mode.
+#[allow(dead_code)]
 #[must_use]
 pub fn clamp_adaptive_rgb(rgb: [u8; 3], is_dark: bool) -> [f32; 3] {
     let (h, s, l) = rgb_to_hsl(rgb[0], rgb[1], rgb[2]);
