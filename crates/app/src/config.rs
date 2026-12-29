@@ -40,14 +40,147 @@ impl ThemeMode {
     }
 }
 
-/// Highlight accent preset for active indicators and tactical ticks.
+/// UI spacing density mode.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiDensity {
+    Tight,
+    #[default]
+    Normal,
+    Relaxed,
+}
+
+impl UiDensity {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Tight => "Tight",
+            Self::Normal => "Normal",
+            Self::Relaxed => "Relaxed",
+        }
+    }
+}
+
+/// UI font family preference (falls back safely to bundled font if unavailable).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiFontFamily {
+    #[default]
+    SystemDefault,
+    DepartureMono,
+    Monospace,
+    SansSerif,
+}
+
+impl UiFontFamily {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SystemDefault => "System Default",
+            Self::DepartureMono => "Departure Mono",
+            Self::Monospace => "Monospace",
+            Self::SansSerif => "Sans-serif",
+        }
+    }
+}
+
+fn default_rounding_scale_px() -> u8 {
+    8
+}
+
+fn default_chrome_opacity_pct() -> u8 {
+    94
+}
+
+fn default_ui_font_size_px() -> u8 {
+    13
+}
+
+/// Highlight accent preset for active indicators, focus rings, toggles, and progress bars.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AccentPreset {
-    /// Default cool blue (`#5E9BFF`).
+    /// Cool blue (`#5E9BFF`).
     #[default]
-    Default,
-    /// Evangelion UI Amber (`#FF9A1F`).
-    EvaAmber,
+    #[serde(alias = "Default")]
+    Blue,
+    /// Warm amber (`#FF9A1F`).
+    #[serde(alias = "EvaAmber")]
+    Amber,
+    /// Indigo (`#6366F1`).
+    Indigo,
+    /// Violet (`#A78BFA`).
+    Violet,
+    /// Rose (`#F43F5E`).
+    Rose,
+    /// Emerald (`#10B981`).
+    Emerald,
+    /// Cyan (`#06B6D4`).
+    Cyan,
+    /// Neutral slate (`#94A3B8`).
+    Slate,
+    /// User-defined `#RRGGBB` hex color from `UiConfig::custom_accent_hex`.
+    Custom,
+}
+
+impl AccentPreset {
+    pub const ALL_SWATCHES: &'static [Self] = &[
+        Self::Amber,
+        Self::Blue,
+        Self::Indigo,
+        Self::Violet,
+        Self::Rose,
+        Self::Emerald,
+        Self::Cyan,
+        Self::Slate,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Blue => "Blue",
+            Self::Amber => "Amber",
+            Self::Indigo => "Indigo",
+            Self::Violet => "Violet",
+            Self::Rose => "Rose",
+            Self::Emerald => "Emerald",
+            Self::Cyan => "Cyan",
+            Self::Slate => "Slate",
+            Self::Custom => "Custom",
+        }
+    }
+
+    #[must_use]
+    pub fn rgb(self, is_dark: bool, custom_hex: &str) -> [u8; 3] {
+        match self {
+            Self::Blue if is_dark => [0x5E, 0x9B, 0xFF],
+            Self::Blue => [0x25, 0x63, 0xEB],
+            Self::Amber => [0xFF, 0x9A, 0x1F],
+            Self::Indigo => [0x63, 0x66, 0xF1],
+            Self::Violet if is_dark => [0xA7, 0x8B, 0xFA],
+            Self::Violet => [0x7C, 0x3A, 0xED],
+            Self::Rose => [0xF4, 0x3F, 0x5E],
+            Self::Emerald => [0x10, 0xB9, 0x81],
+            Self::Cyan => [0x06, 0xB6, 0xD4],
+            Self::Slate if is_dark => [0x94, 0xA3, 0xB8],
+            Self::Slate => [0x47, 0x55, 0x69],
+            Self::Custom => parse_accent_hex(custom_hex).unwrap_or(if is_dark {
+                [0x5E, 0x9B, 0xFF]
+            } else {
+                [0x25, 0x63, 0xEB]
+            }),
+        }
+    }
+}
+
+/// Parses a `#RRGGBB` or `RRGGBB` hex string into `[r, g, b]`.
+#[must_use]
+pub fn parse_accent_hex(input: &str) -> Option<[u8; 3]> {
+    let s = input.trim().trim_start_matches('#');
+    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+    Some([r, g, b])
 }
 
 /// Zen-style multi-stop background gradient theme rendered via GPU vertex mesh (zero blur cost).
@@ -786,6 +919,7 @@ pub fn host_cpu_info() -> (String, usize, &'static str) {
 pub struct UiConfig {
     pub theme: ThemeMode,
     pub accent: AccentPreset,
+    pub custom_accent_hex: String,
     pub gradient_theme: GradientTheme,
     pub adaptive_gradient: bool,
     pub custom_gradient: CustomGradient,
@@ -808,6 +942,16 @@ pub struct UiConfig {
     pub default_zoom_percent: i32,
     pub compact_mode: bool,
     pub window_blur: bool,
+    #[serde(default = "default_rounding_scale_px")]
+    pub rounding_scale_px: u8,
+    #[serde(default = "default_chrome_opacity_pct")]
+    pub chrome_opacity_pct: u8,
+    #[serde(default)]
+    pub ui_font_family: UiFontFamily,
+    #[serde(default = "default_ui_font_size_px")]
+    pub ui_font_size_px: u8,
+    #[serde(default)]
+    pub ui_density: UiDensity,
     pub window_controls_position: WindowControlsPosition,
     pub window_controls_style: WindowControlsStyle,
     pub search_engine: SearchEngine,
@@ -844,7 +988,8 @@ impl Default for UiConfig {
     fn default() -> Self {
         Self {
             theme: ThemeMode::PureBlack,
-            accent: AccentPreset::Default,
+            accent: AccentPreset::Blue,
+            custom_accent_hex: String::from("#5E9BFF"),
             gradient_theme: GradientTheme::WarmDusk,
             adaptive_gradient: false,
             custom_gradient: CustomGradient::default(),
@@ -867,6 +1012,11 @@ impl Default for UiConfig {
             default_zoom_percent: 100,
             compact_mode: false,
             window_blur: true,
+            rounding_scale_px: 8,
+            chrome_opacity_pct: 94,
+            ui_font_family: UiFontFamily::SystemDefault,
+            ui_font_size_px: 13,
+            ui_density: UiDensity::Normal,
             window_controls_position: WindowControlsPosition::Right,
             window_controls_style: WindowControlsStyle::Standard,
             search_engine: SearchEngine::DuckDuckGo,
@@ -902,6 +1052,27 @@ impl Default for UiConfig {
 }
 
 impl UiConfig {
+    /// Clamps appearance customization fields into safe display bounds.
+    #[allow(dead_code)]
+    pub fn clamp_appearance(&mut self) {
+        self.rounding_scale_px = self.rounding_scale_px.clamp(0, 16);
+        self.chrome_opacity_pct = self.chrome_opacity_pct.clamp(50, 100);
+        self.ui_font_size_px = self.ui_font_size_px.clamp(11, 16);
+    }
+
+    /// Resets appearance customization sliders/pickers back to defaults.
+    pub fn reset_appearance_defaults(&mut self) {
+        self.rounding_scale_px = default_rounding_scale_px();
+        self.chrome_opacity_pct = default_chrome_opacity_pct();
+        self.ui_font_family = UiFontFamily::SystemDefault;
+        self.ui_font_size_px = default_ui_font_size_px();
+        self.ui_density = UiDensity::Normal;
+        self.accent = AccentPreset::Blue;
+        self.custom_accent_hex = String::from("#5E9BFF");
+        self.compact_mode = false;
+        self.window_blur = true;
+    }
+
     /// Looks up a persisted permission decision for `origin` and `perm_key`.
     #[cfg_attr(not(feature = "cef"), allow(dead_code))]
     #[must_use]

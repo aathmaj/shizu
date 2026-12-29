@@ -348,3 +348,202 @@ fn window_controls_styles_positions_and_persistence() {
         }
     }
 }
+
+#[test]
+fn same_frame_popover_dismissal_guard() {
+    use crate::ui::{clamp_popup_pos, popover_outside_click_dismiss};
+    use egui::{pos2, Rect, Vec2};
+
+    // Frame N (opening frame): never dismiss even on outside primary click.
+    assert!(!popover_outside_click_dismiss(10, 10, true, false, false));
+    // Frame N+1: clicking inside popup or trigger keeps it open.
+    assert!(!popover_outside_click_dismiss(10, 11, true, true, false));
+    assert!(!popover_outside_click_dismiss(10, 11, true, false, true));
+    // Frame N+1: no click keeps it open.
+    assert!(!popover_outside_click_dismiss(10, 11, false, false, false));
+    // Frame N+2: outside primary click dismisses cleanly.
+    assert!(popover_outside_click_dismiss(10, 12, true, false, false));
+
+    let bounds = Rect::from_min_max(pos2(0.0, 0.0), pos2(1280.0, 720.0));
+    let clamped = clamp_popup_pos(pos2(1250.0, 700.0), Vec2::new(280.0, 200.0), bounds);
+    assert!(clamped.x + 280.0 <= bounds.right() - 8.0);
+    assert!(clamped.y + 200.0 <= bounds.bottom() - 8.0);
+}
+
+#[test]
+fn compact_mode_metrics_across_layouts() {
+    use crate::theme::LayoutMetrics;
+
+    let normal = LayoutMetrics::for_compact(false);
+    let compact = LayoutMetrics::for_compact(true);
+
+    // Horizontal top bar: 78px normal vs 64px compact.
+    assert_eq!(normal.tab_strip_height + normal.nav_toolbar_height, 78.0);
+    assert_eq!(compact.tab_strip_height + compact.nav_toolbar_height, 64.0);
+    assert!(compact.url_pill_height < normal.url_pill_height);
+
+    // Vertical sidebar: expanded & collapsed are tighter in compact mode.
+    assert!(compact.tab_row_height < normal.tab_row_height);
+    assert!(compact.sidebar_collapsed_width < normal.sidebar_collapsed_width);
+    assert!(compact.sidebar_expanded_min_width < normal.sidebar_expanded_min_width);
+    assert!(compact.viewport_card_inset < normal.viewport_card_inset);
+}
+
+#[cfg(feature = "cef")]
+#[test]
+fn reels_mpv_fallback_url_resolution() {
+    use crate::cef_host::resolve_mpv_target_url;
+
+    assert_eq!(
+        resolve_mpv_target_url(
+            "blob:https://www.instagram.com/abc-123",
+            "https://www.instagram.com/reel/XYZ/"
+        )
+        .as_deref(),
+        Some("https://www.instagram.com/reel/XYZ/")
+    );
+    assert_eq!(
+        resolve_mpv_target_url("https://scontent.cdninstagram.com/v/video.mp4", "")
+            .as_deref(),
+        Some("https://scontent.cdninstagram.com/v/video.mp4")
+    );
+    assert!(resolve_mpv_target_url("blob:https://www.instagram.com/abc", "").is_none());
+}
+
+#[test]
+fn clipboard_mime_selection_and_uri_parsing() {
+    use crate::{parse_uri_list_paths, select_clipboard_mime};
+
+    assert_eq!(select_clipboard_mime("text/plain\nimage/png\n"), Some("image/png"));
+    assert_eq!(select_clipboard_mime("image/jpeg\ntext/html\n"), Some("image/jpeg"));
+    assert_eq!(select_clipboard_mime("image/webp\n"), Some("image/webp"));
+    assert_eq!(select_clipboard_mime("image/gif\n"), Some("image/gif"));
+    assert_eq!(select_clipboard_mime("text/uri-list\ntext/plain\n"), Some("text/uri-list"));
+    assert_eq!(select_clipboard_mime("text/plain;charset=utf-8\n"), None);
+
+    let tmp = std::env::temp_dir().join("shizu-clipboard-uri-test.txt");
+    let _ = std::fs::write(&tmp, b"ok");
+    let uri = format!("# comment\nfile://{}\nfile:///nonexistent/missing-shizu-file.png\n", tmp.display());
+    let paths = parse_uri_list_paths(&uri);
+    assert_eq!(paths, vec![tmp.clone()]);
+    let _ = std::fs::remove_file(&tmp);
+}
+
+#[test]
+fn accent_presets_serde_aliases_and_no_eva_amber_label() {
+    use crate::config::{parse_accent_hex, AccentPreset};
+    use crate::theme::ease_out_cubic;
+
+    for &preset in AccentPreset::ALL_SWATCHES {
+        assert!(!preset.label().contains("EVA"), "unexpected label: {}", preset.label());
+    }
+    assert_eq!(AccentPreset::Amber.label(), "Amber");
+    assert_eq!(
+        serde_json::from_str::<AccentPreset>("\"EvaAmber\"").unwrap(),
+        AccentPreset::Amber
+    );
+    assert_eq!(
+        serde_json::from_str::<AccentPreset>("\"Default\"").unwrap(),
+        AccentPreset::Blue
+    );
+    assert_eq!(parse_accent_hex("#ff9a1f"), Some([0xff, 0x9a, 0x1f]));
+    assert_eq!(parse_accent_hex("5E9BFF"), Some([0x5e, 0x9b, 0xff]));
+    assert_eq!(parse_accent_hex("bad"), None);
+
+    assert_eq!(ease_out_cubic(0.0), 0.0);
+    assert_eq!(ease_out_cubic(1.0), 1.0);
+    assert_eq!(ease_out_cubic(1.5), 1.0);
+    assert!(ease_out_cubic(0.5) > 0.8);
+}
+
+#[test]
+fn loading_bar_smoothing_fade_and_settle() {
+    use crate::theme::step_loading_bar;
+
+    let (p1, o1, anim1) = step_loading_bar(0.0, 0.72, true, 0.0, 0.016);
+    assert!(p1 > 0.0 && p1 < 0.72);
+    assert!(o1 > 0.0);
+    assert!(anim1);
+
+    // After finishing load, opacity fades out and settles to (0.0, 0.0, false).
+    let (mut p, mut o) = (p1, 1.0);
+    let mut still = true;
+    for _ in 0..40 {
+        let (np, no, s) = step_loading_bar(p, 1.0, false, o, 0.016);
+        p = np;
+        o = no;
+        still = s;
+        if !still {
+            break;
+        }
+    }
+    assert!(!still);
+    assert_eq!(p, 0.0);
+    assert_eq!(o, 0.0);
+}
+
+#[test]
+fn appearance_customization_defaults_clamping_and_reset() {
+    use crate::config::{UiConfig, UiDensity, UiFontFamily};
+    use crate::theme::scaled_radius;
+
+    let mut cfg = UiConfig::default();
+    assert_eq!(cfg.rounding_scale_px, 8);
+    assert_eq!(cfg.chrome_opacity_pct, 94);
+    assert_eq!(cfg.ui_font_size_px, 13);
+    assert_eq!(cfg.ui_font_family, UiFontFamily::SystemDefault);
+    assert_eq!(cfg.ui_density, UiDensity::Normal);
+
+    cfg.rounding_scale_px = 99;
+    cfg.chrome_opacity_pct = 12;
+    cfg.ui_font_size_px = 42;
+    cfg.clamp_appearance();
+    assert_eq!(cfg.rounding_scale_px, 16);
+    assert_eq!(cfg.chrome_opacity_pct, 50);
+    assert_eq!(cfg.ui_font_size_px, 16);
+
+    assert_eq!(scaled_radius(0, 1.5), 0);
+    assert_eq!(scaled_radius(16, 1.5), 16);
+
+    cfg.reset_appearance_defaults();
+    assert_eq!(cfg.rounding_scale_px, 8);
+    assert_eq!(cfg.chrome_opacity_pct, 94);
+    assert_eq!(cfg.ui_font_size_px, 13);
+}
+
+#[test]
+fn deferred_cef_resize_debounces_and_fires_once() {
+    use crate::DeferredCefResize;
+    use std::time::{Duration, Instant};
+
+    let mut r = DeferredCefResize::default();
+    let t0 = Instant::now();
+    let debounce = Duration::from_millis(90);
+
+    // While animating, never fire CEF resize.
+    assert_eq!(r.poll((800, 600, 1.0), true, t0, debounce), None);
+    assert!(r.has_pending());
+    assert_eq!(
+        r.poll((820, 600, 1.0), true, t0 + Duration::from_millis(120), debounce),
+        None
+    );
+
+    // Animation stops, still within debounce window -> wait.
+    let t1 = t0 + Duration::from_millis(130);
+    assert_eq!(r.poll((820, 600, 1.0), false, t1, debounce), None);
+    assert!(r.has_pending());
+
+    // After debounce elapses -> fire exactly once.
+    let t2 = t1 + Duration::from_millis(100);
+    assert_eq!(
+        r.poll((820, 600, 1.0), false, t2, debounce),
+        Some((820, 600, 1.0))
+    );
+    assert!(!r.has_pending());
+
+    // Same size again -> does not re-fire.
+    assert_eq!(
+        r.poll((820, 600, 1.0), false, t2 + Duration::from_millis(200), debounce),
+        None
+    );
+}

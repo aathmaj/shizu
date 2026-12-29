@@ -410,31 +410,116 @@ fn settings_row(
     subtitle: Option<&str>,
     control: impl FnOnce(&mut Ui),
 ) {
+    settings_row_reserved(ui, p, title, subtitle, 230.0, control);
+}
+
+fn settings_row_reserved(
+    ui: &mut Ui,
+    p: &Palette,
+    title: &str,
+    subtitle: Option<&str>,
+    reserve_w: f32,
+    control: impl FnOnce(&mut Ui),
+) {
     Frame::new()
         .inner_margin(Margin::symmetric(16, 10))
         .show(ui, |ui| {
             ui.set_min_height(28.0);
+            let avail_w = ui.available_width();
+            let left_w = (avail_w - reserve_w - 24.0).max(140.0);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.set_max_width((ui.available_width() - 210.0).max(160.0));
+                    ui.set_width(left_w);
+                    ui.set_max_width(left_w);
                     ui.label(
                         RichText::new(title)
                             .size(13.5)
                             .color(p.text_primary),
                     );
                     if let Some(sub) = subtitle {
-                        ui.label(
-                            RichText::new(sub)
-                                .size(12.0)
-                                .color(p.text_secondary),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(sub)
+                                    .size(12.0)
+                                    .color(p.text_secondary),
+                            )
+                            .wrap(),
                         );
                     }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().slider_width = 160.0;
                     control(ui);
                 });
             });
         });
+}
+
+/// Crisp fixed-width desktop slider with rounded background track, accent fill, thumb,
+/// and non-overlapping formatted value label right beside it.
+fn appearance_slider(
+    ui: &mut Ui,
+    p: &Palette,
+    id_salt: &str,
+    value: i32,
+    min: i32,
+    max: i32,
+    suffix: &str,
+) -> Option<i32> {
+    let mut updated = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let track_w = 160.0;
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(track_w, 22.0), Sense::click_and_drag());
+        let cy = rect.center().y;
+        let pad_x = 7.0;
+        let usable_w = (track_w - pad_x * 2.0).max(1.0);
+        let span = (max - min).max(1) as f32;
+        let mut frac = ((value - min) as f32 / span).clamp(0.0, 1.0);
+
+        if resp.clicked() || resp.dragged() {
+            if let Some(pt) = resp.interact_pointer_pos() {
+                frac = ((pt.x - (rect.left() + pad_x)) / usable_w).clamp(0.0, 1.0);
+                let next = (min as f32 + frac * span).round() as i32;
+                let clamped = next.clamp(min, max);
+                if clamped != value {
+                    updated = Some(clamped);
+                }
+            }
+        }
+
+        let track_r = Rect::from_min_max(
+            pos2(rect.left() + pad_x, cy - 2.0),
+            pos2(rect.right() - pad_x, cy + 2.0),
+        );
+        ui.painter().rect_filled(track_r, CornerRadius::same(2), p.surface_active);
+
+        let thumb_x = track_r.left() + usable_w * frac;
+        let fill_r = Rect::from_min_max(track_r.min, pos2(thumb_x, track_r.bottom()));
+        ui.painter().rect_filled(fill_r, CornerRadius::same(2), p.accent);
+
+        let hov_t = ui.ctx().animate_bool_with_time(
+            Id::unique(("app_slider_hov", id_salt)),
+            resp.hovered() || resp.dragged(),
+            0.075,
+        );
+        let thumb_r = 6.0 + hov_t * 1.2;
+        ui.painter().circle_filled(pos2(thumb_x, cy), thumb_r, p.accent);
+        ui.painter().circle_stroke(pos2(thumb_x, cy), thumb_r, Stroke::new(1.5, Color32::WHITE));
+
+        let shown = updated.unwrap_or(value);
+        ui.allocate_ui(Vec2::new(44.0, 20.0), |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("{shown}{suffix}"))
+                        .size(12.0)
+                        .monospace()
+                        .color(p.text_primary),
+                );
+            });
+        });
+    });
+    updated
 }
 
 fn pill_toggle(
@@ -446,7 +531,7 @@ fn pill_toggle(
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(34.0, 18.0), Sense::click());
     let t = ui
         .ctx()
-        .animate_bool_with_time(Id::unique(id_salt), on, 0.13);
+        .animate_bool_with_time(Id::unique(id_salt), on, 0.095);
     let track_col = lerp_color(p.surface_active, p.accent, t);
     let border_col = lerp_color(p.border_contrast, p.accent, t);
     ui.painter().rect(
@@ -1044,30 +1129,74 @@ fn show_cat_appearance(
             });
         row_divider(ui, p);
 
-        settings_row(ui, p, "Accent color", None, |ui| {
-            let mut cur = config.accent;
-            let label = match cur {
-                AccentPreset::Default => "Default",
-                AccentPreset::EvaAmber => "EVA Amber",
-            };
-            ComboBox::from_id_salt(Id::unique("combo_accent"))
-                .selected_text(label)
-                .width(140.0)
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_value(&mut cur, AccentPreset::Default, "Default")
-                        .clicked()
-                    {
-                        actions.push(UiAction::SetAccent(AccentPreset::Default));
-                    }
-                    if ui
-                        .selectable_value(&mut cur, AccentPreset::EvaAmber, "EVA Amber")
-                        .clicked()
-                    {
-                        actions.push(UiAction::SetAccent(AccentPreset::EvaAmber));
-                    }
+        settings_row(
+            ui,
+            p,
+            "Accent color",
+            Some("Swatches or custom #RRGGBB highlight color"),
+            |ui| {
+                ui.vertical(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                        for &preset in AccentPreset::ALL_SWATCHES {
+                            let [r, g, b] = preset.rgb(p.is_dark, &config.custom_accent_hex);
+                            let col = Color32::from_rgb(r, g, b);
+                            let selected = config.accent == preset;
+                            let (sr, sresp) =
+                                ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                            ui.painter().circle_filled(sr.center(), 9.0, col);
+                            if selected {
+                                ui.painter().circle_stroke(
+                                    sr.center(),
+                                    10.5,
+                                    Stroke::new(1.8, p.text_primary),
+                                );
+                            } else if sresp.hovered() {
+                                ui.painter().circle_stroke(
+                                    sr.center(),
+                                    10.5,
+                                    Stroke::new(1.2, p.border_contrast),
+                                );
+                            }
+                            if sresp.on_hover_text(preset.label()).clicked() {
+                                actions.push(UiAction::SetAccent(preset));
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let hex_id = Id::unique("custom_accent_hex_draft");
+                        let mut draft = ui
+                            .ctx()
+                            .data(|d| {
+                                d.get_temp::<String>(hex_id)
+                                    .unwrap_or_else(|| config.custom_accent_hex.clone())
+                            });
+                        let resp = ui.add(
+                            TextEdit::singleline(&mut draft)
+                                .hint_text("#5E9BFF")
+                                .desired_width(88.0),
+                        );
+                        ui.ctx().data_mut(|d| d.insert_temp(hex_id, draft.clone()));
+                        if let Some([r, g, b]) = crate::config::parse_accent_hex(&draft) {
+                            let (pr, _) =
+                                ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                            ui.painter()
+                                .circle_filled(pr.center(), 8.0, Color32::from_rgb(r, g, b));
+                            if (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                                || action_button(ui, p, "Apply", config.accent == AccentPreset::Custom)
+                                    .clicked()
+                            {
+                                let normalized = format!("#{}", draft.trim().trim_start_matches('#').to_ascii_uppercase());
+                                actions.push(UiAction::SetCustomAccentHex(normalized));
+                            }
+                        } else {
+                            ui.label(RichText::new("Invalid hex").size(11.0).color(p.danger));
+                        }
+                    });
                 });
-        });
+            },
+        );
         row_divider(ui, p);
 
         settings_row(ui, p, "Bookmarks bar", Some("Ctrl+Shift+B"), |ui| {
@@ -1156,6 +1285,118 @@ fn show_cat_appearance(
             |ui| {
                 if pill_toggle(ui, p, "tog_window_blur", config.window_blur).clicked() {
                     actions.push(UiAction::ToggleWindowBlur);
+                }
+            },
+        );
+        row_divider(ui, p);
+
+        settings_row_reserved(
+            ui,
+            p,
+            "Rounding scale",
+            Some("Corner radius from Sharp (0px) to Pill (16px)"),
+            230.0,
+            |ui| {
+                if let Some(v) = appearance_slider(
+                    ui,
+                    p,
+                    "rounding",
+                    config.rounding_scale_px as i32,
+                    0,
+                    16,
+                    "px",
+                ) {
+                    actions.push(UiAction::SetRoundingScale(v as u8));
+                }
+            },
+        );
+        row_divider(ui, p);
+
+        settings_row_reserved(
+            ui,
+            p,
+            "Chrome opacity",
+            Some("Background translucency (text & icons stay crisp)"),
+            230.0,
+            |ui| {
+                if let Some(v) = appearance_slider(
+                    ui,
+                    p,
+                    "opacity",
+                    config.chrome_opacity_pct as i32,
+                    50,
+                    100,
+                    "%",
+                ) {
+                    actions.push(UiAction::SetChromeOpacity(v as u8));
+                }
+            },
+        );
+        row_divider(ui, p);
+
+        settings_row(ui, p, "UI font family", None, |ui| {
+            let mut cur = config.ui_font_family;
+            ComboBox::from_id_salt(Id::unique("combo_ui_font_family"))
+                .selected_text(cur.label())
+                .width(150.0)
+                .show_ui(ui, |ui| {
+                    for opt in [
+                        crate::config::UiFontFamily::SystemDefault,
+                        crate::config::UiFontFamily::DepartureMono,
+                        crate::config::UiFontFamily::Monospace,
+                        crate::config::UiFontFamily::SansSerif,
+                    ] {
+                        if ui.selectable_value(&mut cur, opt, opt.label()).clicked() {
+                            actions.push(UiAction::SetUiFontFamily(opt));
+                        }
+                    }
+                });
+        });
+        row_divider(ui, p);
+
+        settings_row_reserved(ui, p, "UI font size", Some("11px – 16px"), 230.0, |ui| {
+            if let Some(v) = appearance_slider(
+                ui,
+                p,
+                "font_size",
+                config.ui_font_size_px as i32,
+                11,
+                16,
+                "px",
+            ) {
+                actions.push(UiAction::SetUiFontSize(v as u8));
+            }
+        });
+        row_divider(ui, p);
+
+        settings_row(ui, p, "Density", Some("Overall chrome spacing scale"), |ui| {
+            let mut cur = config.ui_density;
+            ComboBox::from_id_salt(Id::unique("combo_ui_density"))
+                .selected_text(cur.label())
+                .width(120.0)
+                .show_ui(ui, |ui| {
+                    for opt in [
+                        crate::config::UiDensity::Tight,
+                        crate::config::UiDensity::Normal,
+                        crate::config::UiDensity::Relaxed,
+                    ] {
+                        if ui.selectable_value(&mut cur, opt, opt.label()).clicked() {
+                            actions.push(UiAction::SetUiDensity(opt));
+                        }
+                    }
+                });
+        });
+        row_divider(ui, p);
+
+        settings_row_reserved(
+            ui,
+            p,
+            "Reset appearance",
+            Some("Restore default rounding, opacity, font, density, and accent color"),
+            220.0,
+            |ui| {
+                if action_button(ui, p, "Reset Appearance Defaults", false).clicked() {
+                    actions.push(UiAction::ResetAppearanceDefaults);
                 }
             },
         );

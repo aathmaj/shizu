@@ -49,7 +49,12 @@ pub fn show_viewport(
         && cef_texture.is_some()
         && active_tab.is_some_and(|t| !t.url.is_empty() && !t.is_discarded());
 
-    let card_inset = if is_fullscreen { 0 } else { 8 };
+    let metrics = crate::theme::LayoutMetrics::for_compact(config.compact_mode);
+    let card_inset = if is_fullscreen {
+        0
+    } else {
+        metrics.viewport_card_inset
+    };
     let card_radius = if is_fullscreen {
         CornerRadius::ZERO
     } else {
@@ -268,8 +273,9 @@ pub fn show_viewport(
                         cust_open = !cust_open;
                         ui.ctx().data_mut(|d| d.insert_temp(cust_id, cust_open));
                     }
+                    let cust_guard_id = Id::unique("guard_newtab_cust_panel");
                     if cust_open {
-                        Area::new(Id::unique("newtab_cust_panel"))
+                        let cust_resp = Area::new(Id::unique("newtab_cust_panel"))
                             .order(Order::Foreground)
                             .fixed_pos(pos2(btn_rect.right(), btn_rect.top() - 8.0))
                             .pivot(Align2::RIGHT_BOTTOM)
@@ -378,6 +384,19 @@ pub fn show_viewport(
                                         }
                                     });
                             });
+                        if crate::ui::should_dismiss_outside_click(
+                            ui.ctx(),
+                            cust_guard_id,
+                            true,
+                            cust_resp.response.rect,
+                            Some(btn_rect),
+                        ) || ui.ctx().input(|i| i.key_pressed(Key::Escape))
+                        {
+                            crate::ui::clear_popover_guard(ui.ctx(), cust_guard_id);
+                            ui.ctx().data_mut(|d| d.insert_temp(cust_id, false));
+                        }
+                    } else {
+                        crate::ui::clear_popover_guard(ui.ctx(), cust_guard_id);
                     }
                     return;
                 }
@@ -441,6 +460,8 @@ pub fn show_viewport(
 
     if let Some(menu) = context_menu.clone() {
         show_context_menu(ui.ctx(), &p, &menu, context_menu, actions);
+    } else {
+        crate::ui::clear_popover_guard(ui.ctx(), Id::unique("guard_webview_ctx_menu"));
     }
 
     viewport_rect
@@ -625,13 +646,8 @@ fn show_context_menu(
                 });
         });
 
-    let clicked_outside = ctx.input(|i| {
-        i.pointer.primary_clicked()
-            && i.pointer
-                .interact_pos()
-                .is_some_and(|pt| !area_resp.response.rect.contains(pt))
-    });
-    if clicked_outside {
+    let guard_id = Id::unique("guard_webview_ctx_menu");
+    if crate::ui::should_dismiss_outside_click(ctx, guard_id, true, area_resp.response.rect, None) {
         *slot = None;
     }
 }

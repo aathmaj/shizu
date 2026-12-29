@@ -937,7 +937,8 @@ function attachFallback(v){
     var err=v.error;
     if(!err||(err.code!==3&&err.code!==4))return;
     var src=v.currentSrc||v.src||'';
-    if(!src||src.indexOf('blob:')===0)return;
+    var target=(!src||src.indexOf('blob:')===0)?window.location.href:src;
+    if(!target||target.indexOf('http')!==0)return;
     var host=v.parentElement;
     if(!host||host.querySelector('.__shizu_mpv_btn'))return;
     var btn=document.createElement('button');
@@ -947,16 +948,18 @@ function attachFallback(v){
     btn.style.cssText='position:absolute;bottom:14px;right:14px;z-index:999999;padding:6px 10px;border-radius:6px;border:1px solid rgba(255,255,255,0.2);background:rgba(16,16,20,0.88);color:#f4f4f6;font:12px/1.2 system-ui,sans-serif;cursor:pointer;';
     btn.addEventListener('click',function(e){
       e.preventDefault();e.stopPropagation();
-      window.location.href='shizu://mpv-play?url='+encodeURIComponent(src);
+      window.location.href='shizu://mpv-play?url='+encodeURIComponent(target);
     });
     if(getComputedStyle(host).position==='static')host.style.position='relative';
     host.appendChild(btn);
   });
 }
-new MutationObserver(function(){
+function scanVideos(){
   var vids=document.querySelectorAll('video');
   for(var i=0;i<vids.length;i++)attachFallback(vids[i]);
-}).observe(document.documentElement,{childList:true,subtree:true});
+}
+scanVideos();
+new MutationObserver(scanVideos).observe(document.documentElement,{childList:true,subtree:true});
 })();"#;
         let ig_code = CefString::from(ig_script);
         let ig_url = CefString::from("shizu://ig-media-helper");
@@ -1239,10 +1242,13 @@ wrap_request_handler! {
                 if lower.starts_with("shizu://mpv-play?url=") {
                     let encoded = &url["shizu://mpv-play?url=".len()..];
                     let decoded = percent_decode(encoded);
-                    if decoded.starts_with("http://") || decoded.starts_with("https://") {
-                        let _ = std::process::Command::new(crate::platform::DEFAULT_MPV_BIN)
-                            .args(["--hwdec=auto", "--demuxer-max-bytes=10M", &decoded])
-                            .spawn();
+                    if let Some(target) = resolve_mpv_target_url(&decoded, "") {
+                        if let Err(err) = std::process::Command::new(crate::platform::DEFAULT_MPV_BIN)
+                            .args(["--hwdec=auto", "--demuxer-max-bytes=10M", &target])
+                            .spawn()
+                        {
+                            eprintln!("mpv launch failed (is `mpv` installed?): {err}");
+                        }
                     }
                     return 1;
                 }
@@ -2180,48 +2186,60 @@ impl CefHost {
         }
     }
 
-    /// Injects a synthetic `ClipboardEvent('paste', { clipboardData })` carrying an image `File`
-    /// into the focused frame (with `<input type="file">` fallback).
-    pub fn paste_image_base64(&self, tab_id: TabId, mime: &str, b64: &str) {
+    /// Injects a synthetic `ClipboardEvent('paste', { clipboardData, composed: true })`
+    /// carrying one or more files (images, GIFs, or copied local files) into the focused frame,
+    /// piercing Shadow DOM and falling back to `<input type="file">`.
+    pub fn paste_files_base64(&self, tab_id: TabId, files: &[(String, String, String)]) {
+        if files.is_empty() {
+            return;
+        }
         let Some(frame) = self
             .browser_for(tab_id)
             .and_then(|b| b.focused_frame().or_else(|| b.main_frame()))
         else {
+            eprintln!("[shizu clipboard] paste aborted: no active frame for tab {tab_id:?}");
             return;
         };
-        let ext = match mime {
-            "image/jpeg" => "jpg",
-            "image/webp" => "webp",
-            _ => "png",
-        };
-        let safe_mime = escape_js_single_quoted(mime);
-        let safe_b64 = escape_js_single_quoted(b64);
+        let mut adds = String::new();
+        for (fname, mime, b64) in files {
+            let safe_name = escape_js_single_quoted(fname);
+            let safe_mime = escape_js_single_quoted(mime);
+            let safe_b64 = escape_js_single_quoted(b64);
+            adds.push_str(&format!(
+                "var bin=atob('{safe_b64}');var bytes=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);dt.items.add(new File([bytes],'{safe_name}',{{type:'{safe_mime}'}}));\n"
+            ));
+        }
         let js = format!(
             r#"(function(){{
   try {{
-    var bin = atob('{safe_b64}');
-    var bytes = new Uint8Array(bin.length);
-    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    var file = new File([bytes], 'pasted-image.{ext}', {{ type: '{safe_mime}' }});
     var dt = new DataTransfer();
-    dt.items.add(file);
-    var target = document.activeElement || document.body || document.documentElement;
+    {adds}
+    var target = document.activeElement;
+    while (target && target.shadowRoot && target.shadowRoot.activeElement) {{
+      target = target.shadowRoot.activeElement;
+    }}
+    if (!target || target === document.body || target === document.documentElement) {{
+      target = document.querySelector('[contenteditable="true"]:focus,[role="textbox"]:focus,textarea:focus,input:focus') || document.body || document.documentElement;
+    }}
     if (target && target.tagName === 'INPUT' && target.type === 'file') {{
       target.files = dt.files;
-      target.dispatchEvent(new Event('change', {{ bubbles: true }}));
+      target.dispatchEvent(new Event('change', {{ bubbles: true, composed: true }}));
       return;
     }}
-    var ev = new ClipboardEvent('paste', {{ bubbles: true, cancelable: true, clipboardData: dt }});
+    var ev = new ClipboardEvent('paste', {{ bubbles: true, cancelable: true, composed: true, clipboardData: dt }});
     var handled = target ? !target.dispatchEvent(ev) : false;
+    if (!handled && target !== document) {{
+      handled = !document.dispatchEvent(new ClipboardEvent('paste', {{ bubbles: true, cancelable: true, composed: true, clipboardData: dt }}));
+    }}
     if (!handled) {{
       var fileInput = document.querySelector('input[type="file"]');
-      if (fileInput && (document.activeElement === fileInput)) {{
+      if (fileInput && document.activeElement === fileInput) {{
         fileInput.files = dt.files;
-        fileInput.dispatchEvent(new Event('change', {{ bubbles: true }}));
+        fileInput.dispatchEvent(new Event('change', {{ bubbles: true, composed: true }}));
       }}
     }}
   }} catch (err) {{
-    console.warn('Shizu image paste failed:', err);
+    console.warn('Shizu file/image paste failed:', err);
   }}
 }})();"#
         );
@@ -2754,6 +2772,20 @@ fn map_cef_cursor(kind: CursorType) -> CursorIcon {
     } else {
         CursorIcon::Default
     }
+}
+
+/// Resolves a playable HTTP(S) URL for `mpv`, substituting `page_url` when `video_src` is a `blob:` URL.
+#[must_use]
+pub fn resolve_mpv_target_url(video_src: &str, page_url: &str) -> Option<String> {
+    let v = video_src.trim();
+    if (v.starts_with("http://") || v.starts_with("https://")) && !v.is_empty() {
+        return Some(v.to_owned());
+    }
+    let p = page_url.trim();
+    if (p.starts_with("http://") || p.starts_with("https://")) && !p.is_empty() {
+        return Some(p.to_owned());
+    }
+    None
 }
 
 fn percent_decode(input: &str) -> String {

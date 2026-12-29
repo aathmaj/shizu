@@ -148,6 +148,79 @@ pub struct JsDialogPopup {
     pub input_text: String,
 }
 
+/// Pure testable core of the same-frame outside-click dismissal guard.
+#[must_use]
+pub fn popover_outside_click_dismiss(
+    opened_frame: u64,
+    current_frame: u64,
+    primary_clicked: bool,
+    click_inside_popup: bool,
+    click_inside_trigger: bool,
+) -> bool {
+    if current_frame <= opened_frame {
+        return false;
+    }
+    primary_clicked && !click_inside_popup && !click_inside_trigger
+}
+
+/// Returns `true` when an open popover/modal should close due to an outside primary click.
+/// Defers dismissal until the frame *after* opening so the opening click never flashes it closed.
+pub fn should_dismiss_outside_click(
+    ctx: &egui::Context,
+    guard_id: egui::Id,
+    is_open: bool,
+    popup_rect: egui::Rect,
+    trigger_rect: Option<egui::Rect>,
+) -> bool {
+    let now_frame = ctx.cumulative_frame_nr();
+    if !is_open {
+        ctx.data_mut(|d| d.remove_temp::<u64>(guard_id));
+        return false;
+    }
+    let opened_frame = ctx.data_mut(|d| {
+        if let Some(f) = d.get_temp::<u64>(guard_id) {
+            f
+        } else {
+            d.insert_temp(guard_id, now_frame);
+            now_frame
+        }
+    });
+    let (primary_clicked, click_inside_popup, click_inside_trigger) = ctx.input(|i| {
+        let clicked = i.pointer.primary_clicked();
+        let pos = i.pointer.interact_pos();
+        let in_pop = pos.is_some_and(|pt| popup_rect.contains(pt));
+        let in_trig = pos.is_some_and(|pt| trigger_rect.is_some_and(|tr| tr.contains(pt)));
+        (clicked, in_pop, in_trig)
+    });
+    let dismiss = popover_outside_click_dismiss(
+        opened_frame,
+        now_frame,
+        primary_clicked,
+        click_inside_popup,
+        click_inside_trigger,
+    );
+    if dismiss {
+        ctx.data_mut(|d| d.remove_temp::<u64>(guard_id));
+    }
+    dismiss
+}
+
+/// Clears a popover's same-frame open guard when closed via button/Escape/action.
+pub fn clear_popover_guard(ctx: &egui::Context, guard_id: egui::Id) {
+    ctx.data_mut(|d| d.remove_temp::<u64>(guard_id));
+}
+
+/// Clamps a popup top-left position inside `bounds` with an `8px` edge margin.
+#[must_use]
+pub fn clamp_popup_pos(pos: egui::Pos2, popup_size: egui::Vec2, bounds: egui::Rect) -> egui::Pos2 {
+    let max_x = (bounds.right() - popup_size.x - 8.0).max(bounds.left() + 8.0);
+    let max_y = (bounds.bottom() - popup_size.y - 8.0).max(bounds.top() + 8.0);
+    egui::pos2(
+        pos.x.clamp(bounds.left() + 8.0, max_x).round(),
+        pos.y.clamp(bounds.top() + 8.0, max_y).round(),
+    )
+}
+
 /// Actions emitted by the sidebar and viewport to mutate `BrowserState` / `UiConfig` / `AdblockEngine`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiAction {
@@ -216,6 +289,13 @@ pub enum UiAction {
     ToggleBookmarkPinned(String),
     SetTheme(ThemeMode),
     SetAccent(AccentPreset),
+    SetCustomAccentHex(String),
+    SetRoundingScale(u8),
+    SetChromeOpacity(u8),
+    SetUiFontFamily(crate::config::UiFontFamily),
+    SetUiFontSize(u8),
+    SetUiDensity(crate::config::UiDensity),
+    ResetAppearanceDefaults,
     SetGradientTheme(GradientTheme),
     ToggleAdaptiveGradient,
     UpdateCustomGradient(crate::config::CustomGradient),

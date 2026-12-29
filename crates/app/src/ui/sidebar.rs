@@ -16,8 +16,7 @@ use crate::favicons::FaviconCache;
 use crate::storage::{Bookmark, DownloadEntry, DownloadState, HistoryEntry};
 use crate::theme::{
     ease_out_cubic, lerp_color, Palette, CHROME_RADIUS, ESSENTIAL_HEIGHT, FOOTER_HEIGHT,
-    NAV_ROW_HEIGHT, SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_EXPANDED_WIDTH, SIDEBAR_PADDING,
-    SPACING_ITEM, SPACING_SECTION, TAB_ROW_HEIGHT,
+    NAV_ROW_HEIGHT, SIDEBAR_EXPANDED_WIDTH, SPACING_ITEM, SPACING_SECTION, TAB_ROW_HEIGHT,
 };
 use crate::ui::icons::{self, IconKind};
 use crate::ui::internal_pages::parse_internal_url;
@@ -45,25 +44,28 @@ pub fn show_sidebar(
     actions: &mut Vec<UiAction>,
 ) {
     let p = Palette::for_ctx(ui.ctx(), config);
+    let metrics = crate::theme::LayoutMetrics::for_compact(config.compact_mode);
     let target_width = if config.sidebar_collapsed {
-        SIDEBAR_COLLAPSED_WIDTH
+        metrics.sidebar_collapsed_width
+    } else if config.compact_mode {
+        (config.sidebar_width_px as f32).clamp(metrics.sidebar_expanded_min_width, 196.0)
     } else {
-        (config.sidebar_width_px as f32).clamp(160.0, 420.0)
+        (config.sidebar_width_px as f32).clamp(metrics.sidebar_expanded_min_width, 420.0)
     };
     let width = ui.ctx().animate_value_with_time(
         Id::unique("sidebar_width_anim"),
         target_width,
         0.14,
     );
-    let is_collapsed_visual = width < (SIDEBAR_COLLAPSED_WIDTH + SIDEBAR_EXPANDED_WIDTH) * 0.5;
+    let is_collapsed_visual = width < (metrics.sidebar_collapsed_width + SIDEBAR_EXPANDED_WIDTH) * 0.5;
 
     let frame = Frame::new()
         .fill(p.sidebar_bg)
         .inner_margin(Margin {
-            left: SIDEBAR_PADDING as i8,
+            left: metrics.sidebar_padding as i8,
             right: 2,
-            top: SIDEBAR_PADDING as i8,
-            bottom: SIDEBAR_PADDING as i8,
+            top: metrics.sidebar_padding as i8,
+            bottom: metrics.sidebar_padding as i8,
         })
         .outer_margin(Margin::ZERO)
         .stroke(Stroke::NONE)
@@ -170,15 +172,18 @@ pub fn show_vertical_tab_rail(
     actions: &mut Vec<UiAction>,
 ) {
     let p = Palette::for_ctx(ui.ctx(), config);
+    let metrics = crate::theme::LayoutMetrics::for_compact(config.compact_mode);
     let has_fx = ui.ctx().data(|d| {
         d.get_temp::<std::sync::Arc<crate::fx_theme::FxTheme>>(Id::unique("active_fx_theme"))
             .is_some()
     });
     let rail_bg = if has_fx { p.viewport_bg } else { p.sidebar_bg };
     let target_width = if config.sidebar_collapsed {
-        SIDEBAR_COLLAPSED_WIDTH
+        metrics.sidebar_collapsed_width
+    } else if config.compact_mode {
+        (config.sidebar_width_px as f32).clamp(metrics.sidebar_expanded_min_width, 196.0)
     } else {
-        (config.sidebar_width_px as f32).clamp(160.0, 420.0)
+        (config.sidebar_width_px as f32).clamp(metrics.sidebar_expanded_min_width, 420.0)
     };
     let width = if config.sidebar_collapsed {
         ui.ctx().animate_value_with_time(
@@ -194,10 +199,10 @@ pub fn show_vertical_tab_rail(
     let frame = Frame::new()
         .fill(rail_bg)
         .inner_margin(Margin {
-            left: 8,
+            left: metrics.sidebar_padding as i8,
             right: 0,
-            top: 6,
-            bottom: 6,
+            top: if config.compact_mode { 4 } else { 6 },
+            bottom: if config.compact_mode { 4 } else { 6 },
         })
         .outer_margin(Margin::ZERO)
         .stroke(Stroke::NONE)
@@ -439,16 +444,21 @@ pub fn show_vertical_tab_rail(
                                     }
                                 });
                         });
+                    let ws_guard_id = Id::unique("guard_vrail_ws_popover");
                     if open {
-                        let clicked_outside = ui.ctx().input(|i| {
-                            i.pointer.primary_clicked()
-                                && i.pointer
-                                    .interact_pos()
-                                    .is_some_and(|pt| !area_resp.response.rect.contains(pt) && !h_rect.contains(pt))
-                        });
-                        if clicked_outside || ui.ctx().input(|i| i.key_pressed(Key::Escape)) {
+                        if crate::ui::should_dismiss_outside_click(
+                            ui.ctx(),
+                            ws_guard_id,
+                            true,
+                            area_resp.response.rect,
+                            Some(h_rect),
+                        ) || ui.ctx().input(|i| i.key_pressed(Key::Escape))
+                        {
+                            crate::ui::clear_popover_guard(ui.ctx(), ws_guard_id);
                             ui.ctx().data_mut(|d| d.insert_temp(pop_id, false));
                         }
+                    } else {
+                        crate::ui::clear_popover_guard(ui.ctx(), ws_guard_id);
                     }
                 }
                 ui.add_space(4.0);
@@ -1862,16 +1872,19 @@ pub(crate) fn show_browser_menu(
     anim: &SidebarAnimState,
     actions: &mut Vec<UiAction>,
 ) {
+    let menu_guard_id = Id::unique("guard_three_dots_browser_menu");
     if *menu_open && ctx.input(|i| i.key_pressed(Key::Escape)) {
+        crate::ui::clear_popover_guard(ctx, menu_guard_id);
         *menu_open = false;
     }
 
     let open_t = ctx.animate_bool_with_time(
         Id::unique("browser_menu_open_anim"),
         *menu_open,
-        0.16,
+        0.13,
     );
     if !*menu_open && open_t <= 0.01 {
+        crate::ui::clear_popover_guard(ctx, menu_guard_id);
         return;
     }
     let ease = 1.0 - (1.0 - open_t).powi(3);
@@ -1922,7 +1935,7 @@ pub(crate) fn show_browser_menu(
             Frame::new()
                 .fill(p.popover_bg)
                 .stroke(Stroke::new(1.0, p.border_contrast))
-                .corner_radius(CornerRadius::same(CHROME_RADIUS))
+                .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::same(6))
                 .shadow(egui::Shadow {
                     offset: [0, 8],
@@ -2033,30 +2046,32 @@ pub(crate) fn show_browser_menu(
                 });
         });
 
-    let clicked_outside = *menu_open
-        && ctx.input(|i| {
-            i.pointer.primary_clicked()
-                && i.pointer.interact_pos().is_some_and(|pt| {
-                    !area_resp.response.rect.contains(pt) && !trigger_rect.contains(pt)
-                })
-        });
-    if clicked_outside {
+    if *menu_open
+        && crate::ui::should_dismiss_outside_click(
+            ctx,
+            menu_guard_id,
+            true,
+            area_resp.response.rect,
+            Some(trigger_rect),
+        )
+    {
+        crate::ui::clear_popover_guard(ctx, menu_guard_id);
         *menu_open = false;
     }
 }
 
 fn menu_row(ui: &mut Ui, p: &Palette, label: &str, shortcut: &str) -> egui::Response {
     let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
     let hover_t = ui.ctx().animate_bool_with_time(
         Id::unique(("bmenu_hover", label)),
         resp.hovered(),
-        0.09,
+        0.075,
     );
     if hover_t > 0.01 {
         ui.painter().rect_filled(
             rect,
-            CornerRadius::same(CHROME_RADIUS),
+            CornerRadius::same(6),
             lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t),
         );
     }
@@ -2192,12 +2207,12 @@ pub(crate) fn morphing_menu_button(
     let hover_t = ui.ctx().animate_bool_with_time(
         Id::unique(("menu_hover", id_tag)),
         resp.hovered(),
-        0.12,
+        0.08,
     );
     let open_t = ui.ctx().animate_bool_with_time(
         Id::unique(("menu_morph", id_tag)),
         open,
-        0.14,
+        0.12,
     );
 
     let bg = lerp_color(
@@ -2390,7 +2405,7 @@ pub(crate) fn show_tab_context_menu(
             Frame::new()
                 .fill(p.popover_bg)
                 .stroke(Stroke::new(1.0, p.border_contrast))
-                .corner_radius(CornerRadius::same(CHROME_RADIUS))
+                .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::same(6))
                 .show(ui, |ui| {
                     ui.set_width(menu_w);
@@ -2477,13 +2492,11 @@ pub(crate) fn show_tab_context_menu(
                 });
         });
 
-    let clicked_outside = ctx.input(|i| {
-        i.pointer.primary_clicked()
-            && i.pointer
-                .interact_pos()
-                .is_some_and(|pt| !area_resp.response.rect.contains(pt))
-    });
-    if clicked_outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
+    let guard_id = Id::unique("guard_tab_row_ctx_menu");
+    if crate::ui::should_dismiss_outside_click(ctx, guard_id, true, area_resp.response.rect, None)
+        || ctx.input(|i| i.key_pressed(Key::Escape))
+    {
+        crate::ui::clear_popover_guard(ctx, guard_id);
         *slot = None;
     }
 }
@@ -2503,6 +2516,8 @@ fn show_essential_edit_popover(
         edit.screen_pos.y.min((screen.bottom() - 160.0).max(8.0)),
     );
 
+    let guard_id = Id::unique("guard_essential_edit_popover");
+    let is_first_frame = ctx.data(|d| d.get_temp::<u64>(guard_id).is_none());
     let mut close_popover = false;
     let area_resp = Area::new(Id::unique("essential_edit_popover"))
         .order(Order::Foreground)
@@ -2522,11 +2537,14 @@ fn show_essential_edit_popover(
                             .color(p.accent),
                     );
                     ui.add_space(6.0);
-                    ui.add(
+                    let title_resp = ui.add(
                         TextEdit::singleline(&mut edit.title)
                             .hint_text("Title")
                             .desired_width(200.0),
                     );
+                    if is_first_frame {
+                        title_resp.request_focus();
+                    }
                     ui.add_space(4.0);
                     ui.add(
                         TextEdit::singleline(&mut edit.url)
@@ -2556,13 +2574,15 @@ fn show_essential_edit_popover(
                 });
         });
 
-    let clicked_outside = ctx.input(|i| {
-        i.pointer.primary_clicked()
-            && i.pointer
-                .interact_pos()
-                .is_some_and(|pt| !area_resp.response.rect.contains(pt))
-    });
-    if close_popover || clicked_outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
+    let outside = crate::ui::should_dismiss_outside_click(
+        ctx,
+        guard_id,
+        true,
+        area_resp.response.rect,
+        None,
+    );
+    if close_popover || outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        crate::ui::clear_popover_guard(ctx, guard_id);
         *edit_slot = None;
     } else {
         *edit_slot = Some(edit);
@@ -2743,7 +2763,7 @@ fn window_control_button(
     let hov_t = ui.ctx().animate_bool_with_time(
         Id::unique(("win_ctrl_hov", tooltip)),
         resp.hovered(),
-        0.10,
+        0.08,
     );
     let fg = lerp_color(p.text_secondary, p.accent, hov_t);
     let _ = kind == WindowControlKind::Close;

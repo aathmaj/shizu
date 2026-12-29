@@ -15,8 +15,7 @@ use crate::config::UiConfig;
 use crate::favicons::FaviconCache;
 use crate::storage::{Bookmark, HistoryEntry};
 use crate::theme::{
-    lerp_color, Palette, BOOKMARKS_BAR_HEIGHT, CHROME_RADIUS, MODAL_RADIUS, SPACING_ITEM,
-    URL_PILL_HEIGHT,
+    lerp_color, Palette, BOOKMARKS_BAR_HEIGHT, CHROME_RADIUS, MODAL_RADIUS,
 };
 use crate::ui::icons::{self, IconKind};
 use crate::ui::internal_pages::parse_internal_url;
@@ -83,8 +82,9 @@ pub fn show_url_bar(
         focus_t,
     );
 
+    let pill_height = crate::theme::LayoutMetrics::for_compact(config.compact_mode).url_pill_height;
     let (pill_rect, pill_resp) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), URL_PILL_HEIGHT),
+        Vec2::new(ui.available_width(), pill_height),
         Sense::click(),
     );
 
@@ -121,13 +121,69 @@ pub fn show_url_bar(
         None
     };
 
+    let pill_radius = crate::theme::scaled_radius(config.rounding_scale_px, 1.15);
     ui.painter().rect(
         pill_rect,
-        CornerRadius::same(MODAL_RADIUS),
+        CornerRadius::same(pill_radius),
         p.surface_elevated,
         Stroke::new(1.0, border_color),
         egui::StrokeKind::Inside,
     );
+
+    // Subtle accent-colored loading bar overlay flush along the bottom edge of the omnibox.
+    let is_loading = active_tab.is_some_and(|t| t.protection.is_loading);
+    let load_state_id = Id::unique("omnibox_load_bar_state");
+    let (prev_prog, prev_op, prev_t) = ui.ctx().data(|d| {
+        d.get_temp::<(f32, f32, f64)>(load_state_id)
+            .unwrap_or((0.0, 0.0, 0.0))
+    });
+    let now_t = ui.ctx().input(|i| i.time);
+    let dt = if prev_t > 0.0 {
+        (now_t - prev_t).clamp(0.0, 0.05) as f32
+    } else {
+        0.016
+    };
+    let target_prog = if is_loading { 0.72 } else { 1.0 };
+    let (next_prog, next_op, still_anim) =
+        crate::theme::step_loading_bar(prev_prog, target_prog, is_loading, prev_op, dt);
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(load_state_id, (next_prog, next_op, now_t)));
+    if next_op > 0.005 {
+        let bar_h = if config.compact_mode { 1.5 } else { 2.0 };
+        let inset_x = (pill_radius as f32 * 0.5).min(6.0);
+        let max_w = (pill_rect.width() - inset_x * 2.0).max(0.0);
+        let fill_w = (max_w * next_prog).max(0.0);
+        let bar_y = pill_rect.bottom() - bar_h;
+        let bar_r = Rect::from_min_size(pos2(pill_rect.left() + inset_x, bar_y), Vec2::new(fill_w, bar_h));
+        let glow_r = Rect::from_min_size(
+            pos2(pill_rect.left() + inset_x, bar_y - 1.0),
+            Vec2::new(fill_w, bar_h + 1.0),
+        );
+        ui.painter().rect_filled(
+            glow_r,
+            CornerRadius::same(1),
+            Color32::from_rgba_unmultiplied(
+                p.accent.r(),
+                p.accent.g(),
+                p.accent.b(),
+                (next_op * 75.0).round() as u8,
+            ),
+        );
+        ui.painter().rect_filled(
+            bar_r,
+            CornerRadius::same(1),
+            Color32::from_rgba_unmultiplied(
+                p.accent.r(),
+                p.accent.g(),
+                p.accent.b(),
+                (next_op * 235.0).round() as u8,
+            ),
+        );
+        if still_anim || is_loading {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(16));
+        }
+    }
 
     let leading_kind = if active_url.starts_with("https://") {
         IconKind::Lock
@@ -459,10 +515,16 @@ pub fn show_bookmark_context_menu(
         return;
     };
     let bm = bm.clone();
+    let guard_id = Id::unique("guard_bookmark_ctx_menu");
+    let pos = crate::ui::clamp_popup_pos(
+        menu.screen_pos,
+        Vec2::new(184.0, 130.0),
+        ctx.content_rect(),
+    );
 
     let area_resp = Area::new(Id::unique("bookmark_context_menu"))
         .order(Order::Foreground)
-        .fixed_pos(menu.screen_pos)
+        .fixed_pos(pos)
         .show(ctx, |ui| {
             Frame::new()
                 .fill(p.popover_bg)
@@ -519,12 +581,16 @@ pub fn show_bookmark_context_menu(
                                 _ => {}
                             }
                             anim.bookmark_context_menu = None;
+                            crate::ui::clear_popover_guard(ctx, guard_id);
                         }
                     }
                 });
         });
 
-    if area_resp.response.clicked_elsewhere() {
+    if crate::ui::should_dismiss_outside_click(ctx, guard_id, true, area_resp.response.rect, None)
+        || ctx.input(|i| i.key_pressed(Key::Escape))
+    {
+        crate::ui::clear_popover_guard(ctx, guard_id);
         anim.bookmark_context_menu = None;
     }
 }
@@ -535,11 +601,16 @@ pub fn show_bookmark_edit_modal(
     anim: &mut SidebarAnimState,
     actions: &mut Vec<UiAction>,
 ) {
+    let guard_id = Id::unique("guard_bookmark_edit_modal");
+    let focus_id = Id::unique("bookmark_edit_name_input");
     let Some(mut edit) = anim.bookmark_edit.take() else {
+        crate::ui::clear_popover_guard(ctx, guard_id);
         return;
     };
+    let is_first_frame = ctx.data(|d| d.get_temp::<u64>(guard_id).is_none());
     let mut keep_open = true;
-    let pos = edit.screen_pos.unwrap_or_else(|| pos2(280.0, 120.0));
+    let raw_pos = edit.screen_pos.unwrap_or_else(|| pos2(280.0, 120.0));
+    let pos = crate::ui::clamp_popup_pos(raw_pos, Vec2::new(308.0, 220.0), ctx.content_rect());
 
     let area_resp = Area::new(Id::unique("bookmark_edit_modal"))
         .order(Order::Foreground)
@@ -561,17 +632,32 @@ pub fn show_bookmark_edit_modal(
                     ui.add_space(8.0);
 
                     ui.label(RichText::new("Name").size(11.5).color(p.text_secondary));
-                    ui.add(
+                    let name_resp = ui.add(
                         TextEdit::singleline(&mut edit.title)
+                            .id(focus_id)
                             .desired_width(f32::INFINITY),
                     );
+                    if is_first_frame {
+                        name_resp.request_focus();
+                    }
                     ui.add_space(6.0);
 
                     ui.label(RichText::new("URL").size(11.5).color(p.text_secondary));
-                    ui.add(
+                    let url_resp = ui.add(
                         TextEdit::singleline(&mut edit.url)
                             .desired_width(f32::INFINITY),
                     );
+                    if (name_resp.has_focus() || url_resp.has_focus())
+                        && ui.input(|i| i.key_pressed(Key::Enter))
+                    {
+                        actions.push(UiAction::UpdateBookmark {
+                            original_url: edit.original_url.clone(),
+                            title: edit.title.clone(),
+                            url: edit.url.clone(),
+                            pinned_to_bar: edit.pinned_to_bar,
+                        });
+                        keep_open = false;
+                    }
                     ui.add_space(6.0);
 
                     ui.checkbox(
@@ -627,11 +713,15 @@ pub fn show_bookmark_edit_modal(
                 });
         });
 
-    if area_resp.response.clicked_elsewhere() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+    if crate::ui::should_dismiss_outside_click(ctx, guard_id, true, area_resp.response.rect, None)
+        || ctx.input(|i| i.key_pressed(Key::Escape))
+    {
         keep_open = false;
     }
     if keep_open {
         anim.bookmark_edit = Some(edit);
+    } else {
+        crate::ui::clear_popover_guard(ctx, guard_id);
     }
 }
 
@@ -658,9 +748,16 @@ fn show_site_info_popover(
     let site_blocking = adblock.is_enabled() && !adblock.is_allowlisted(&host);
     let blocked_count = tab.map_or(0, |t| t.blocked_count);
 
+    let guard_id = Id::unique("guard_site_info_popover");
+    let pos = crate::ui::clamp_popup_pos(
+        pos2(anchor.left(), anchor.bottom() + 4.0),
+        Vec2::new(260.0, 180.0),
+        ctx.content_rect(),
+    );
+
     let area_resp = Area::new(Id::unique("site_info_popover"))
         .order(Order::Foreground)
-        .fixed_pos(pos2(anchor.left(), anchor.bottom() + 4.0))
+        .fixed_pos(pos)
         .show(ctx, |ui| {
             Frame::new()
                 .fill(p.surface_elevated)
@@ -745,13 +842,15 @@ fn show_site_info_popover(
                 });
         });
 
-    let clicked_outside = ctx.input(|i| {
-        i.pointer.primary_clicked()
-            && i.pointer
-                .interact_pos()
-                .is_some_and(|pt| !area_resp.response.rect.contains(pt) && !anchor.contains(pt))
-    });
-    if clicked_outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
+    if crate::ui::should_dismiss_outside_click(
+        ctx,
+        guard_id,
+        true,
+        area_resp.response.rect,
+        Some(anchor),
+    ) || ctx.input(|i| i.key_pressed(Key::Escape))
+    {
+        crate::ui::clear_popover_guard(ctx, guard_id);
         *open = false;
     }
 }
@@ -770,7 +869,7 @@ pub fn show_bookmarks_bar(
         Vec2::new(ui.available_width(), BOOKMARKS_BAR_HEIGHT),
         Layout::left_to_right(Align::Center),
         |ui| {
-            ui.spacing_mut().item_spacing.x = SPACING_ITEM;
+            ui.spacing_mut().item_spacing.x = 6.0;
             if pinned.is_empty() {
                 ui.label(
                     RichText::new("No bookmarks pinned — click the Star icon in the URL bar")
@@ -783,12 +882,21 @@ pub fn show_bookmarks_bar(
                 let host = extract_host(&bm.url).unwrap_or_default();
                 let tex = favicons.get_or_fetch(ui.ctx(), &host, None);
                 let title_text = if bm.title.is_empty() { &bm.url } else { &bm.title };
-                let label_w = (title_text.chars().count().min(18) as f32 * 7.2 + 28.0).min(160.0);
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(label_w, 22.0), Sense::click());
+                let label_font = FontId::proportional(11.5);
+                let measured = ui
+                    .painter()
+                    .layout_no_wrap(title_text.to_owned(), label_font.clone(), p.text_secondary)
+                    .size()
+                    .x;
+                let max_text_w = 132.0;
+                let text_w = measured.min(max_text_w);
+                // 7px left pad + 14px favicon + 6px gap + text_w + 7px right pad
+                let chip_w = (7.0 + 14.0 + 6.0 + text_w + 7.0).min(166.0);
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(chip_w, 22.0), Sense::click());
                 let hover_t = ui.ctx().animate_bool_with_time(
                     Id::unique(("bm_bar_hover", &bm.url)),
                     resp.hovered(),
-                    0.08,
+                    0.075,
                 );
                 if hover_t > 0.01 {
                     ui.painter().rect_filled(
@@ -798,7 +906,8 @@ pub fn show_bookmarks_bar(
                     );
                 }
 
-                let icon_center = pos2((rect.left() + 11.0).round(), rect.center().y.round());
+                let cy = rect.center().y.round();
+                let icon_center = pos2((rect.left() + 7.0 + 7.0).round(), cy);
                 if let Some(t) = tex {
                     ui.painter().image(
                         t.id(),
@@ -807,25 +916,37 @@ pub fn show_bookmarks_bar(
                         Color32::WHITE,
                     );
                 } else {
-                    icons::paint(ui, icon_center, IconKind::Globe, p.text_secondary);
+                    icons::paint_sized(ui.painter(), icon_center, IconKind::Globe, 13.0, p.text_secondary);
                 }
 
-                let text_clip = Rect::from_min_size(
-                    pos2(rect.left() + 22.0, rect.top()),
-                    Vec2::new((rect.width() - 26.0).max(16.0), rect.height()),
-                );
-                let galley = ui.painter().layout_no_wrap(
-                    title_text.to_owned(),
-                    FontId::proportional(11.5),
-                    if resp.hovered() { p.text_primary } else { p.text_secondary },
-                );
-                let text_pos = pos2(
-                    text_clip.left().round(),
-                    (rect.center().y - galley.size().y * 0.5).round(),
-                );
-                ui.painter()
-                    .with_clip_rect(text_clip)
-                    .galley(text_pos, galley, p.text_primary);
+                let text_left = rect.left() + 7.0 + 14.0 + 6.0;
+                let text_col = if resp.hovered() { p.text_primary } else { p.text_secondary };
+                let avail_text_w = (rect.right() - 7.0 - text_left).max(16.0);
+                let display_title = if measured > avail_text_w {
+                    let chars: Vec<char> = title_text.chars().collect();
+                    let mut out = String::new();
+                    for ch in chars {
+                        let cand = format!("{out}{ch}…");
+                        if ui
+                            .painter()
+                            .layout_no_wrap(cand, label_font.clone(), text_col)
+                            .size()
+                            .x
+                            > avail_text_w
+                        {
+                            break;
+                        }
+                        out.push(ch);
+                    }
+                    format!("{out}…")
+                } else {
+                    title_text.to_owned()
+                };
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(display_title, label_font, text_col);
+                let text_pos = pos2(text_left.round(), (cy - galley.size().y * 0.5).round());
+                ui.painter().galley(text_pos, galley, text_col);
 
                 if resp.secondary_clicked() {
                     if let Some(pos) = ui.ctx().pointer_latest_pos() {

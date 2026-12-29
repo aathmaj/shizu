@@ -206,6 +206,54 @@ struct BrowserApp {
     cef_host: Option<CefHost>,
     #[cfg(feature = "cef")]
     dmabuf_enabled: bool,
+    #[cfg_attr(not(feature = "cef"), allow(dead_code))]
+    cef_resize: DeferredCefResize,
+}
+
+/// Decouples CEF `was_resized()` from per-frame sidebar/window animations.
+/// Fires exactly once when animations stop and `desired` has been stable for `debounce`.
+#[derive(Default, Debug)]
+pub(crate) struct DeferredCefResize {
+    pending: Option<(u32, u32, f32)>,
+    applied: Option<(u32, u32, f32)>,
+    last_change_at: Option<Instant>,
+}
+
+impl DeferredCefResize {
+    #[allow(dead_code)]
+    pub fn poll(
+        &mut self,
+        desired: (u32, u32, f32),
+        animating: bool,
+        now: Instant,
+        debounce: Duration,
+    ) -> Option<(u32, u32, f32)> {
+        if self.applied == Some(desired) {
+            self.pending = None;
+            self.last_change_at = None;
+            return None;
+        }
+        if self.pending != Some(desired) {
+            self.pending = Some(desired);
+            self.last_change_at = Some(now);
+        }
+        if animating {
+            return None;
+        }
+        let changed_at = self.last_change_at?;
+        if now.duration_since(changed_at) >= debounce {
+            self.applied = Some(desired);
+            self.pending = None;
+            self.last_change_at = None;
+            return Some(desired);
+        }
+        None
+    }
+
+    #[allow(dead_code)]
+    pub fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
 }
 
 enum BgTaskResult {
@@ -214,7 +262,7 @@ enum BgTaskResult {
     #[cfg(feature = "cef")]
     ClipboardPaste {
         tab_id: TabId,
-        image: Option<(String, String)>,
+        files: Vec<(String, String, String)>,
     },
 }
 
@@ -222,7 +270,6 @@ impl BrowserApp {
     fn new(proxy: EventLoopProxy<AppEvent>) -> Self {
         let egui_ctx = Context::default();
         load_fonts(&egui_ctx);
-
         let cli = parse_cli_options();
         let mut config = load_settings();
         apply_fx_theme_to_ctx(&egui_ctx, &config.custom_theme_path);
@@ -374,6 +421,7 @@ impl BrowserApp {
             cef_host: None,
             #[cfg(feature = "cef")]
             dmabuf_enabled,
+            cef_resize: DeferredCefResize::default(),
         }
     }
 
@@ -869,9 +917,18 @@ impl BrowserApp {
         let ctx = self.egui_ctx.clone();
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
-            let image = read_clipboard_image().map(|(mime, bytes)| (mime, encode_base64(&bytes)));
+            let files: Vec<(String, String, String)> = read_clipboard_files()
+                .into_iter()
+                .map(|(fname, mime, bytes)| {
+                    eprintln!(
+                        "[shizu clipboard] detected={mime} bytes={} filename={fname}",
+                        bytes.len()
+                    );
+                    (fname, mime, encode_base64(&bytes))
+                })
+                .collect();
             if let Ok(mut guard) = pending.lock() {
-                guard.push(BgTaskResult::ClipboardPaste { tab_id, image });
+                guard.push(BgTaskResult::ClipboardPaste { tab_id, files });
             }
             ctx.request_repaint();
             let _ = proxy.send_event(AppEvent::CefDirty);
@@ -918,10 +975,10 @@ impl BrowserApp {
                 }
                 BgTaskResult::ExtensionFolderPicked(None) => {}
                 #[cfg(feature = "cef")]
-                BgTaskResult::ClipboardPaste { tab_id, image } => {
+                BgTaskResult::ClipboardPaste { tab_id, files } => {
                     if let Some(cef) = &self.cef_host {
-                        if let Some((mime, b64)) = image {
-                            cef.paste_image_base64(tab_id, &mime, &b64);
+                        if !files.is_empty() {
+                            cef.paste_files_base64(tab_id, &files);
                         } else {
                             cef.edit_paste(tab_id);
                         }
@@ -1367,6 +1424,53 @@ impl BrowserApp {
                 UiAction::SetAccent(preset) => {
                     self.config.accent = preset;
                     apply_theme(&self.egui_ctx, self.config.theme, self.config.accent);
+                    save_settings(&self.config);
+                }
+                UiAction::SetCustomAccentHex(hex) => {
+                    self.config.custom_accent_hex = hex;
+                    self.config.accent = crate::config::AccentPreset::Custom;
+                    apply_theme(&self.egui_ctx, self.config.theme, self.config.accent);
+                    save_settings(&self.config);
+                }
+                UiAction::SetRoundingScale(r) => {
+                    self.config.rounding_scale_px = r.clamp(0, 16);
+                    save_settings(&self.config);
+                }
+                UiAction::SetChromeOpacity(pct) => {
+                    self.config.chrome_opacity_pct = pct.clamp(50, 100);
+                    save_settings(&self.config);
+                }
+                UiAction::SetUiFontFamily(fam) => {
+                    self.config.ui_font_family = fam;
+                    theme::apply_ui_font_scale(
+                        &self.egui_ctx,
+                        self.config.ui_font_family,
+                        self.config.ui_font_size_px,
+                    );
+                    save_settings(&self.config);
+                }
+                UiAction::SetUiFontSize(sz) => {
+                    self.config.ui_font_size_px = sz.clamp(11, 16);
+                    theme::apply_ui_font_scale(
+                        &self.egui_ctx,
+                        self.config.ui_font_family,
+                        self.config.ui_font_size_px,
+                    );
+                    save_settings(&self.config);
+                }
+                UiAction::SetUiDensity(d) => {
+                    self.config.ui_density = d;
+                    self.config.compact_mode = d == crate::config::UiDensity::Tight;
+                    save_settings(&self.config);
+                }
+                UiAction::ResetAppearanceDefaults => {
+                    self.config.reset_appearance_defaults();
+                    apply_theme(&self.egui_ctx, self.config.theme, self.config.accent);
+                    theme::apply_ui_font_scale(
+                        &self.egui_ctx,
+                        self.config.ui_font_family,
+                        self.config.ui_font_size_px,
+                    );
                     save_settings(&self.config);
                 }
                 UiAction::SetGradientTheme(gradient) => {
@@ -2901,7 +3005,19 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                     let bottom_px = (self.viewport_rect.bottom() * scale).round();
                     let w = (right_px - left_px).max(1.0) as u32;
                     let h = (bottom_px - top_px).max(1.0) as u32;
-                    cef.resize(w, h, scale);
+                    let now = Instant::now();
+                    let sidebar_anim = self.anim.prune_and_is_active(now);
+                    if let Some((rw, rh, rscale)) = self.cef_resize.poll(
+                        (w, h, scale),
+                        sidebar_anim,
+                        now,
+                        Duration::from_millis(90),
+                    ) {
+                        cef.resize(rw, rh, rscale);
+                    } else if self.cef_resize.has_pending() {
+                        self.egui_ctx
+                            .request_repaint_after(Duration::from_millis(30));
+                    }
                 }
 
                 egui_state.handle_platform_output(&window, full_output.platform_output);
@@ -3223,59 +3339,134 @@ fn clean_initial_state() -> BrowserState {
     state
 }
 
+/// Picks the best non-text clipboard MIME type from `wl-paste --list-types` / `xclip TARGETS`.
+#[allow(dead_code)]
+pub(crate) fn select_clipboard_mime(types_output: &str) -> Option<&'static str> {
+    for mime in [
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/gif",
+        "text/uri-list",
+    ] {
+        if types_output.lines().any(|l| l.trim() == mime) {
+            return Some(mime);
+        }
+    }
+    None
+}
+
+/// Parses local filesystem paths from a `text/uri-list` payload (`file://...`).
+#[allow(dead_code)]
+pub(crate) fn parse_uri_list_paths(uri_list: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for line in uri_list.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("file://") {
+            let decoded = rest.replace("%20", " ").replace("%25", "%");
+            let p = PathBuf::from(decoded);
+            if p.is_file() {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(feature = "cef")]
-fn read_clipboard_image() -> Option<(String, Vec<u8>)> {
+fn guess_mime_from_path(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("svg") => "image/svg+xml",
+        Some("pdf") => "application/pdf",
+        Some("txt" | "md" | "rs" | "toml" | "json") => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
+#[cfg(feature = "cef")]
+fn read_clipboard_files() -> Vec<(String, String, Vec<u8>)> {
     #[cfg(target_os = "linux")]
     {
         let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+        let read_with_cmd = |list_bin: &str, list_args: &[&str], read_bin: &str, read_args: &[&str]| -> Option<Vec<(String, String, Vec<u8>)>> {
+            let types_out = std::process::Command::new(list_bin).args(list_args).output().ok()?;
+            if !types_out.status.success() {
+                return None;
+            }
+            let list = String::from_utf8_lossy(&types_out.stdout);
+            let mime = select_clipboard_mime(&list)?;
+            let mut cmd = std::process::Command::new(read_bin);
+            cmd.args(read_args).arg(mime);
+            let data_out = cmd.output().ok()?;
+            if !data_out.status.success() || data_out.stdout.is_empty() {
+                eprintln!("[shizu clipboard] wl-paste/xclip returned empty data for {mime}");
+                return None;
+            }
+            if mime == "text/uri-list" {
+                let uri_str = String::from_utf8_lossy(&data_out.stdout);
+                let mut files = Vec::new();
+                for path in parse_uri_list_paths(&uri_str) {
+                    if let Ok(bytes) = std::fs::read(&path) {
+                        if !bytes.is_empty() && bytes.len() <= 24 * 1024 * 1024 {
+                            let fname = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("pasted-file")
+                                .to_owned();
+                            let fmime = guess_mime_from_path(&path).to_owned();
+                            files.push((fname, fmime, bytes));
+                        }
+                    }
+                }
+                return Some(files);
+            }
+            let ext = match mime {
+                "image/jpeg" => "jpg",
+                "image/webp" => "webp",
+                "image/gif" => "gif",
+                _ => "png",
+            };
+            Some(vec![(
+                format!("pasted-image.{ext}"),
+                mime.to_owned(),
+                data_out.stdout,
+            )])
+        };
+
         if has_wayland {
-            if let Ok(types_out) = std::process::Command::new("wl-paste")
-                .arg("--list-types")
-                .output()
-            {
-                if types_out.status.success() {
-                    let list = String::from_utf8_lossy(&types_out.stdout);
-                    for mime in ["image/png", "image/jpeg", "image/webp"] {
-                        if list.lines().any(|l| l.trim() == mime) {
-                            if let Ok(img_out) = std::process::Command::new("wl-paste")
-                                .args(["--type", mime])
-                                .output()
-                            {
-                                if img_out.status.success() && !img_out.stdout.is_empty() {
-                                    return Some((mime.to_owned(), img_out.stdout));
-                                }
-                            }
-                        }
-                    }
-                    return None;
+            if let Some(files) = read_with_cmd("wl-paste", &["--list-types"], "wl-paste", &["--type"]) {
+                if !files.is_empty() {
+                    return files;
                 }
             }
         }
-        if let Ok(targets_out) = std::process::Command::new("xclip")
-            .args(["-o", "-selection", "clipboard", "-t", "TARGETS"])
-            .output()
-        {
-            if targets_out.status.success() {
-                let list = String::from_utf8_lossy(&targets_out.stdout);
-                for mime in ["image/png", "image/jpeg", "image/webp"] {
-                    if list.lines().any(|l| l.trim() == mime) {
-                        if let Ok(img_out) = std::process::Command::new("xclip")
-                            .args(["-o", "-selection", "clipboard", "-t", mime])
-                            .output()
-                        {
-                            if img_out.status.success() && !img_out.stdout.is_empty() {
-                                return Some((mime.to_owned(), img_out.stdout));
-                            }
-                        }
-                    }
-                }
+        if let Some(files) = read_with_cmd(
+            "xclip",
+            &["-o", "-selection", "clipboard", "-t", "TARGETS"],
+            "xclip",
+            &["-o", "-selection", "clipboard", "-t"],
+        ) {
+            if !files.is_empty() {
+                return files;
             }
         }
-        None
+        Vec::new()
     }
     #[cfg(not(target_os = "linux"))]
     {
-        None
+        Vec::new()
     }
 }
 

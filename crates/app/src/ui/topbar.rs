@@ -14,10 +14,7 @@ use crate::autocomplete::OmniboxState;
 use crate::config::{TabLayout, UiConfig, WindowControlsPosition};
 use crate::favicons::FaviconCache;
 use crate::storage::{Bookmark, DownloadEntry, DownloadState, HistoryEntry};
-use crate::theme::{
-    lerp_color, Palette, CHROME_RADIUS, NAV_TOOLBAR_HEIGHT, SIDEBAR_PADDING, TAB_STRIP_HEIGHT,
-    URL_PILL_HEIGHT,
-};
+use crate::theme::{lerp_color, Palette, SIDEBAR_PADDING};
 use crate::ui::icons::{self, IconKind};
 use crate::ui::internal_pages::parse_internal_url;
 use crate::ui::sidebar::{
@@ -48,8 +45,12 @@ pub fn show_topbar(
     actions: &mut Vec<UiAction>,
 ) {
     let p = Palette::for_ctx(ui.ctx(), config);
+    let metrics = crate::theme::LayoutMetrics::for_compact(config.compact_mode);
     let pad = if config.compact_mode { 6 } else { SIDEBAR_PADDING as i8 };
     let show_horiz_strip = config.tab_layout == TabLayout::HorizontalTopBar;
+    let strip_h = metrics.tab_strip_height;
+    let nav_h = metrics.nav_toolbar_height;
+    let url_h = metrics.url_pill_height;
     let bar_bg = if show_horiz_strip {
         p.sidebar_bg
     } else if ui.ctx().data(|d| {
@@ -86,13 +87,14 @@ pub fn show_topbar(
                 p.surface_elevated
             };
 
-            // 1. In HorizontalTopBar mode, the 36px tab strip sits at the very top with window controls.
+            // 1. In HorizontalTopBar mode, the tab strip sits at the very top with window controls.
             if show_horiz_strip {
                 show_horizontal_tab_strip(
                     ui,
                     state,
                     config,
                     &p,
+                    strip_h,
                     toolbar_bg,
                     is_fullscreen,
                     favicons,
@@ -102,9 +104,9 @@ pub fn show_topbar(
                 );
             }
 
-            // 2. Grounded 42px navigation toolbar (active tab blends cleanly into this bar).
+            // 2. Grounded navigation toolbar (active tab blends cleanly into this bar).
             let (nav_outer_rect, _) = ui.allocate_exact_size(
-                Vec2::new(ui.available_width(), NAV_TOOLBAR_HEIGHT),
+                Vec2::new(ui.available_width(), nav_h),
                 Sense::hover(),
             );
             if show_horiz_strip {
@@ -198,8 +200,8 @@ pub fn show_topbar(
                     })
                     .map(String::as_str)
                     .collect();
-                let ext_reserve = 30.0 + (pinned_exts.len() as f32) * 26.0;
-                // 3 buttons (Extensions, Downloads, Menu) = ~88px + pinned extensions + optional right window controls
+                let ext_reserve = (pinned_exts.len() as f32) * 28.0;
+                // 3 buttons (Extensions, Downloads, Menu) at 28px + 4px spacing = 92px + optional right window controls
                 let win_ctrl_right_w = if !show_horiz_strip
                     && !is_fullscreen
                     && config.window_controls_position == WindowControlsPosition::Right
@@ -209,21 +211,17 @@ pub fn show_topbar(
                 } else {
                     0.0
                 };
-                let right_reserve = 88.0 + ext_reserve + win_ctrl_right_w;
+                let right_reserve = 92.0 + ext_reserve + win_ctrl_right_w;
                 let left_end = ui.cursor().left();
                 let right_start = (row_rect.right() - right_reserve).max(left_end + 8.0);
                 let max_url_w = (right_start - left_end - 20.0).max(160.0);
 
-                let (lead_gap, url_w) = if show_horiz_strip {
-                    // In HorizontalTopBar mode, expand cleanly with balanced 10px margins (no dead gap).
+                let (lead_gap, url_w) = if config.wide_address_bar {
                     (10.0, max_url_w)
                 } else {
-                    let uw = if config.wide_address_bar {
-                        max_url_w
-                    } else {
-                        max_url_w.min(620.0)
-                    };
-                    let desired_left = (row_rect.center().x - uw * 0.5).round();
+                    let uw = max_url_w.min(600.0);
+                    let mid_x = (left_end + right_start) * 0.5;
+                    let desired_left = (mid_x - uw * 0.5).round();
                     let clamped_left = desired_left
                         .max(left_end + 10.0)
                         .min((right_start - uw - 10.0).max(left_end + 10.0));
@@ -231,7 +229,7 @@ pub fn show_topbar(
                 };
 
                 if lead_gap > 0.0 {
-                    if !show_horiz_strip && lead_gap > 4.0 {
+                    if !config.wide_address_bar && lead_gap > 4.0 {
                         let drag_rect = Rect::from_min_size(
                             pos2(left_end, row_rect.top()),
                             Vec2::new(lead_gap, row_rect.height()),
@@ -251,7 +249,7 @@ pub fn show_topbar(
                     ui.add_space(lead_gap);
                 }
 
-                ui.allocate_ui(Vec2::new(url_w, URL_PILL_HEIGHT), |ui| {
+                ui.allocate_ui(Vec2::new(url_w, url_h), |ui| {
                     show_url_bar(
                         ui,
                         state,
@@ -292,7 +290,7 @@ pub fn show_topbar(
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     if !show_horiz_strip
                         && !is_fullscreen
                         && config.window_controls_position == WindowControlsPosition::Right
@@ -407,14 +405,32 @@ pub fn show_topbar(
                 show_downloads_popover(ui, downloads, &p, anim, dl_fade, actions);
             }
 
-            // 3. Optional Bookmarks Bar
+            // 3. Optional Bookmarks Bar (auto-hidden in Compact Mode unless on New Tab)
             let is_new_tab = state
                 .active_tab_id()
                 .and_then(|id| state.tab(id))
                 .is_some_and(|t| t.url.is_empty());
-            if config.is_bookmarks_bar_visible(is_new_tab) {
-                ui.add_space(4.0);
-                show_bookmarks_bar(ui, bookmarks, favicons, &p, anim, actions);
+            if config.is_bookmarks_bar_visible(is_new_tab) && (!config.compact_mode || is_new_tab) {
+                let bm_h = if config.compact_mode { 26.0 } else { 28.0 };
+                let (bm_outer, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), bm_h), Sense::hover());
+                if show_horiz_strip {
+                    ui.painter().rect_filled(bm_outer, CornerRadius::ZERO, toolbar_bg);
+                    ui.painter().line_segment(
+                        [
+                            pos2(bm_outer.left(), bm_outer.bottom() - 0.5),
+                            pos2(bm_outer.right(), bm_outer.bottom() - 0.5),
+                        ],
+                        Stroke::new(1.0, p.border),
+                    );
+                }
+                let bm_inner = bm_outer.shrink2(Vec2::new(pad as f32, 0.0));
+                let mut bm_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(bm_inner)
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                show_bookmarks_bar(&mut bm_ui, bookmarks, favicons, &p, anim, actions);
             }
         });
 
@@ -478,7 +494,8 @@ fn show_horizontal_tab_strip(
     state: &BrowserState,
     config: &UiConfig,
     p: &Palette,
-    toolbar_bg: Color32,
+    tab_strip_h: f32,
+    _toolbar_bg: Color32,
     is_fullscreen: bool,
     favicons: &mut FaviconCache,
     favicon_urls: &HashMap<TabId, String>,
@@ -489,7 +506,7 @@ fn show_horizontal_tab_strip(
     let active_tab = ws.active_tab;
     let count = ws.tab_ids.len().max(1) as f32;
     let (strip_outer_rect, _) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), TAB_STRIP_HEIGHT),
+        Vec2::new(ui.available_width(), tab_strip_h),
         Sense::hover(),
     );
     let strip_rect = strip_outer_rect.shrink2(Vec2::new(8.0, 0.0));
@@ -530,7 +547,7 @@ fn show_horizontal_tab_strip(
 
         let tabs_rect = Rect::from_min_size(
             pos2(ui.cursor().left(), strip_rect.top()),
-            Vec2::new(scroll_w, TAB_STRIP_HEIGHT),
+            Vec2::new(scroll_w, tab_strip_h),
         );
         let _ = ui.allocate_exact_size(tabs_rect.size(), Sense::hover());
         let mut tabs_ui = ui.new_child(
@@ -542,7 +559,7 @@ fn show_horizontal_tab_strip(
         ScrollArea::horizontal()
             .id_salt(Id::unique("horiz_tab_scroll"))
             .max_width(scroll_w)
-            .max_height(TAB_STRIP_HEIGHT)
+            .max_height(tab_strip_h)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(&mut tabs_ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -566,16 +583,17 @@ fn show_horizontal_tab_strip(
                             .is_some_and(|&nid| active_tab == Some(nid));
 
                         let (slot_rect, row_resp) = ui.allocate_exact_size(
-                            Vec2::new(tab_w, TAB_STRIP_HEIGHT),
+                            Vec2::new(tab_w, tab_strip_h),
                             Sense::click_and_drag(),
                         );
-                        // Anchor tab geometry strictly to `strip_rect` so `ScrollArea` never shifts
-                        // the active tab downward into the 42px nav toolbar below it.
+                        // Floating rounded tab silhouette anchored strictly to `strip_rect`
+                        // with uniform vertical inset inside the tab strip.
+                        let v_inset = if config.compact_mode { 3.0 } else { 4.0 };
                         let rect = Rect::from_min_max(
-                            pos2(slot_rect.left(), strip_rect.top() + 4.0),
-                            pos2(slot_rect.right(), strip_rect.bottom()),
+                            pos2(slot_rect.left(), strip_rect.top() + v_inset),
+                            pos2(slot_rect.right(), strip_rect.bottom() - v_inset),
                         );
-                        let visual_center_y = strip_rect.center().y + 1.0;
+                        let visual_center_y = strip_rect.center().y;
                         if row_resp.drag_started_by(egui::PointerButton::Primary) {
                             anim.dragging_tab = Some(tab.id);
                         }
@@ -599,25 +617,32 @@ fn show_horizontal_tab_strip(
                         let hover_t = ui.ctx().animate_bool_with_time(
                             Id::unique(("htab_hover", tab.id.0)),
                             hovered && !is_active,
-                            0.09,
+                            0.08,
                         );
+                        let active_t = ui.ctx().animate_bool_with_time(
+                            Id::unique(("htab_active_pill", tab.id.0)),
+                            is_active,
+                            0.11,
+                        );
+                        let tab_radius = if config.compact_mode {
+                            crate::theme::scaled_radius(config.rounding_scale_px, 0.75)
+                        } else {
+                            crate::theme::scaled_radius(config.rounding_scale_px, 1.0)
+                        };
 
                         if is_active {
-                            let attached_r = CornerRadius {
-                                nw: CHROME_RADIUS,
-                                ne: CHROME_RADIUS,
-                                sw: 0,
-                                se: 0,
-                            };
-                            ui.painter().rect_filled(rect, attached_r, toolbar_bg);
-                        } else if hover_t > 0.01 {
-                            let pill_r = Rect::from_min_max(
-                                pos2(rect.left() + 1.0, rect.top()),
-                                pos2(rect.right() - 1.0, rect.bottom() - 4.0),
+                            let fill = lerp_color(p.surface_hover, p.surface_active, active_t);
+                            ui.painter().rect(
+                                rect,
+                                CornerRadius::same(tab_radius),
+                                fill,
+                                Stroke::new(1.0, p.border),
+                                egui::StrokeKind::Inside,
                             );
+                        } else if hover_t > 0.01 {
                             ui.painter().rect_filled(
-                                pill_r,
-                                CornerRadius::same(CHROME_RADIUS),
+                                rect.shrink2(Vec2::new(1.0, 0.0)),
+                                CornerRadius::same(tab_radius),
                                 lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t),
                             );
                         }
@@ -691,11 +716,25 @@ fn show_horizontal_tab_strip(
                         ui.painter().galley(title_pos, galley, title_color);
 
                         if hovered || is_active {
-                            let x_col = if show_close && close_resp.hovered() {
-                                p.danger
-                            } else {
-                                p.text_secondary
-                            };
+                            let x_hov = show_close && close_resp.hovered();
+                            let x_hov_t = ui.ctx().animate_bool_with_time(
+                                Id::unique(("htab_x_hov", tab.id.0)),
+                                x_hov,
+                                0.07,
+                            );
+                            if x_hov_t > 0.01 {
+                                ui.painter().circle_filled(
+                                    close_rect.center(),
+                                    8.0,
+                                    Color32::from_rgba_unmultiplied(
+                                        p.danger.r(),
+                                        p.danger.g(),
+                                        p.danger.b(),
+                                        (x_hov_t * 36.0).round() as u8,
+                                    ),
+                                );
+                            }
+                            let x_col = lerp_color(p.text_secondary, p.danger, x_hov_t);
                             icons::paint_sized(ui.painter(), close_rect.center(), IconKind::Close, 11.5, x_col);
                         }
 
@@ -755,17 +794,26 @@ fn show_horizontal_tab_strip(
             });
 
         // '+' button tucked right after the last tab, vertically centered with the tab row
-        let (plus_r, plus_resp) = ui.allocate_exact_size(Vec2::new(28.0, TAB_STRIP_HEIGHT), Sense::click());
-        let plus_center = pos2(plus_r.center().x.round(), (strip_rect.center().y + 1.0).round());
-        if plus_resp.hovered() {
-            ui.painter().circle_filled(plus_center, 12.0, p.surface_hover);
+        let (plus_r, plus_resp) = ui.allocate_exact_size(Vec2::new(28.0, tab_strip_h), Sense::click());
+        let plus_center = pos2(plus_r.center().x.round(), strip_rect.center().y.round());
+        let plus_hov_t = ui.ctx().animate_bool_with_time(
+            Id::unique("htab_plus_hov"),
+            plus_resp.hovered(),
+            0.08,
+        );
+        if plus_hov_t > 0.01 {
+            ui.painter().circle_filled(
+                plus_center,
+                12.0,
+                lerp_color(Color32::TRANSPARENT, p.surface_hover, plus_hov_t),
+            );
         }
         icons::paint_sized(
             ui.painter(),
             plus_center,
             IconKind::Plus,
             14.0,
-            if plus_resp.hovered() { p.text_primary } else { p.text_secondary },
+            lerp_color(p.text_secondary, p.text_primary, plus_hov_t),
         );
         if plus_resp.on_hover_text("New Tab (Ctrl+T)").clicked() {
             actions.push(UiAction::NewTab);
@@ -780,7 +828,7 @@ fn show_horizontal_tab_strip(
         let drag_w = (ui.available_width() - right_ctrl_reserve).max(0.0);
         if drag_w > 4.0 {
             let (_drag_rect, drag_resp) = ui.allocate_exact_size(
-                Vec2::new(drag_w, TAB_STRIP_HEIGHT),
+                Vec2::new(drag_w, tab_strip_h),
                 Sense::click_and_drag(),
             );
             if drag_resp.drag_started_by(egui::PointerButton::Primary) {
@@ -1034,18 +1082,18 @@ fn show_extensions_popover(
                 });
         });
 
-    // Dismiss on outside click or Escape
+    // Dismiss on outside click or Escape (deferred until frame after opening)
+    let guard_id = Id::unique("guard_extensions_toolbar_popover");
     let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-    let outside_click = ui.input(|i| i.pointer.primary_clicked())
-        && !area_resp.response.rect.contains(
-            ui.input(|i| i.pointer.interact_pos())
-                .unwrap_or(pos2(-999.0, -999.0)),
-        )
-        && !anchor.contains(
-            ui.input(|i| i.pointer.interact_pos())
-                .unwrap_or(pos2(-999.0, -999.0)),
-        );
+    let outside_click = crate::ui::should_dismiss_outside_click(
+        ui.ctx(),
+        guard_id,
+        anim.extensions_popover_open,
+        area_resp.response.rect,
+        Some(anchor),
+    );
     if esc || outside_click {
+        crate::ui::clear_popover_guard(ui.ctx(), guard_id);
         anim.extensions_popover_open = false;
         anim.extensions_menu_for = None;
     }
@@ -1534,14 +1582,17 @@ fn show_downloads_popover(
                 });
         });
 
+    let guard_id = Id::unique("guard_downloads_toolbar_popover");
     let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-    let ptr = ui
-        .input(|i| i.pointer.interact_pos())
-        .unwrap_or(pos2(-999.0, -999.0));
-    let outside_click = ui.input(|i| i.pointer.primary_clicked())
-        && !area_resp.response.rect.contains(ptr)
-        && !anchor.contains(ptr);
+    let outside_click = crate::ui::should_dismiss_outside_click(
+        ui.ctx(),
+        guard_id,
+        anim.downloads_popover_open,
+        area_resp.response.rect,
+        Some(anchor),
+    );
     if esc || outside_click {
+        crate::ui::clear_popover_guard(ui.ctx(), guard_id);
         anim.downloads_popover_open = false;
     }
 }

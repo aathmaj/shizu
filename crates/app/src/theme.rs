@@ -38,6 +38,51 @@ pub const ESSENTIAL_HEIGHT: f32 = 42.0;
 pub const TAB_ROW_HEIGHT: f32 = 34.0;
 pub const FOOTER_HEIGHT: f32 = 36.0;
 
+/// Responsive layout metrics for Normal vs Compact Mode across all tab layouts.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct LayoutMetrics {
+    pub tab_strip_height: f32,
+    pub nav_toolbar_height: f32,
+    pub url_pill_height: f32,
+    pub tab_row_height: f32,
+    pub sidebar_collapsed_width: f32,
+    pub sidebar_expanded_min_width: f32,
+    pub sidebar_padding: f32,
+    pub footer_height: f32,
+    pub viewport_card_inset: i8,
+}
+
+impl LayoutMetrics {
+    #[must_use]
+    pub const fn for_compact(compact: bool) -> Self {
+        if compact {
+            Self {
+                tab_strip_height: 30.0,
+                nav_toolbar_height: 34.0,
+                url_pill_height: 26.0,
+                tab_row_height: 28.0,
+                sidebar_collapsed_width: 40.0,
+                sidebar_expanded_min_width: 152.0,
+                sidebar_padding: 6.0,
+                footer_height: 30.0,
+                viewport_card_inset: 4,
+            }
+        } else {
+            Self {
+                tab_strip_height: TAB_STRIP_HEIGHT,
+                nav_toolbar_height: NAV_TOOLBAR_HEIGHT,
+                url_pill_height: URL_PILL_HEIGHT,
+                tab_row_height: TAB_ROW_HEIGHT,
+                sidebar_collapsed_width: SIDEBAR_COLLAPSED_WIDTH,
+                sidebar_expanded_min_width: 160.0,
+                sidebar_padding: SIDEBAR_PADDING,
+                footer_height: FOOTER_HEIGHT,
+                viewport_card_inset: 8,
+            }
+        }
+    }
+}
+
 /// Color palette for a given `ThemeMode` (translucent ~75% alpha dark chrome for compositor blur).
 #[derive(Copy, Clone, Debug)]
 pub struct Palette {
@@ -63,11 +108,19 @@ impl Palette {
     /// Returns the palette for `mode` and `accent`.
     #[must_use]
     pub fn for_mode(mode: ThemeMode, accent_preset: AccentPreset) -> Self {
-        let accent = match (mode, accent_preset) {
-            (_, AccentPreset::EvaAmber) => Color32::from_rgb(0xFF, 0x9A, 0x1F),
-            (ThemeMode::Light, AccentPreset::Default) => Color32::from_rgb(0x25, 0x63, 0xEB),
-            (_, AccentPreset::Default) => Color32::from_rgb(0x5E, 0x9B, 0xFF),
-        };
+        Self::for_mode_with_custom(mode, accent_preset, "#5E9BFF")
+    }
+
+    /// Returns the palette for `mode`, `accent`, and optional custom hex color.
+    #[must_use]
+    pub fn for_mode_with_custom(
+        mode: ThemeMode,
+        accent_preset: AccentPreset,
+        custom_hex: &str,
+    ) -> Self {
+        let is_dark = mode != ThemeMode::Light;
+        let [ar, ag, ab] = accent_preset.rgb(is_dark, custom_hex);
+        let accent = Color32::from_rgb(ar, ag, ab);
         match mode {
             ThemeMode::PureBlack => Self {
                 is_dark: true,
@@ -127,7 +180,10 @@ impl Palette {
     /// or harmonizing menu/popover surfaces and default accent with the active `GradientTheme`.
     #[must_use]
     pub fn for_ctx(ctx: &egui::Context, config: &crate::config::UiConfig) -> Self {
-        let base = Self::for_mode(config.theme, config.accent).with_blur(config.window_blur);
+        let base =
+            Self::for_mode_with_custom(config.theme, config.accent, &config.custom_accent_hex)
+                .with_blur(config.window_blur)
+                .with_opacity(config.chrome_opacity_pct);
         if let Some(fx) = ctx.data(|d| {
             d.get_temp::<std::sync::Arc<crate::fx_theme::FxTheme>>(egui::Id::unique("active_fx_theme"))
         }) {
@@ -154,10 +210,24 @@ impl Palette {
         };
         let alpha = self.popover_bg.a();
         self.popover_bg = Color32::from_rgba_unmultiplied(pop[0], pop[1], pop[2], alpha);
-        if preset == AccentPreset::Default {
-            self.accent = Color32::from_rgb(acc[0], acc[1], acc[2]);
-            self.border_contrast = Color32::from_rgba_unmultiplied(acc[0], acc[1], acc[2], 120);
-        }
+        let _ = (acc, preset);
+        self.border_contrast =
+            Color32::from_rgba_unmultiplied(self.accent.r(), self.accent.g(), self.accent.b(), 120);
+        self
+    }
+
+    /// Applies user-configured chrome opacity (`50..=100%`) while keeping text/icons crisp.
+    #[must_use]
+    pub fn with_opacity(mut self, opacity_pct: u8) -> Self {
+        let pct = opacity_pct.clamp(50, 100) as f32 / 100.0;
+        self.clear_rgba[3] = (self.clear_rgba[3] * pct).clamp(0.45, 1.0);
+        let pop_a = (self.popover_bg.a() as f32 * pct).clamp(165.0, 255.0).round() as u8;
+        self.popover_bg = Color32::from_rgba_unmultiplied(
+            self.popover_bg.r(),
+            self.popover_bg.g(),
+            self.popover_bg.b(),
+            pop_a,
+        );
         self
     }
 
@@ -529,6 +599,82 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, accent: AccentPreset) {
         scroll.interact_handle_opacity = 0.85;
         style.spacing.scroll = scroll;
     });
+}
+
+/// Scales a corner radius proportionally from `base_rounding` (`0..=16px`), clamped safely.
+#[allow(dead_code)]
+#[must_use]
+pub fn scaled_radius(base_rounding: u8, factor: f32) -> u8 {
+    ((base_rounding.clamp(0, 16) as f32) * factor)
+        .round()
+        .clamp(0.0, 16.0) as u8
+}
+
+/// Applies the user's UI font family and size (`11..=16px`) live to `egui::Context`.
+pub fn apply_ui_font_scale(
+    ctx: &egui::Context,
+    family: crate::config::UiFontFamily,
+    font_size_px: u8,
+) {
+    let base = font_size_px.clamp(11, 16) as f32;
+    let fam = match family {
+        crate::config::UiFontFamily::DepartureMono | crate::config::UiFontFamily::Monospace => {
+            FontFamily::Monospace
+        }
+        crate::config::UiFontFamily::SystemDefault | crate::config::UiFontFamily::SansSerif => {
+            FontFamily::Proportional
+        }
+    };
+    ctx.all_styles_mut(|style| {
+        style
+            .text_styles
+            .insert(egui::TextStyle::Body, egui::FontId::new(base, fam.clone()));
+        style.text_styles.insert(
+            egui::TextStyle::Button,
+            egui::FontId::new((base - 0.5).max(10.5), fam.clone()),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Small,
+            egui::FontId::new((base - 2.0).max(9.5), fam.clone()),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Heading,
+            egui::FontId::new(base + 5.0, fam.clone()),
+        );
+    });
+}
+
+/// Pure testable step helper for the omnibox accent-colored loading bar.
+/// Returns `(next_progress, next_opacity, still_animating)`.
+#[must_use]
+pub fn step_loading_bar(
+    current_progress: f32,
+    target_progress: f32,
+    is_loading: bool,
+    current_opacity: f32,
+    dt_secs: f32,
+) -> (f32, f32, bool) {
+    let dt = dt_secs.clamp(0.0, 0.1);
+    if is_loading {
+        let tgt = target_progress.clamp(0.18, 0.92);
+        let prog_alpha = (dt / 0.12).clamp(0.0, 1.0);
+        let next_prog = (current_progress + (tgt - current_progress) * prog_alpha).clamp(0.0, 1.0);
+        let next_op = (current_opacity + dt / 0.10).clamp(0.0, 1.0);
+        let animating = (tgt - next_prog).abs() > 0.004 || next_op < 0.995;
+        (next_prog, next_op, animating)
+    } else if current_opacity > 0.005 {
+        let prog_alpha = (dt / 0.10).clamp(0.0, 1.0);
+        let next_prog = (current_progress + (1.0 - current_progress) * prog_alpha).clamp(0.0, 1.0);
+        let next_op = (current_opacity - dt / 0.16).clamp(0.0, 1.0);
+        let settled = next_op <= 0.005;
+        (
+            if settled { 0.0 } else { next_prog },
+            if settled { 0.0 } else { next_op },
+            !settled,
+        )
+    } else {
+        (0.0, 0.0, false)
+    }
 }
 
 /// Cubic ease-out (`0.0..=1.0` -> `0.0..=1.0`).
