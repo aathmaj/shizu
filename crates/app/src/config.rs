@@ -547,11 +547,119 @@ pub struct ExtensionManifestInfo {
     pub manifest_version: u32,
     pub host_permissions: Vec<String>,
     pub has_content_scripts: bool,
+    pub default_popup: Option<String>,
+    pub options_page: Option<String>,
+    pub extension_id: Option<String>,
+    pub icon_path: Option<String>,
     #[allow(dead_code)]
     pub valid: bool,
 }
 
+/// Returns `true` if `url` should prompt to open an external OS application.
+/// Internal, web, and `chrome-extension://` URLs always return `false`.
+#[cfg_attr(not(feature = "cef"), allow(dead_code))]
+#[must_use]
+pub fn is_external_protocol_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    if lower.is_empty() || !lower.contains(':') {
+        return false;
+    }
+    let is_internal_or_web = lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("browser://")
+        || lower.starts_with("chrome://")
+        || lower.starts_with("chrome-extension://")
+        || lower.starts_with("file://")
+        || lower.starts_with("data:")
+        || lower.starts_with("blob:")
+        || lower.starts_with("about:")
+        || lower.starts_with("javascript:");
+    !is_internal_or_web
+}
+
+/// Picks the best relative icon path from a parsed `manifest.json`.
+/// Checks `action.default_icon`, `browser_action.default_icon`, and `icons`,
+/// handling both string paths and size-map objects (`48`, `32`, `64`, `128`, `16`).
+#[must_use]
+pub fn parse_extension_icon_rel_path(val: &serde_json::Value) -> Option<String> {
+    fn pick_from_value(v: &serde_json::Value) -> Option<String> {
+        if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(s.trim_start_matches('/').to_owned());
+        }
+        let obj = v.as_object()?;
+        for preferred in ["48", "32", "64", "128", "24", "16", "256"] {
+            if let Some(s) = obj
+                .get(preferred)
+                .and_then(|p| p.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(s.trim_start_matches('/').to_owned());
+            }
+        }
+        obj.values()
+            .find_map(|p| p.as_str().map(str::trim).filter(|s| !s.is_empty()))
+            .map(|s| s.trim_start_matches('/').to_owned())
+    }
+
+    val.get("action")
+        .and_then(|a| a.get("default_icon"))
+        .and_then(pick_from_value)
+        .or_else(|| {
+            val.get("browser_action")
+                .and_then(|a| a.get("default_icon"))
+                .and_then(pick_from_value)
+        })
+        .or_else(|| val.get("icons").and_then(pick_from_value))
+}
+
+/// Action to take when clicking an extension toolbar icon or popover row.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ExtensionClickAction {
+    OpenPopup,
+    TriggerAction,
+    OpenContextMenu,
+}
+
+/// Pure routing helper for extension toolbar icon clicks.
+#[must_use]
+pub const fn resolve_extension_click_action(
+    has_popup: bool,
+    is_secondary: bool,
+) -> ExtensionClickAction {
+    if is_secondary {
+        ExtensionClickAction::OpenContextMenu
+    } else if has_popup {
+        ExtensionClickAction::OpenPopup
+    } else {
+        ExtensionClickAction::TriggerAction
+    }
+}
+
 impl ExtensionManifestInfo {
+    /// Returns `chrome-extension://<id>/<default_popup>` when both ID and popup path are known.
+    #[allow(dead_code)]
+    #[must_use]
+    pub fn popup_url(&self) -> Option<String> {
+        let id = self.extension_id.as_deref()?;
+        let popup = self.default_popup.as_deref()?.trim_start_matches('/');
+        if popup.is_empty() {
+            return None;
+        }
+        Some(format!("chrome-extension://{id}/{popup}"))
+    }
+
+    /// Returns `chrome-extension://<id>/<options_page>` when both ID and options page are known.
+    #[must_use]
+    pub fn options_url(&self) -> Option<String> {
+        let id = self.extension_id.as_deref()?;
+        let page = self.options_page.as_deref()?.trim_start_matches('/');
+        if page.is_empty() {
+            return None;
+        }
+        Some(format!("chrome-extension://{id}/{page}"))
+    }
+
     /// Returns true if this extension declares access to `url`.
     #[must_use]
     pub fn accesses_url(&self, url: &str) -> bool {
@@ -647,6 +755,31 @@ pub fn read_extension_manifest(dir_path: &str) -> ExtensionManifestInfo {
         .get("content_scripts")
         .and_then(|v| v.as_array())
         .is_some_and(|a| !a.is_empty());
+    let default_popup = val
+        .get("action")
+        .and_then(|a| a.get("default_popup"))
+        .or_else(|| val.get("browser_action").and_then(|a| a.get("default_popup")))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let options_page = val
+        .get("options_ui")
+        .and_then(|o| o.get("page"))
+        .or_else(|| val.get("options_page"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let extension_id = std::path::Path::new(dir_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| s.len() == 32 && s.bytes().all(|b| matches!(b, b'a'..=b'p' | b'A'..=b'P')))
+        .map(str::to_ascii_lowercase);
+    let icon_path = parse_extension_icon_rel_path(&val).and_then(|rel| {
+        let candidate = std::path::Path::new(dir_path).join(rel);
+        candidate.is_file().then(|| candidate.to_string_lossy().into_owned())
+    });
     ExtensionManifestInfo {
         name,
         version,
@@ -654,6 +787,10 @@ pub fn read_extension_manifest(dir_path: &str) -> ExtensionManifestInfo {
         manifest_version,
         host_permissions,
         has_content_scripts,
+        default_popup,
+        options_page,
+        extension_id,
+        icon_path,
         valid: true,
     }
 }

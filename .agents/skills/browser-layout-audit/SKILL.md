@@ -8,8 +8,15 @@ description: Visually inspect Shizu UI screenshots, measure pixel spacing/alignm
 Use this skill whenever modifying toolbar, tab strip, sidebar, omnibox, window controls, or dropdown menu layout.
 
 ## Workflow (Up to 4 Iterations)
-1. **Build & Capture:**
-   Run `cargo xtask build` and `cargo xtask visual` to generate fresh screenshots in `/tmp/browser-shots/` (`horizontal.png`, `vertical.png`, `menu_open.png`, `settings.png`).
+1. **Build & Capture Relevant Views (No 4-Shot Cap):**
+   Run `cargo xtask build`, then capture the baseline views plus every view affected by the current change:
+   - Default baseline (4 views): `cargo xtask visual` (`horizontal.png`, `vertical.png`, `menu_open.png`, `settings.png`)
+   - Specific targeted views: `cargo xtask visual --views horizontal,bookmarks_hidden,site_info,omnibox_zoom,extensions_popover,compact_horizontal`
+   - Full suite: `cargo xtask visual --all`
+   - List all supported views: `cargo xtask visual --list`
+   - Custom output directory / delay: `cargo xtask visual --out-dir /tmp/browser-shots --delay-ms 650 --views ...`
+   Under Hyprland (`HYPRLAND_INSTANCE_SIGNATURE` set + `hyprctl` available), `scripts/capture-visual.sh` automatically switches to an empty workspace before capturing and restores the original workspace (plus kills any temporary capture process) via a `trap` guard even on error or interrupt. Outside Hyprland it falls back cleanly.
+   Do **not** stop at the 4 default screenshots when auditing a specific popover, internal page, Compact Mode, or bookmarks/omnibox state — capture and inspect every relevant view.
 2. **Inspect Pixels Directly & Measure via Python/PIL:**
    Open the generated PNGs AND run a Python/PIL script to measure exact pixel positions:
    - Row heights (`tab_strip`, `nav_toolbar`, `bookmarks_bar`).

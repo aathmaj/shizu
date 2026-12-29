@@ -89,13 +89,31 @@ pub fn show_viewport(
             } else {
                 p.viewport_bg
             };
-            ui.painter().rect(
-                card_rect,
-                card_radius,
-                scrim,
-                Stroke::new(1.0, p.border),
-                egui::StrokeKind::Inside,
-            );
+            let is_horiz = config.tab_layout == crate::config::TabLayout::HorizontalTopBar;
+            ui.painter().rect_filled(card_rect, card_radius, scrim);
+            let border_stroke = Stroke::new(1.0, p.border);
+            if is_horiz {
+                let p_in = 0.5;
+                ui.painter().line_segment(
+                    [pos2(card_rect.left() + p_in, card_rect.top()), pos2(card_rect.left() + p_in, card_rect.bottom())],
+                    border_stroke,
+                );
+                ui.painter().line_segment(
+                    [pos2(card_rect.right() - p_in, card_rect.top()), pos2(card_rect.right() - p_in, card_rect.bottom())],
+                    border_stroke,
+                );
+                ui.painter().line_segment(
+                    [pos2(card_rect.left(), card_rect.bottom() - p_in), pos2(card_rect.right(), card_rect.bottom() - p_in)],
+                    border_stroke,
+                );
+            } else {
+                ui.painter().rect_stroke(
+                    card_rect,
+                    card_radius,
+                    border_stroke,
+                    egui::StrokeKind::Inside,
+                );
+            }
         }
         if let Some(page) = internal_page {
             show_internal_page(
@@ -126,31 +144,86 @@ pub fn show_viewport(
                 let ppp = ui.ctx().pixels_per_point().max(0.5);
                 let left_px = (raw_rect.left() * ppp).round();
                 let top_px = (raw_rect.top() * ppp).round();
-                let disp_w = (tex_w as f32 / ppp).min(raw_rect.width());
-                let disp_h = (tex_h as f32 / ppp).min(raw_rect.height());
-                let uv_w = (disp_w * ppp / tex_w.max(1) as f32).clamp(0.0, 1.0);
-                let uv_h = (disp_h * ppp / tex_h.max(1) as f32).clamp(0.0, 1.0);
-                let rect = Rect::from_min_size(
-                    pos2(left_px / ppp, top_px / ppp),
-                    Vec2::new(disp_w, disp_h),
-                );
                 let frame_rect = Rect::from_min_max(
                     pos2(left_px / ppp, top_px / ppp),
-                    pos2((raw_rect.right() * ppp).round() / ppp, (raw_rect.bottom() * ppp).round() / ppp),
+                    pos2(
+                        (raw_rect.right() * ppp).round() / ppp,
+                        (raw_rect.bottom() * ppp).round() / ppp,
+                    ),
                 );
-                ui.put(
-                    rect,
-                    egui::Image::new((tex_id, rect.size()))
-                        .uv(Rect::from_min_max(pos2(0.0, 0.0), pos2(uv_w, uv_h)))
-                        .corner_radius(card_radius),
+                let pin_id = Id::unique("viewport_resize_pin");
+                let origin_id = Id::unique("viewport_pinned_origin");
+                let fade_id = Id::unique("viewport_resize_fade");
+                let pin_active = ui.ctx().data(|d| d.get_temp::<bool>(pin_id).unwrap_or(false));
+                let fade_alpha = ui.ctx().data(|d| d.get_temp::<f32>(fade_id).unwrap_or(0.0));
+
+                // Keep cached texture pinned at its pre-resize origin/size during sidebar
+                // animation or resize debounce instead of sliding/stretching frame-by-frame.
+                let (draw_origin_x, draw_origin_y) = if pin_active {
+                    let saved = ui.ctx().data(|d| d.get_temp::<(f32, f32)>(origin_id));
+                    saved.unwrap_or((left_px, top_px))
+                } else {
+                    ui.ctx().data_mut(|d| d.insert_temp(origin_id, (left_px, top_px)));
+                    (left_px, top_px)
+                };
+                let natural_w = tex_w as f32 / ppp;
+                let natural_h = tex_h as f32 / ppp;
+                let draw_rect = Rect::from_min_size(
+                    pos2(draw_origin_x / ppp, draw_origin_y / ppp),
+                    Vec2::new(natural_w, natural_h),
                 );
-                if !is_fullscreen {
-                    ui.painter().rect_stroke(
-                        frame_rect,
-                        card_radius,
-                        Stroke::new(1.0, p.border),
-                        egui::StrokeKind::Inside,
+                let clipped_rect = draw_rect.intersect(frame_rect);
+                if clipped_rect.width() > 0.0 && clipped_rect.height() > 0.0 {
+                    let uv_left = ((clipped_rect.left() - draw_rect.left()) / natural_w.max(1.0)).clamp(0.0, 1.0);
+                    let uv_top = ((clipped_rect.top() - draw_rect.top()) / natural_h.max(1.0)).clamp(0.0, 1.0);
+                    let uv_right = ((clipped_rect.right() - draw_rect.left()) / natural_w.max(1.0)).clamp(0.0, 1.0);
+                    let uv_bottom = ((clipped_rect.bottom() - draw_rect.top()) / natural_h.max(1.0)).clamp(0.0, 1.0);
+                    let painter = ui.painter().with_clip_rect(frame_rect);
+                    painter.rect_filled(frame_rect, card_radius, p.viewport_bg);
+                    painter.image(
+                        tex_id,
+                        clipped_rect,
+                        Rect::from_min_max(pos2(uv_left, uv_top), pos2(uv_right, uv_bottom)),
+                        Color32::WHITE,
                     );
+                    if fade_alpha > 0.005 {
+                        let a = (fade_alpha * 110.0).clamp(0.0, 110.0).round() as u8;
+                        painter.rect_filled(
+                            frame_rect,
+                            card_radius,
+                            Color32::from_rgba_unmultiplied(
+                                p.viewport_bg.r(),
+                                p.viewport_bg.g(),
+                                p.viewport_bg.b(),
+                                a,
+                            ),
+                        );
+                    }
+                }
+                if !is_fullscreen {
+                    let border_stroke = Stroke::new(1.0, p.border);
+                    if config.tab_layout == crate::config::TabLayout::HorizontalTopBar {
+                        let p_in = 0.5;
+                        ui.painter().line_segment(
+                            [pos2(frame_rect.left() + p_in, frame_rect.top()), pos2(frame_rect.left() + p_in, frame_rect.bottom())],
+                            border_stroke,
+                        );
+                        ui.painter().line_segment(
+                            [pos2(frame_rect.right() - p_in, frame_rect.top()), pos2(frame_rect.right() - p_in, frame_rect.bottom())],
+                            border_stroke,
+                        );
+                        ui.painter().line_segment(
+                            [pos2(frame_rect.left(), frame_rect.bottom() - p_in), pos2(frame_rect.right(), frame_rect.bottom() - p_in)],
+                            border_stroke,
+                        );
+                    } else {
+                        ui.painter().rect_stroke(
+                            frame_rect,
+                            card_radius,
+                            border_stroke,
+                            egui::StrokeKind::Inside,
+                        );
+                    }
                 }
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(webview_cursor);

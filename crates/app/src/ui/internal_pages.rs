@@ -1717,21 +1717,13 @@ fn show_extensions_page(
         section_card(ui, p, |ui| {
             ui.horizontal(|ui| {
                 let (br, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(br, CornerRadius::same(8), badge_col);
-                let initial = info
-                    .name
-                    .chars()
-                    .next()
-                    .unwrap_or('E')
-                    .to_ascii_uppercase()
-                    .to_string();
-                ui.painter().text(
-                    br.center(),
-                    Align2::CENTER_CENTER,
-                    initial,
-                    FontId::proportional(15.0),
-                    Color32::WHITE,
+                crate::ui::topbar::paint_extension_icon(
+                    ui,
+                    br,
+                    &info,
+                    badge_col,
+                    CornerRadius::same(8),
+                    15.0,
                 );
                 ui.add_space(10.0);
                 ui.vertical(|ui| {

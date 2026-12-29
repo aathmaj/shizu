@@ -1817,7 +1817,7 @@ fn show_tab_row(
 
     if mute_resp.is_some_and(|r| r.clicked()) {
         actions.push(UiAction::ToggleMuteTab(tab.id));
-    } else if close_resp.clicked() {
+    } else if close_resp.clicked() || row_resp.middle_clicked() {
         anim.closing_tabs.push(ClosingTabAnim {
             title: tab.title.clone(),
             started_at: Instant::now(),
@@ -1897,7 +1897,7 @@ pub(crate) fn show_browser_menu(
         )
     });
     let open_downward = trigger_rect.center().y < bounds.center().y;
-    let menu_w = 228.0;
+    let menu_w = 276.0;
     let (pivot, anchor_pos) = if open_downward {
         let right_x = trigger_rect
             .right()
@@ -1944,7 +1944,7 @@ pub(crate) fn show_browser_menu(
                     color: Color32::from_black_alpha((110.0 * ease).round() as u8),
                 })
                 .show(ui, |ui| {
-                    ui.set_width(216.0);
+                    ui.set_width(menu_w - 12.0);
 
                     if menu_row(ui, p, "New Tab", "Ctrl+T").clicked() {
                         actions.push(UiAction::NewTab);
@@ -2483,6 +2483,14 @@ pub(crate) fn show_tab_context_menu(
 
                     if !is_discarded && menu_row(ui, p, "Discard now", "").clicked() {
                         actions.push(UiAction::DiscardTab(tab.id));
+                        *slot = None;
+                    }
+                    if menu_row(ui, p, "Close tabs to the right", "").clicked() {
+                        actions.push(UiAction::CloseTabsToRight(tab.id));
+                        *slot = None;
+                    }
+                    if menu_row(ui, p, "Close other tabs", "").clicked() {
+                        actions.push(UiAction::CloseOtherTabs(tab.id));
                         *slot = None;
                     }
                     if menu_row(ui, p, "Close tab", "").clicked() {

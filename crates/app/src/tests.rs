@@ -76,6 +76,7 @@ fn omnibox_url_normalization_local_ranking_and_ddg_parsing() {
         title: "Rust Docs".to_owned(),
         url: "https://doc.rust-lang.org".to_owned(),
         pinned_to_bar: true,
+        icon_only: false,
     }];
     let history = vec![HistoryEntry {
         title: "Crates.io".to_owned(),
@@ -546,4 +547,221 @@ fn deferred_cef_resize_debounces_and_fires_once() {
         r.poll((820, 600, 1.0), false, t2 + Duration::from_millis(200), debounce),
         None
     );
+}
+
+#[test]
+fn extension_click_routing_and_manifest_urls() {
+    use crate::config::{
+        read_extension_manifest, resolve_extension_click_action, ExtensionClickAction,
+    };
+
+    // Left-click with popup -> OpenPopup; without popup -> TriggerAction.
+    assert_eq!(
+        resolve_extension_click_action(true, false),
+        ExtensionClickAction::OpenPopup
+    );
+    assert_eq!(
+        resolve_extension_click_action(false, false),
+        ExtensionClickAction::TriggerAction
+    );
+    // Right-click always opens context menu regardless of popup presence.
+    assert_eq!(
+        resolve_extension_click_action(true, true),
+        ExtensionClickAction::OpenContextMenu
+    );
+    assert_eq!(
+        resolve_extension_click_action(false, true),
+        ExtensionClickAction::OpenContextMenu
+    );
+
+    // Manifest with 32-char Chrome ID directory parses MV3 action.default_popup and options_ui.page.
+    let ext_id = "abcdefghijklmnopabcdefghijklmnop";
+    let dir = std::env::temp_dir().join(format!("shizu_ext_test_{}", std::process::id())).join(ext_id);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("manifest.json"),
+        r#"{
+            "name": "Sample Ext",
+            "version": "1.2.3",
+            "manifest_version": 3,
+            "action": { "default_popup": "popup.html" },
+            "options_ui": { "page": "options.html" }
+        }"#,
+    )
+    .unwrap();
+    let info = read_extension_manifest(&dir.to_string_lossy());
+    assert_eq!(info.extension_id.as_deref(), Some(ext_id));
+    assert_eq!(
+        info.popup_url().as_deref(),
+        Some("chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html")
+    );
+    assert_eq!(
+        info.options_url().as_deref(),
+        Some("chrome-extension://abcdefghijklmnopabcdefghijklmnop/options.html")
+    );
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+#[test]
+fn deferred_cef_resize_fade_settles_to_zero() {
+    use crate::DeferredCefResize;
+    use std::time::{Duration, Instant};
+
+    let mut r = DeferredCefResize::default();
+    let t0 = Instant::now();
+    let debounce = Duration::from_millis(90);
+
+    // Initial resize does not trigger a fade veil (no previous frame yet).
+    assert_eq!(r.poll((800, 600, 1.0), false, t0, debounce), None);
+    let t1 = t0 + Duration::from_millis(100);
+    assert_eq!(r.poll((800, 600, 1.0), false, t1, debounce), Some((800, 600, 1.0)));
+    assert_eq!(r.fade_alpha(t1), 0.0);
+
+    // Subsequent resize after animation settles triggers cubic-out fade veil.
+    let t2 = t1 + Duration::from_millis(50);
+    assert_eq!(r.poll((1000, 600, 1.0), true, t2, debounce), None);
+    assert!(r.has_pending());
+    // Animation stops after >= debounce since pending changed -> fires immediately.
+    let t3 = t2 + Duration::from_millis(120);
+    assert_eq!(r.poll((1000, 600, 1.0), false, t3, debounce), Some((1000, 600, 1.0)));
+
+    let a_start = r.fade_alpha(t3);
+    let a_mid = r.fade_alpha(t3 + Duration::from_millis(45));
+    let a_done = r.fade_alpha(t3 + Duration::from_millis(120));
+    assert!((a_start - 1.0).abs() < 0.01);
+    assert!(a_mid > 0.0 && a_mid < a_start);
+    assert_eq!(a_done, 0.0);
+    // Once settled, stays at 0.0 forever (zero idle repaints).
+    assert_eq!(r.fade_alpha(t3 + Duration::from_millis(500)), 0.0);
+}
+
+#[test]
+fn multiple_new_tabs_are_distinct() {
+    use core::BrowserState;
+
+    let mut state = BrowserState::new("Workspace 1");
+    let ws = state.active_workspace_id();
+    let t1 = state.open_tab(ws, "New Tab", "", true).unwrap();
+    let t2 = state.open_tab(ws, "New Tab", "", true).unwrap();
+    let t3 = state.open_tab(ws, "New Tab", "", true).unwrap();
+    assert_ne!(t1, t2);
+    assert_ne!(t2, t3);
+    assert_ne!(t1, t3);
+    let blank_count = state
+        .active_workspace()
+        .tab_ids
+        .iter()
+        .filter(|id| state.tab(**id).is_some_and(|t| t.url.is_empty()))
+        .count();
+    assert!(blank_count >= 3);
+}
+
+#[test]
+fn extension_icon_rel_path_parsing() {
+    use crate::config::parse_extension_icon_rel_path;
+
+    // String form in action.default_icon
+    let v_str: serde_json::Value = serde_json::json!({
+        "action": { "default_icon": "/icons/pass.png" },
+        "icons": { "16": "old16.png", "128": "old128.png" }
+    });
+    assert_eq!(
+        parse_extension_icon_rel_path(&v_str).as_deref(),
+        Some("icons/pass.png")
+    );
+
+    // Object map in action.default_icon prefers 48 -> 32 -> 64 -> 128 -> 16
+    let v_map: serde_json::Value = serde_json::json!({
+        "action": { "default_icon": { "16": "i16.png", "32": "i32.png", "128": "i128.png" } }
+    });
+    assert_eq!(
+        parse_extension_icon_rel_path(&v_map).as_deref(),
+        Some("i32.png")
+    );
+
+    // Fallback to top-level icons map
+    let v_icons: serde_json::Value = serde_json::json!({
+        "icons": { "16": "ic16.png", "48": "ic48.png", "128": "ic128.png" }
+    });
+    assert_eq!(
+        parse_extension_icon_rel_path(&v_icons).as_deref(),
+        Some("ic48.png")
+    );
+}
+
+#[test]
+fn bookmark_title_sanitization_and_chrome_extension_bypass() {
+    use crate::config::is_external_protocol_url;
+    use crate::storage::sanitize_bookmark_title;
+
+    assert_eq!(sanitize_bookmark_title("(2) Instagram"), "Instagram");
+    assert_eq!(sanitize_bookmark_title("(123) YouTube"), "YouTube");
+    assert_eq!(sanitize_bookmark_title("  GitHub  "), "GitHub");
+    assert_eq!(sanitize_bookmark_title("(note) Keep me"), "(note) Keep me");
+
+    // chrome-extension:// and standard schemes must never trigger external app prompt.
+    assert!(!is_external_protocol_url("chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html"));
+    assert!(!is_external_protocol_url("https://example.com"));
+    assert!(!is_external_protocol_url("browser://extensions"));
+    // Real external OS schemes still prompt.
+    assert!(is_external_protocol_url("mailto:test@example.com"));
+    assert!(is_external_protocol_url("discord://invite/abc"));
+}
+
+#[test]
+fn search_bang_parsing_and_fallback() {
+    use crate::parse_search_bang;
+
+    assert_eq!(
+        parse_search_bang("@g rust egui"),
+        Some(("Google", "https://www.google.com/search?q=rust+egui".to_owned()))
+    );
+    assert_eq!(
+        parse_search_bang("@yt rust"),
+        Some(("YouTube", "https://www.youtube.com/results?search_query=rust".to_owned()))
+    );
+    assert_eq!(
+        parse_search_bang("@gh shizu"),
+        Some(("GitHub", "https://github.com/search?q=shizu".to_owned()))
+    );
+    assert_eq!(
+        parse_search_bang("@ddg privacy"),
+        Some(("DDG", "https://duckduckgo.com/?q=privacy".to_owned()))
+    );
+    assert_eq!(parse_search_bang("plain search query"), None);
+    assert_eq!(parse_search_bang("@yt   "), None);
+}
+
+#[test]
+fn tab_duplicate_close_right_and_close_others_invariants() {
+    use core::BrowserState;
+
+    let mut state = BrowserState::new("Workspace 1");
+    let ws = state.active_workspace_id();
+    let t1 = state.open_tab(ws, "One", "https://one.test", true).unwrap();
+    let t2 = state.open_tab(ws, "Two", "https://two.test", true).unwrap();
+    let t3 = state.open_tab(ws, "Three", "https://three.test", true).unwrap();
+    let dup = state.duplicate_tab(t2).unwrap();
+    assert_ne!(dup, t2);
+
+    // Close tabs to the right of t2
+    let ids = state.active_workspace().tab_ids.clone();
+    let idx = ids.iter().position(|id| *id == t2).unwrap();
+    for cid in ids.into_iter().skip(idx + 1) {
+        state.close_tab(cid);
+    }
+    let remaining = &state.active_workspace().tab_ids;
+    assert!(remaining.contains(&t1));
+    assert!(remaining.contains(&t2));
+    assert!(!remaining.contains(&t3));
+
+    // Close others keeping t2
+    let all = state.active_workspace().tab_ids.clone();
+    for cid in all {
+        if cid != t2 {
+            state.close_tab(cid);
+        }
+    }
+    assert_eq!(state.active_workspace().tab_ids, vec![t2]);
 }

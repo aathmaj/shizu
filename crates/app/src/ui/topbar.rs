@@ -104,6 +104,13 @@ pub fn show_topbar(
                 );
             }
 
+            let is_new_tab = state
+                .active_tab_id()
+                .and_then(|id| state.tab(id))
+                .is_some_and(|t| t.url.is_empty());
+            let show_bm_bar = config.is_bookmarks_bar_visible(is_new_tab)
+                && (!config.compact_mode || is_new_tab);
+
             // 2. Grounded navigation toolbar (active tab blends cleanly into this bar).
             let (nav_outer_rect, _) = ui.allocate_exact_size(
                 Vec2::new(ui.available_width(), nav_h),
@@ -111,13 +118,15 @@ pub fn show_topbar(
             );
             if show_horiz_strip {
                 ui.painter().rect_filled(nav_outer_rect, CornerRadius::ZERO, toolbar_bg);
-                ui.painter().line_segment(
-                    [
-                        pos2(nav_outer_rect.left(), nav_outer_rect.bottom() - 0.5),
-                        pos2(nav_outer_rect.right(), nav_outer_rect.bottom() - 0.5),
-                    ],
-                    Stroke::new(1.0, p.border),
-                );
+                if !show_bm_bar {
+                    ui.painter().line_segment(
+                        [
+                            pos2(nav_outer_rect.left(), nav_outer_rect.bottom() - 0.5),
+                            pos2(nav_outer_rect.right(), nav_outer_rect.bottom() - 0.5),
+                        ],
+                        Stroke::new(1.0, p.border),
+                    );
+                }
             }
             let nav_inner_rect = nav_outer_rect.shrink2(Vec2::new(pad as f32, 0.0));
             let mut nav_ui = ui.new_child(
@@ -354,35 +363,82 @@ pub fn show_topbar(
                     // Render pinned enabled extension badges
                     for ext_path in pinned_exts.iter().rev() {
                         let info = crate::config::read_extension_manifest(ext_path);
-                        let initial = info
-                            .name
-                            .chars()
-                            .next()
-                            .unwrap_or('E')
-                            .to_ascii_uppercase()
-                            .to_string();
                         let badge_col = extension_badge_color(&info.name);
+                        let is_pop_open = anim.extension_popup_path.as_deref() == Some(*ext_path);
                         let (br, bresp) =
                             ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
-                        if bresp.hovered() {
+                        if bresp.hovered() || is_pop_open {
                             ui.painter().rect_filled(
                                 br,
                                 CornerRadius::same(6),
-                                p.surface_hover,
+                                if is_pop_open {
+                                    p.surface_active
+                                } else {
+                                    p.surface_hover
+                                },
                             );
                         }
-                        let dot = Rect::from_center_size(br.center(), Vec2::splat(17.0));
-                        ui.painter().rect_filled(dot, CornerRadius::same(4), badge_col);
-                        ui.painter().text(
-                            dot.center(),
-                            egui::Align2::CENTER_CENTER,
-                            initial,
-                            egui::FontId::proportional(10.0),
-                            Color32::WHITE,
-                        );
-                        if bresp.on_hover_text(&info.name).clicked() {
-                            anim.extensions_popover_open = true;
-                            anim.extensions_menu_for = None;
+                        let dot = Rect::from_center_size(br.center(), Vec2::splat(18.0));
+                        paint_extension_icon(ui, dot, &info, badge_col, CornerRadius::same(4), 10.0);
+                        let bresp = bresp.on_hover_text(&info.name);
+                        if bresp.secondary_clicked() {
+                            if crate::config::resolve_extension_click_action(
+                                info.default_popup.is_some(),
+                                true,
+                            ) == crate::config::ExtensionClickAction::OpenContextMenu
+                            {
+                                let pos = bresp
+                                    .interact_pointer_pos()
+                                    .unwrap_or_else(|| pos2(br.right(), br.bottom() + 4.0));
+                                anim.extension_context_menu = Some(((*ext_path).to_owned(), pos));
+                                anim.extension_confirm_remove = None;
+                                anim.extension_popup_path = None;
+                                anim.extensions_popover_open = false;
+                                anim.downloads_popover_open = false;
+                                *menu_open = false;
+                            }
+                        } else if bresp.clicked() {
+                            match crate::config::resolve_extension_click_action(
+                                info.default_popup.is_some(),
+                                false,
+                            ) {
+                                crate::config::ExtensionClickAction::OpenPopup => {
+                                    if let Some(popup_url) = info.popup_url() {
+                                        anim.extension_popup_path = None;
+                                        anim.extension_context_menu = None;
+                                        anim.extensions_popover_open = false;
+                                        anim.extensions_menu_for = None;
+                                        anim.downloads_popover_open = false;
+                                        *menu_open = false;
+                                        let anchor_pos = (
+                                            (br.right() - 360.0).max(0.0).round() as i32,
+                                            (br.bottom() + 6.0).round() as i32,
+                                        );
+                                        actions.push(UiAction::OpenExtensionPopup {
+                                            popup_url,
+                                            anchor_pos,
+                                        });
+                                    } else if is_pop_open {
+                                        anim.extension_popup_path = None;
+                                    } else {
+                                        anim.extension_popup_path = Some((*ext_path).to_owned());
+                                        anim.extension_popup_anchor = Some(br);
+                                        anim.extension_context_menu = None;
+                                        anim.extensions_popover_open = false;
+                                        anim.extensions_menu_for = None;
+                                        anim.downloads_popover_open = false;
+                                        *menu_open = false;
+                                    }
+                                }
+                                crate::config::ExtensionClickAction::TriggerAction => {
+                                    anim.extension_popup_path = None;
+                                    anim.extension_context_menu = None;
+                                    actions.push(UiAction::TriggerExtensionAction(
+                                        (*ext_path).to_owned(),
+                                    ));
+                                }
+                                crate::config::ExtensionClickAction::OpenContextMenu => {}
+                            }
                         }
                     }
                 });
@@ -396,6 +452,12 @@ pub fn show_topbar(
             if anim.extensions_popover_open || ext_fade > 0.01 {
                 show_extensions_popover(ui, state, config, &p, anim, ext_fade, actions);
             }
+            if anim.extension_popup_path.is_some() {
+                show_extension_action_popup(ui, &p, anim, actions);
+            }
+            if anim.extension_context_menu.is_some() {
+                show_extension_context_menu(ui, config, &p, anim, actions);
+            }
             let dl_fade = ui.ctx().animate_bool_with_time(
                 Id::unique("dl_pop_fade"),
                 anim.downloads_popover_open,
@@ -406,12 +468,8 @@ pub fn show_topbar(
             }
 
             // 3. Optional Bookmarks Bar (auto-hidden in Compact Mode unless on New Tab)
-            let is_new_tab = state
-                .active_tab_id()
-                .and_then(|id| state.tab(id))
-                .is_some_and(|t| t.url.is_empty());
-            if config.is_bookmarks_bar_visible(is_new_tab) && (!config.compact_mode || is_new_tab) {
-                let bm_h = if config.compact_mode { 26.0 } else { 28.0 };
+            if show_bm_bar {
+                let bm_h = if config.compact_mode { 27.0 } else { 30.0 };
                 let (bm_outer, _) =
                     ui.allocate_exact_size(Vec2::new(ui.available_width(), bm_h), Sense::hover());
                 if show_horiz_strip {
@@ -656,6 +714,17 @@ fn show_horizontal_tab_strip(
                         }
 
                         let icon_center = pos2((rect.left() + 14.0).round(), visual_center_y.round());
+                        let mute_hit_rect = Rect::from_center_size(icon_center, Vec2::splat(18.0));
+                        let can_toggle_mute = tab.protection.playing_audio || tab.protection.is_muted;
+                        let mute_resp = if can_toggle_mute {
+                            Some(ui.interact(
+                                mute_hit_rect,
+                                Id::unique(("htab_mute_btn", tab.id.0)),
+                                Sense::click(),
+                            ))
+                        } else {
+                            None
+                        };
                         let is_discarded = tab.lifecycle == TabLifecycle::Discarded;
                         let fallback_icon = internal_tab_icon(&tab.url);
                         if is_discarded {
@@ -739,6 +808,14 @@ fn show_horizontal_tab_strip(
                         }
 
                         if show_close && close_resp.clicked() {
+                            anim.closing_tabs.push(ClosingTabAnim {
+                                title: tab.title.clone(),
+                                started_at: Instant::now(),
+                            });
+                            actions.push(UiAction::CloseTab(tab.id));
+                        } else if mute_resp.as_ref().is_some_and(egui::Response::clicked) {
+                            actions.push(UiAction::ToggleMuteTab(tab.id));
+                        } else if row_resp.middle_clicked() {
                             anim.closing_tabs.push(ClosingTabAnim {
                                 title: tab.title.clone(),
                                 started_at: Instant::now(),
@@ -868,6 +945,70 @@ pub(crate) fn extension_badge_color(name: &str) -> Color32 {
         .bytes()
         .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
     PALETTE[hash % PALETTE.len()]
+}
+
+/// Decodes and caches an extension's PNG icon as an `egui::TextureHandle`.
+fn load_extension_icon_texture(
+    ctx: &egui::Context,
+    icon_path: &str,
+) -> Option<egui::TextureHandle> {
+    let key = Id::unique(("ext_icon_tex", icon_path));
+    if let Some(cached) = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(key)) {
+        return cached;
+    }
+    let loaded = std::fs::read(icon_path)
+        .ok()
+        .and_then(|bytes| image::load_from_memory(&bytes).ok())
+        .map(|img| {
+            let rgba = img.to_rgba8();
+            let size = [rgba.width() as usize, rgba.height() as usize];
+            let color_img = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+            ctx.load_texture(
+                format!("ext_icon:{icon_path}"),
+                color_img,
+                egui::TextureOptions::LINEAR,
+            )
+        });
+    ctx.data_mut(|d| d.insert_temp(key, loaded.clone()));
+    loaded
+}
+
+/// Paints an extension's real decoded PNG icon if available, otherwise falls back
+/// to a rounded monogram badge.
+pub(crate) fn paint_extension_icon(
+    ui: &Ui,
+    rect: Rect,
+    info: &crate::config::ExtensionManifestInfo,
+    fallback_col: Color32,
+    radius: CornerRadius,
+    font_size: f32,
+) {
+    if let Some(path) = info.icon_path.as_deref() {
+        if let Some(tex) = load_extension_icon_texture(ui.ctx(), path) {
+            ui.painter().image(
+                tex.id(),
+                rect,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            return;
+        }
+    }
+    ui.painter().rect_filled(rect, radius, fallback_col);
+    let initial = info
+        .name
+        .chars()
+        .next()
+        .unwrap_or('E')
+        .to_ascii_uppercase()
+        .to_string();
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        initial,
+        FontId::proportional(font_size),
+        Color32::WHITE,
+    );
 }
 
 fn show_extensions_popover(
@@ -1099,6 +1240,270 @@ fn show_extensions_popover(
     }
 }
 
+fn show_extension_action_popup(
+    ui: &mut Ui,
+    p: &Palette,
+    anim: &mut SidebarAnimState,
+    actions: &mut Vec<UiAction>,
+) {
+    let Some(path) = anim.extension_popup_path.clone() else {
+        return;
+    };
+    let info = crate::config::read_extension_manifest(&path);
+    let anchor = anim.extension_popup_anchor.unwrap_or_else(|| {
+        Rect::from_min_size(
+            pos2(ui.ctx().content_rect().right() - 180.0, 40.0),
+            Vec2::splat(24.0),
+        )
+    });
+    let pop_w = 300.0;
+    let content = ui.ctx().content_rect();
+    let clamped = crate::ui::clamp_popup_pos(
+        pos2(anchor.right() - pop_w, anchor.bottom() + 6.0),
+        Vec2::new(pop_w, 220.0),
+        content,
+    );
+    let guard_id = Id::unique("guard_ext_action_popup");
+
+    let area_resp = egui::Area::new(Id::unique("extension_action_popup"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(clamped)
+        .show(ui.ctx(), |ui| {
+            Frame::new()
+                .fill(p.popover_bg)
+                .stroke(Stroke::new(1.0, p.border_contrast))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(egui::Margin::same(14))
+                .shadow(egui::Shadow {
+                    offset: [0, 8],
+                    blur: 20,
+                    spread: 0,
+                    color: Color32::from_black_alpha(115),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(pop_w - 28.0);
+                    ui.horizontal(|ui| {
+                        let (br, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+                        paint_extension_icon(
+                            ui,
+                            br,
+                            &info,
+                            extension_badge_color(&info.name),
+                            CornerRadius::same(5),
+                            11.0,
+                        );
+                        ui.add_space(6.0);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.label(
+                                egui::RichText::new(&info.name)
+                                    .size(13.0)
+                                    .strong()
+                                    .color(p.text_primary),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "v{} · MV{}",
+                                    info.version, info.manifest_version
+                                ))
+                                .size(11.0)
+                                .color(p.text_secondary),
+                            );
+                        });
+                    });
+                    ui.add_space(10.0);
+                    if let Some(rel) = info.default_popup.as_deref() {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Popup ({rel}) requires Chrome-runtime windowed mode. CEF 158 windowless OSR is Alloy-only and does not expose ExtensionHandler / runtime load_extension APIs."
+                            ))
+                            .size(11.5)
+                            .color(p.text_secondary),
+                        );
+                        if let Some(id) = info.extension_id.as_deref() {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(format!("ID: {id} · loaded via --load-extension on startup"))
+                                    .size(10.5)
+                                    .monospace()
+                                    .color(p.text_discarded),
+                            );
+                        }
+                    } else {
+                        ui.label(
+                            egui::RichText::new("This extension has no popup UI.")
+                                .size(12.0)
+                                .color(p.text_secondary),
+                        );
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if let Some(opt_url) = info.options_url() {
+                            if ui
+                                .small_button(egui::RichText::new("Options").size(11.5))
+                                .clicked()
+                            {
+                                anim.extension_popup_path = None;
+                                actions.push(UiAction::OpenNewTabWithUrl(opt_url));
+                            }
+                        }
+                        if ui
+                            .small_button(egui::RichText::new("Manage").size(11.5))
+                            .clicked()
+                        {
+                            anim.extension_popup_path = None;
+                            actions.push(UiAction::OpenInternal {
+                                url: "browser://extensions",
+                                title: "Extensions",
+                            });
+                        }
+                    });
+                });
+        });
+
+    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let outside = crate::ui::should_dismiss_outside_click(
+        ui.ctx(),
+        guard_id,
+        true,
+        area_resp.response.rect,
+        Some(anchor),
+    );
+    if esc || outside {
+        crate::ui::clear_popover_guard(ui.ctx(), guard_id);
+        anim.extension_popup_path = None;
+    }
+}
+
+fn show_extension_context_menu(
+    ui: &mut Ui,
+    config: &UiConfig,
+    p: &Palette,
+    anim: &mut SidebarAnimState,
+    actions: &mut Vec<UiAction>,
+) {
+    let Some((path, raw_pos)) = anim.extension_context_menu.clone() else {
+        return;
+    };
+    let info = crate::config::read_extension_manifest(&path);
+    let is_pinned = config.pinned_extensions.iter().any(|ep| ep == &path);
+    let confirming = anim.extension_confirm_remove.as_deref() == Some(path.as_str());
+    let menu_w = 212.0;
+    let menu_h = if confirming { 166.0 } else { 142.0 };
+    let pos = crate::ui::clamp_popup_pos(
+        raw_pos,
+        Vec2::new(menu_w, menu_h),
+        ui.ctx().content_rect(),
+    );
+    let guard_id = Id::unique("guard_ext_context_menu");
+
+    let area_resp = egui::Area::new(Id::unique("extension_context_menu"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .show(ui.ctx(), |ui| {
+            Frame::new()
+                .fill(p.popover_bg)
+                .stroke(Stroke::new(1.0, p.border_contrast))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(6))
+                .shadow(egui::Shadow {
+                    offset: [0, 8],
+                    blur: 20,
+                    spread: 0,
+                    color: Color32::from_black_alpha(115),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(menu_w - 12.0);
+                    let row = |ui: &mut Ui, label: &str, color: Color32, enabled: bool| -> bool {
+                        let (r, resp) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 28.0),
+                            if enabled { Sense::click() } else { Sense::hover() },
+                        );
+                        if enabled && resp.hovered() {
+                            ui.painter()
+                                .rect_filled(r, CornerRadius::same(6), p.surface_hover);
+                        }
+                        ui.painter().text(
+                            pos2(r.left() + 10.0, r.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            label,
+                            FontId::proportional(12.5),
+                            if enabled { color } else { p.text_discarded },
+                        );
+                        enabled && resp.clicked()
+                    };
+
+                    let has_options = info.options_page.is_some();
+                    if row(ui, "Extension options", p.text_primary, has_options) {
+                        if let Some(url) = info.options_url() {
+                            actions.push(UiAction::OpenNewTabWithUrl(url));
+                        } else {
+                            actions.push(UiAction::OpenInternal {
+                                url: "browser://extensions",
+                                title: "Extensions",
+                            });
+                        }
+                        anim.extension_context_menu = None;
+                        anim.extension_confirm_remove = None;
+                    }
+                    let pin_label = if is_pinned {
+                        "Unpin from toolbar"
+                    } else {
+                        "Pin to toolbar"
+                    };
+                    if row(ui, pin_label, p.text_primary, true) {
+                        actions.push(UiAction::TogglePinExtension(path.clone()));
+                        anim.extension_context_menu = None;
+                        anim.extension_confirm_remove = None;
+                    }
+                    if row(ui, "Manage extension", p.text_primary, true) {
+                        actions.push(UiAction::OpenInternal {
+                            url: "browser://extensions",
+                            title: "Extensions",
+                        });
+                        anim.extension_context_menu = None;
+                        anim.extension_confirm_remove = None;
+                    }
+                    ui.add_space(2.0);
+                    let (sep, _) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 1.0),
+                        Sense::hover(),
+                    );
+                    ui.painter().line_segment(
+                        [pos2(sep.left(), sep.center().y), pos2(sep.right(), sep.center().y)],
+                        Stroke::new(1.0, p.border),
+                    );
+                    ui.add_space(2.0);
+                    if confirming {
+                        if row(ui, "Confirm remove extension", p.danger, true) {
+                            actions.push(UiAction::RemoveUnpackedExtension(path.clone()));
+                            anim.extension_context_menu = None;
+                            anim.extension_confirm_remove = None;
+                        }
+                        if row(ui, "Cancel", p.text_secondary, true) {
+                            anim.extension_confirm_remove = None;
+                        }
+                    } else if row(ui, "Remove extension…", p.danger, true) {
+                        anim.extension_confirm_remove = Some(path.clone());
+                    }
+                });
+        });
+
+    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let outside = crate::ui::should_dismiss_outside_click(
+        ui.ctx(),
+        guard_id,
+        true,
+        area_resp.response.rect,
+        None,
+    );
+    if esc || outside {
+        crate::ui::clear_popover_guard(ui.ctx(), guard_id);
+        anim.extension_context_menu = None;
+        anim.extension_confirm_remove = None;
+    }
+}
+
 fn show_extension_popover_row(
     ui: &mut Ui,
     config: &UiConfig,
@@ -1113,13 +1518,13 @@ fn show_extension_popover_row(
     let menu_open = anim.extensions_menu_for.as_deref() == Some(path);
 
     let (row_r, row_resp) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::hover());
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
     if row_resp.hovered() {
         ui.painter()
             .rect_filled(row_r, CornerRadius::same(7), p.surface_hover);
     }
 
-    // Extension monogram icon
+    // Extension icon (decoded PNG if available, monogram fallback)
     let badge_r = Rect::from_center_size(
         pos2(row_r.left() + 12.0, row_r.center().y),
         Vec2::splat(20.0),
@@ -1129,22 +1534,7 @@ fn show_extension_popover_row(
     } else {
         extension_badge_color(&info.name)
     };
-    ui.painter()
-        .rect_filled(badge_r, CornerRadius::same(5), badge_col);
-    let initial = info
-        .name
-        .chars()
-        .next()
-        .unwrap_or('E')
-        .to_ascii_uppercase()
-        .to_string();
-    ui.painter().text(
-        badge_r.center(),
-        egui::Align2::CENTER_CENTER,
-        initial,
-        egui::FontId::proportional(11.0),
-        Color32::WHITE,
-    );
+    paint_extension_icon(ui, badge_r, info, badge_col, CornerRadius::same(5), 11.0);
 
     // Name (truncated cleanly)
     let mut display_name = info.name.clone();
@@ -1198,10 +1588,10 @@ fn show_extension_popover_row(
             p.text_secondary
         },
     );
-    if pin_resp
+    let pin_clicked = pin_resp
         .on_hover_text(if is_pinned { "Unpin" } else { "Pin to toolbar" })
-        .clicked()
-    {
+        .clicked();
+    if pin_clicked {
         actions.push(UiAction::TogglePinExtension(path.to_owned()));
     }
 
@@ -1221,12 +1611,60 @@ fn show_extension_popover_row(
             p.text_secondary
         },
     );
-    if more_resp.on_hover_text("More options").clicked() {
+    let more_clicked = more_resp.on_hover_text("More options").clicked();
+    if more_clicked {
         anim.extensions_menu_for = if menu_open {
             None
         } else {
             Some(path.to_owned())
         };
+    }
+
+    if row_resp.secondary_clicked() {
+        let pos = row_resp
+            .interact_pointer_pos()
+            .unwrap_or_else(|| pos2(row_r.right() - 12.0, row_r.bottom()));
+        anim.extension_context_menu = Some((path.to_owned(), pos));
+        anim.extension_confirm_remove = None;
+        anim.extensions_popover_open = false;
+        anim.extensions_menu_for = None;
+    } else if row_resp.clicked() && !pin_clicked && !more_clicked {
+        match crate::config::resolve_extension_click_action(
+            info.default_popup.is_some(),
+            false,
+        ) {
+            crate::config::ExtensionClickAction::OpenPopup => {
+                if let Some(popup_url) = info.popup_url() {
+                    let anchor_pos = anim
+                        .extensions_popover_anchor
+                        .map(|a| {
+                            (
+                                (a.right() - 360.0).max(0.0).round() as i32,
+                                (a.bottom() + 6.0).round() as i32,
+                            )
+                        })
+                        .unwrap_or((120, 84));
+                    anim.extension_popup_path = None;
+                    anim.extensions_popover_open = false;
+                    anim.extensions_menu_for = None;
+                    actions.push(UiAction::OpenExtensionPopup {
+                        popup_url,
+                        anchor_pos,
+                    });
+                } else {
+                    anim.extension_popup_path = Some(path.to_owned());
+                    anim.extension_popup_anchor = anim.extensions_popover_anchor;
+                    anim.extensions_popover_open = false;
+                    anim.extensions_menu_for = None;
+                }
+            }
+            crate::config::ExtensionClickAction::TriggerAction => {
+                anim.extensions_popover_open = false;
+                anim.extensions_menu_for = None;
+                actions.push(UiAction::TriggerExtensionAction(path.to_owned()));
+            }
+            crate::config::ExtensionClickAction::OpenContextMenu => {}
+        }
     }
 
     // Inline expanded options strip when overflow menu is open

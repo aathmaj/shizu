@@ -312,6 +312,43 @@ pub fn show_url_bar(
         actions.push(UiAction::ToggleSiteBlocking);
     }
 
+    // Compact zoom pill inside the omnibox when active host zoom != 100%
+    let active_zoom = active_host
+        .as_deref()
+        .map_or(config.default_zoom_percent, |h| config.zoom_for_host(h));
+    if active_zoom != 100 && !has_focus {
+        let z_label = format!("{active_zoom}%");
+        let z_offset = if show_copy { 104.0 } else { 78.0 };
+        let z_rect = Rect::from_center_size(
+            pos2((pill_rect.right() - z_offset).round(), pill_rect.center().y.round()),
+            Vec2::new(40.0, 20.0),
+        );
+        let z_resp = ui.interact(z_rect, Id::unique("url_pill_zoom_reset"), Sense::click());
+        ui.painter().rect_filled(
+            z_rect,
+            CornerRadius::same(10),
+            if z_resp.hovered() {
+                p.surface_active
+            } else {
+                p.surface_hover
+            },
+        );
+        ui.painter().text(
+            z_rect.center(),
+            Align2::CENTER_CENTER,
+            z_label,
+            FontId::proportional(10.5),
+            if z_resp.hovered() {
+                p.text_primary
+            } else {
+                p.accent
+            },
+        );
+        if z_resp.on_hover_text("Reset zoom to 100%").clicked() {
+            actions.push(UiAction::ZoomReset);
+        }
+    }
+
     if lock_hovered || star_hovered || shield_hovered || copy_hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     } else if pill_resp.hovered() {
@@ -518,9 +555,15 @@ pub fn show_bookmark_context_menu(
     let guard_id = Id::unique("guard_bookmark_ctx_menu");
     let pos = crate::ui::clamp_popup_pos(
         menu.screen_pos,
-        Vec2::new(184.0, 130.0),
+        Vec2::new(184.0, 160.0),
         ctx.content_rect(),
     );
+
+    let icon_toggle_label = if bm.icon_only {
+        "Show title"
+    } else {
+        "Show icon only"
+    };
 
     let area_resp = Area::new(Id::unique("bookmark_context_menu"))
         .order(Order::Foreground)
@@ -534,7 +577,7 @@ pub fn show_bookmark_context_menu(
                 .show(ui, |ui| {
                     ui.set_width(176.0);
                     ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
-                    for (idx, label) in ["Open", "Open in new tab", "Edit...", "Delete"].iter().enumerate() {
+                    for (idx, label) in ["Open", "Open in new tab", icon_toggle_label, "Edit...", "Delete"].iter().enumerate() {
                         let (r, resp) = ui.allocate_exact_size(Vec2::new(168.0, 28.0), Sense::click());
                         let ht = ui.ctx().animate_bool_with_time(
                             Id::unique(("bm_ctx_row", idx)),
@@ -567,6 +610,9 @@ pub fn show_bookmark_context_menu(
                                 "Open" => actions.push(UiAction::NavigateUrl(bm.url.clone())),
                                 "Open in new tab" => {
                                     actions.push(UiAction::OpenNewTabWithUrl(bm.url.clone()))
+                                }
+                                l if l == icon_toggle_label => {
+                                    actions.push(UiAction::ToggleBookmarkIconOnly(bm.url.clone()))
                                 }
                                 "Edit..." => {
                                     anim.bookmark_edit = Some(BookmarkEditState {
@@ -778,40 +824,66 @@ fn show_site_info_popover(
                             }),
                     );
                     if !host.is_empty() && host != "local" {
-                        if let Some((origin, perms)) = config
-                            .site_permissions
-                            .iter()
-                            .find(|(o, _)| o.contains(&host))
-                        {
-                            ui.add_space(6.0);
-                            ui.label(RichText::new("Permissions").size(11.0).color(p.text_secondary));
-                            for (key, dec) in perms {
-                                ui.horizontal(|ui| {
-                                    let status = match dec {
-                                        crate::config::PermissionDecision::Allow => "Allowed",
-                                        crate::config::PermissionDecision::Block => "Blocked",
+                        let origin = format!("https://{host}");
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Permissions").size(11.0).strong().color(p.text_secondary));
+                        ui.add_space(2.0);
+                        for (perm_key, perm_label) in [
+                            ("camera", "Camera"),
+                            ("microphone", "Microphone"),
+                            ("notifications", "Notifications"),
+                            ("clipboard", "Clipboard"),
+                        ] {
+                            let cur = config.get_site_permission(&origin, perm_key);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(perm_label)
+                                        .size(11.5)
+                                        .color(p.text_primary),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let btn_label = match cur {
+                                        Some(crate::config::PermissionDecision::Allow) => "Allow",
+                                        Some(crate::config::PermissionDecision::Block) => "Block",
+                                        None => "Ask",
                                     };
-                                    ui.label(
-                                        RichText::new(format!("{key}: {status}"))
-                                            .size(11.0)
-                                            .color(p.text_primary),
-                                    );
+                                    let btn_col = match cur {
+                                        Some(crate::config::PermissionDecision::Allow) => p.accent,
+                                        Some(crate::config::PermissionDecision::Block) => p.danger,
+                                        None => p.text_secondary,
+                                    };
                                     if ui
                                         .add(
                                             egui::Button::new(
-                                                RichText::new("Revoke").size(10.5).color(p.danger),
+                                                RichText::new(btn_label).size(10.5).color(btn_col),
                                             )
-                                            .fill(p.surface_elevated),
+                                            .fill(p.surface_hover),
                                         )
                                         .clicked()
                                     {
-                                        actions.push(UiAction::RevokeSitePermission {
-                                            origin: origin.clone(),
-                                            key: key.clone(),
-                                        });
+                                        match cur {
+                                            None => actions.push(UiAction::SetSitePermission {
+                                                origin: origin.clone(),
+                                                key: perm_key.to_owned(),
+                                                decision: crate::config::PermissionDecision::Allow,
+                                            }),
+                                            Some(crate::config::PermissionDecision::Allow) => {
+                                                actions.push(UiAction::SetSitePermission {
+                                                    origin: origin.clone(),
+                                                    key: perm_key.to_owned(),
+                                                    decision: crate::config::PermissionDecision::Block,
+                                                })
+                                            }
+                                            Some(crate::config::PermissionDecision::Block) => {
+                                                actions.push(UiAction::RevokeSitePermission {
+                                                    origin: origin.clone(),
+                                                    key: perm_key.to_owned(),
+                                                })
+                                            }
+                                        }
                                     }
                                 });
-                            }
+                            });
                         }
                     }
 
@@ -834,7 +906,7 @@ fn show_site_info_popover(
                     });
                     if !url.is_empty() && parse_internal_url(url).is_none() {
                         ui.add_space(6.0);
-                        if ui.small_button("Reload page").clicked() {
+                        if ui.small_button("Clear cookies & reload").clicked() {
                             actions.push(UiAction::ClearSiteCookiesAndReload(host.clone()));
                             *open = false;
                         }
@@ -881,7 +953,58 @@ pub fn show_bookmarks_bar(
             for bm in pinned {
                 let host = extract_host(&bm.url).unwrap_or_default();
                 let tex = favicons.get_or_fetch(ui.ctx(), &host, None);
-                let title_text = if bm.title.is_empty() { &bm.url } else { &bm.title };
+                let is_icon_only = bm.icon_only || bm.title.trim().is_empty();
+                if is_icon_only {
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(26.0, 24.0), Sense::click());
+                    let hover_t = ui.ctx().animate_bool_with_time(
+                        Id::unique(("bm_bar_hover", &bm.url)),
+                        resp.hovered(),
+                        0.075,
+                    );
+                    if hover_t > 0.01 {
+                        ui.painter().rect_filled(
+                            rect,
+                            CornerRadius::same(6),
+                            lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t),
+                        );
+                    }
+                    let icon_center = pos2(rect.center().x.round(), rect.center().y.round());
+                    if let Some(t) = tex {
+                        ui.painter().image(
+                            t.id(),
+                            Rect::from_center_size(icon_center, Vec2::splat(16.0)),
+                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    } else {
+                        icons::paint_sized(
+                            ui.painter(),
+                            icon_center,
+                            IconKind::Globe,
+                            14.0,
+                            p.text_secondary,
+                        );
+                    }
+                    if resp.secondary_clicked() {
+                        if let Some(pos) = ui.ctx().pointer_latest_pos() {
+                            anim.bookmark_context_menu = Some(BookmarkContextMenu {
+                                url: bm.url.clone(),
+                                screen_pos: pos,
+                            });
+                        }
+                    }
+                    let tip = if bm.title.trim().is_empty() {
+                        bm.url.clone()
+                    } else {
+                        format!("{}\n{}", bm.title, bm.url)
+                    };
+                    if resp.on_hover_text(tip).clicked() {
+                        actions.push(UiAction::NavigateUrl(bm.url.clone()));
+                    }
+                    continue;
+                }
+
+                let title_text = bm.title.as_str();
                 let label_font = FontId::proportional(11.5);
                 let measured = ui
                     .painter()
@@ -890,9 +1013,9 @@ pub fn show_bookmarks_bar(
                     .x;
                 let max_text_w = 132.0;
                 let text_w = measured.min(max_text_w);
-                // 7px left pad + 14px favicon + 6px gap + text_w + 7px right pad
-                let chip_w = (7.0 + 14.0 + 6.0 + text_w + 7.0).min(166.0);
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(chip_w, 22.0), Sense::click());
+                // 6px left pad + 16px favicon + 6px gap + text_w + 7px right pad
+                let chip_w = (6.0 + 16.0 + 6.0 + text_w + 7.0).min(168.0);
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(chip_w, 24.0), Sense::click());
                 let hover_t = ui.ctx().animate_bool_with_time(
                     Id::unique(("bm_bar_hover", &bm.url)),
                     resp.hovered(),
@@ -901,25 +1024,25 @@ pub fn show_bookmarks_bar(
                 if hover_t > 0.01 {
                     ui.painter().rect_filled(
                         rect,
-                        CornerRadius::same(CHROME_RADIUS),
+                        CornerRadius::same(6),
                         lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t),
                     );
                 }
 
                 let cy = rect.center().y.round();
-                let icon_center = pos2((rect.left() + 7.0 + 7.0).round(), cy);
+                let icon_center = pos2((rect.left() + 6.0 + 8.0).round(), cy);
                 if let Some(t) = tex {
                     ui.painter().image(
                         t.id(),
-                        Rect::from_center_size(icon_center, Vec2::splat(14.0)),
+                        Rect::from_center_size(icon_center, Vec2::splat(16.0)),
                         Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                         Color32::WHITE,
                     );
                 } else {
-                    icons::paint_sized(ui.painter(), icon_center, IconKind::Globe, 13.0, p.text_secondary);
+                    icons::paint_sized(ui.painter(), icon_center, IconKind::Globe, 14.0, p.text_secondary);
                 }
 
-                let text_left = rect.left() + 7.0 + 14.0 + 6.0;
+                let text_left = rect.left() + 6.0 + 16.0 + 6.0;
                 let text_col = if resp.hovered() { p.text_primary } else { p.text_secondary };
                 let avail_text_w = (rect.right() - 7.0 - text_left).max(16.0);
                 let display_title = if measured > avail_text_w {

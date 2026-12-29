@@ -145,6 +145,9 @@ struct CefShared {
     pending_external_protocols: Vec<String>,
     pending_webstore_installs: Vec<String>,
     pending_internal_navs: Vec<(TabId, String)>,
+    ext_popup_browser: Option<Browser>,
+    ext_popup_activation: Option<(std::time::Instant, bool)>,
+    ext_popup_bounds: Option<(i32, i32, i32, i32)>,
     sampled_grid: Option<[[u8; 3]; 9]>,
     last_sample_at: Option<std::time::Instant>,
     target_fps: i32,
@@ -1077,8 +1080,9 @@ wrap_life_span_handler! {
             _extra_info: Option<&mut Option<DictionaryValue>>,
             _no_javascript_access: Option<&mut i32>,
         ) -> i32 {
-            // Cancel CEF's native Alloy popup window (prevents blank orphan windows on download/target=_blank)
-            // and route valid URLs to an in-app tab instead.
+            // Route CRX / chrome://extensions / shizu://install-ext links internally.
+            // Allow genuine NEW_POPUP windows (window.open, Google OAuth, YouTube popouts)
+            // to open as standalone Chrome-style popups so window.opener stays intact.
             if let Some(url) = target_url.map(|s| s.to_string()) {
                 let trimmed = url.trim();
                 let lower = trimmed.to_ascii_lowercase();
@@ -1113,6 +1117,15 @@ wrap_life_span_handler! {
                         .push("browser://extensions".to_owned());
                     let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
                     return 1;
+                }
+                if _target_disposition == WindowOpenDisposition::NEW_POPUP
+                    && !trimmed.is_empty()
+                {
+                    if let Some(wi) = _window_info {
+                        wi.windowless_rendering_enabled = 0;
+                        wi.runtime_style = RuntimeStyle::CHROME;
+                    }
+                    return 0;
                 }
                 if !trimmed.is_empty() && trimmed != "about:blank" {
                     self.shared.inner.lock().unwrap().pending_popups.push(url);
@@ -1288,16 +1301,7 @@ wrap_request_handler! {
                     }
                     return 1;
                 }
-                let is_internal_or_web = lower.starts_with("http://")
-                    || lower.starts_with("https://")
-                    || lower.starts_with("browser://")
-                    || lower.starts_with("chrome://")
-                    || lower.starts_with("file://")
-                    || lower.starts_with("data:")
-                    || lower.starts_with("blob:")
-                    || lower.starts_with("about:")
-                    || lower.starts_with("javascript:");
-                if !is_internal_or_web && url.contains(':') {
+                if crate::config::is_external_protocol_url(&url) {
                     self.shared
                         .inner
                         .lock()
@@ -1781,6 +1785,296 @@ wrap_jsdialog_handler! {
             });
             let _ = self.shared.proxy.send_event(AppEvent::CefDirty);
             1
+        }
+    }
+}
+
+wrap_life_span_handler! {
+    struct ExtPopupLifeSpanHandler {
+        shared: SharedState,
+    }
+
+    impl LifeSpanHandler {
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            if let Some(b) = browser {
+                let bounds = {
+                    let mut g = self.shared.inner.lock().unwrap();
+                    g.ext_popup_browser = Some(b.clone());
+                    g.ext_popup_bounds
+                };
+                if std::env::var_os("SHIZU_DEBUG_EXT_POPUP").is_some() {
+                    eprintln!("[shizu] ext_popup on_after_created: id={}", b.identifier());
+                }
+                #[cfg(target_os = "linux")]
+                if let (Some(host), Some((x, y, w, h))) = (b.host(), bounds) {
+                    let xid = host.window_handle() as u64;
+                    apply_x11_popup_hints(xid, x, y, w, h);
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = bounds;
+            }
+        }
+
+        fn on_before_close(&self, browser: Option<&mut Browser>) {
+            if let Some(b) = browser {
+                if std::env::var_os("SHIZU_DEBUG_EXT_POPUP").is_some() {
+                    eprintln!("[shizu] ext_popup on_before_close: id={}", b.identifier());
+                }
+                let mut g = self.shared.inner.lock().unwrap();
+                let is_same = g
+                    .ext_popup_browser
+                    .as_ref()
+                    .is_some_and(|p| p.identifier() == b.identifier());
+                if is_same {
+                    g.ext_popup_browser = None;
+                    g.ext_popup_activation = None;
+                    g.ext_popup_bounds = None;
+                }
+            }
+        }
+    }
+}
+
+/// Applies cross-compositor X11 popup hints (`_NET_WM_WINDOW_TYPE`, `_MOTIF_WM_HINTS`,
+/// `WM_CLASS`, `WM_NAME`, `WM_NORMAL_HINTS`, and `XMoveResizeWindow`) via `libX11.so.6`.
+/// Safely no-ops on pure Wayland or if the display/window handle is unavailable.
+#[cfg(target_os = "linux")]
+fn apply_x11_popup_hints(xid: u64, x: i32, y: i32, w: i32, h: i32) {
+    use std::ffi::{c_char, c_int, c_long, c_uchar, c_uint, c_ulong, c_void};
+
+    if xid == 0 {
+        return;
+    }
+    let display = cef::get_xdisplay() as *mut c_void;
+    if display.is_null() {
+        return;
+    }
+
+    type FnInternAtom = unsafe extern "C" fn(*mut c_void, *const c_char, c_int) -> c_ulong;
+    type FnChangeProperty = unsafe extern "C" fn(
+        *mut c_void,
+        c_ulong,
+        c_ulong,
+        c_ulong,
+        c_int,
+        c_int,
+        *const c_uchar,
+        c_int,
+    ) -> c_int;
+    type FnMoveResizeWindow =
+        unsafe extern "C" fn(*mut c_void, c_ulong, c_int, c_int, c_uint, c_uint) -> c_int;
+    type FnFlush = unsafe extern "C" fn(*mut c_void) -> c_int;
+
+    #[repr(C)]
+    struct MotifWmHints {
+        flags: c_ulong,
+        functions: c_ulong,
+        decorations: c_ulong,
+        input_mode: c_long,
+        status: c_ulong,
+    }
+
+    #[repr(C)]
+    struct XSizeHints {
+        flags: c_long,
+        x: c_int,
+        y: c_int,
+        width: c_int,
+        height: c_int,
+        min_width: c_int,
+        min_height: c_int,
+        max_width: c_int,
+        max_height: c_int,
+        width_inc: c_int,
+        height_inc: c_int,
+        min_aspect: [c_int; 2],
+        max_aspect: [c_int; 2],
+        base_width: c_int,
+        base_height: c_int,
+        win_gravity: c_int,
+    }
+
+    const XA_ATOM: c_ulong = 4;
+    const XA_STRING: c_ulong = 31;
+    const XA_WM_CLASS: c_ulong = 67;
+    const XA_WM_NAME: c_ulong = 39;
+    const XA_WM_NORMAL_HINTS: c_ulong = 40;
+    const XA_WM_SIZE_HINTS: c_ulong = 41;
+    const PROP_MODE_REPLACE: c_int = 0;
+
+    unsafe {
+        let lib = libc::dlopen(c"libX11.so.6".as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
+        if lib.is_null() {
+            return;
+        }
+        let p_intern = libc::dlsym(lib, c"XInternAtom".as_ptr());
+        let p_change = libc::dlsym(lib, c"XChangeProperty".as_ptr());
+        let p_moveresize = libc::dlsym(lib, c"XMoveResizeWindow".as_ptr());
+        let p_flush = libc::dlsym(lib, c"XFlush".as_ptr());
+        if p_intern.is_null() || p_change.is_null() || p_moveresize.is_null() || p_flush.is_null() {
+            libc::dlclose(lib);
+            return;
+        }
+        let x_intern_atom: FnInternAtom = std::mem::transmute(p_intern);
+        let x_change_property: FnChangeProperty = std::mem::transmute(p_change);
+        let x_move_resize: FnMoveResizeWindow = std::mem::transmute(p_moveresize);
+        let x_flush: FnFlush = std::mem::transmute(p_flush);
+        let win = xid as c_ulong;
+
+        // 1. _NET_WM_WINDOW_TYPE = _NET_WM_WINDOW_TYPE_DIALOG (floating popup across WMs)
+        let wt_atom = x_intern_atom(display, c"_NET_WM_WINDOW_TYPE".as_ptr(), 0);
+        let dlg_atom = x_intern_atom(display, c"_NET_WM_WINDOW_TYPE_DIALOG".as_ptr(), 0);
+        if wt_atom != 0 && dlg_atom != 0 {
+            x_change_property(
+                display,
+                win,
+                wt_atom,
+                XA_ATOM,
+                32,
+                PROP_MODE_REPLACE,
+                (&dlg_atom as *const c_ulong).cast(),
+                1,
+            );
+        }
+
+        // 2. _MOTIF_WM_HINTS: flags=MWM_HINTS_DECORATIONS (2), decorations=0 (frameless)
+        let motif_atom = x_intern_atom(display, c"_MOTIF_WM_HINTS".as_ptr(), 0);
+        if motif_atom != 0 {
+            let hints = MotifWmHints {
+                flags: 2,
+                functions: 0,
+                decorations: 0,
+                input_mode: 0,
+                status: 0,
+            };
+            x_change_property(
+                display,
+                win,
+                motif_atom,
+                motif_atom,
+                32,
+                PROP_MODE_REPLACE,
+                (&hints as *const MotifWmHints).cast(),
+                5,
+            );
+        }
+
+        // 3. WM_CLASS & WM_NAME for clean compositor identification
+        let wm_class = b"shizu-ext-popup\0Shizu Extension Popup\0";
+        x_change_property(
+            display,
+            win,
+            XA_WM_CLASS,
+            XA_STRING,
+            8,
+            PROP_MODE_REPLACE,
+            wm_class.as_ptr(),
+            wm_class.len() as c_int,
+        );
+        let wm_name = b"Shizu Extension Popup";
+        x_change_property(
+            display,
+            win,
+            XA_WM_NAME,
+            XA_STRING,
+            8,
+            PROP_MODE_REPLACE,
+            wm_name.as_ptr(),
+            wm_name.len() as c_int,
+        );
+
+        // 4. WM_NORMAL_HINTS (PPosition | PSize | PMinSize | PMaxSize) + XMoveResizeWindow
+        let size_hints = XSizeHints {
+            flags: (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5),
+            x,
+            y,
+            width: w,
+            height: h,
+            min_width: w,
+            min_height: h,
+            max_width: w,
+            max_height: h,
+            width_inc: 0,
+            height_inc: 0,
+            min_aspect: [0, 0],
+            max_aspect: [0, 0],
+            base_width: w,
+            base_height: h,
+            win_gravity: 0,
+        };
+        x_change_property(
+            display,
+            win,
+            XA_WM_NORMAL_HINTS,
+            XA_WM_SIZE_HINTS,
+            32,
+            PROP_MODE_REPLACE,
+            (&size_hints as *const XSizeHints).cast(),
+            18,
+        );
+        x_move_resize(display, win, x, y, w.max(1) as c_uint, h.max(1) as c_uint);
+        x_flush(display);
+        libc::dlclose(lib);
+    }
+}
+
+wrap_focus_handler! {
+    struct ExtPopupFocusHandler {
+        shared: SharedState,
+    }
+
+    impl FocusHandler {
+        fn on_got_focus(&self, _browser: Option<&mut Browser>) {
+            let mut g = self.shared.inner.lock().unwrap();
+            if let Some((_, ref mut was_ever_active)) = g.ext_popup_activation {
+                *was_ever_active = true;
+            }
+        }
+    }
+}
+
+wrap_keyboard_handler! {
+    struct ExtPopupKeyboardHandler;
+
+    impl KeyboardHandler {
+        fn on_pre_key_event(
+            &self,
+            browser: Option<&mut Browser>,
+            event: Option<&KeyEvent>,
+            _os_event: Option<&mut cef_dll_sys::XEvent>,
+            _is_keyboard_shortcut: Option<&mut i32>,
+        ) -> i32 {
+            if let (Some(b), Some(ev)) = (browser, event) {
+                if ev.type_ == KeyEventType::RAWKEYDOWN && ev.windows_key_code == 0x1B {
+                    if let Some(host) = b.host() {
+                        host.close_browser(0);
+                    }
+                    return 1;
+                }
+            }
+            0
+        }
+    }
+}
+
+wrap_client! {
+    struct ExtPopupClient {
+        life_span: LifeSpanHandler,
+        keyboard: KeyboardHandler,
+        focus: FocusHandler,
+    }
+
+    impl Client {
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+            Some(self.life_span.clone())
+        }
+
+        fn keyboard_handler(&self) -> Option<KeyboardHandler> {
+            Some(self.keyboard.clone())
+        }
+
+        fn focus_handler(&self) -> Option<FocusHandler> {
+            Some(self.focus.clone())
         }
     }
 }
@@ -2304,6 +2598,95 @@ impl CefHost {
             let code = CefString::from("if(document.exitPointerLock)document.exitPointerLock();");
             let url = CefString::from("browser://pointer-lock-exit");
             frame.execute_java_script(Some(&code), Some(&url), 1);
+        }
+    }
+
+    pub fn print(&self, tab_id: TabId) {
+        if let Some(frame) = self.browser_for(tab_id).and_then(|b| b.main_frame()) {
+            let code = CefString::from("window.print();");
+            let url = CefString::from("browser://print");
+            frame.execute_java_script(Some(&code), Some(&url), 1);
+        }
+    }
+
+    /// Opens a standalone windowed Chrome-style CEF browser for an extension popup
+    /// (`chrome-extension://<id>/<default_popup>`) using `browser_host_create_browser`.
+    /// Completely separate from `tabs` so closing it never shuts down Shizu.
+    pub fn open_extension_popup(&self, url: &str, x: i32, y: i32, width: i32, height: i32) -> bool {
+        // Close any previously open extension popup first.
+        {
+            let mut g = self.shared.inner.lock().unwrap();
+            g.ext_popup_activation = None;
+            if let Some(prev) = g.ext_popup_browser.take() {
+                if let Some(host) = prev.host() {
+                    host.close_browser(1);
+                }
+            }
+        }
+        let w = width.max(240);
+        let h = height.max(200);
+        let mut client = ExtPopupClient::new(
+            ExtPopupLifeSpanHandler::new(self.shared.clone()),
+            ExtPopupKeyboardHandler::new(),
+            ExtPopupFocusHandler::new(self.shared.clone()),
+        );
+        let window_info = WindowInfo {
+            windowless_rendering_enabled: 0,
+            // Windowed Alloy hides the Chrome tab strip and address bar while keeping
+            // chrome-extension:// popups (e.g. Proton Pass) interactive in a native window.
+            runtime_style: RuntimeStyle::ALLOY,
+            bounds: cef::Rect {
+                x,
+                y,
+                width: w,
+                height: h,
+            },
+            window_name: CefString::from("Shizu Extension Popup"),
+            ..Default::default()
+        };
+        let browser_settings = BrowserSettings::default();
+        let url_str = CefString::from(url);
+        let created = browser_host_create_browser(
+            Some(&window_info),
+            Some(&mut client),
+            Some(&url_str),
+            Some(&browser_settings),
+            None,
+            None,
+        );
+        if std::env::var_os("SHIZU_DEBUG_EXT_POPUP").is_some() {
+            eprintln!("[shizu] open_extension_popup: url={url} bounds=({x},{y},{w},{h}) created={created}");
+        }
+        if created == 0 {
+            return false;
+        }
+        let mut g = self.shared.inner.lock().unwrap();
+        g.ext_popup_activation = Some((std::time::Instant::now(), false));
+        g.ext_popup_bounds = Some((x, y, w, h));
+        true
+    }
+
+    /// Closes the extension popup if the user clicks back into Shizu after the popup
+    /// has been active once and the 300ms creation grace period has elapsed.
+    pub fn close_extension_popup_if_unfocused(&self) {
+        let to_close = {
+            let mut g = self.shared.inner.lock().unwrap();
+            let should_close = g
+                .ext_popup_activation
+                .is_some_and(|(created_at, was_active)| {
+                    was_active && created_at.elapsed() >= std::time::Duration::from_millis(300)
+                });
+            if should_close {
+                g.ext_popup_activation = None;
+                g.ext_popup_browser.take()
+            } else {
+                None
+            }
+        };
+        if let Some(b) = to_close {
+            if let Some(host) = b.host() {
+                host.close_browser(0);
+            }
         }
     }
 

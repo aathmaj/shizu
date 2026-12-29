@@ -31,7 +31,7 @@ pub const NAV_ROW_HEIGHT: f32 = 28.0;
 pub const TAB_STRIP_HEIGHT: f32 = 36.0;
 pub const NAV_TOOLBAR_HEIGHT: f32 = 42.0;
 pub const URL_PILL_HEIGHT: f32 = 30.0;
-pub const BOOKMARKS_BAR_HEIGHT: f32 = 28.0;
+pub const BOOKMARKS_BAR_HEIGHT: f32 = 30.0;
 #[allow(dead_code)]
 pub const ICON_BUTTON_SIZE: f32 = 26.0;
 pub const ESSENTIAL_HEIGHT: f32 = 42.0;

@@ -94,6 +94,13 @@ struct CliLaunchOptions {
     query: Option<String>,
     positional_url: Option<String>,
     open_palette: bool,
+    compact_mode: bool,
+    bookmarks_bar: Option<bool>,
+    open_extensions: bool,
+    open_downloads: bool,
+    open_site_info: bool,
+    zoom_percent: Option<i32>,
+    settings_section: Option<String>,
 }
 
 fn parse_cli_options() -> CliLaunchOptions {
@@ -126,6 +133,22 @@ fn parse_cli_options() -> CliLaunchOptions {
             }
             "--open-menu" => opts.open_menu = true,
             "--open-palette" => opts.open_palette = true,
+            "--open-extensions" => opts.open_extensions = true,
+            "--open-downloads" => opts.open_downloads = true,
+            "--open-site-info" => opts.open_site_info = true,
+            "--compact" => opts.compact_mode = true,
+            "--bookmarks-bar" => opts.bookmarks_bar = Some(true),
+            "--no-bookmarks-bar" => opts.bookmarks_bar = Some(false),
+            "--zoom" => {
+                if let Some(pct) = args.next().and_then(|v| v.parse::<i32>().ok()) {
+                    opts.zoom_percent = Some(pct.clamp(25, 300));
+                }
+            }
+            "--settings-section" => {
+                if let Some(s) = args.next() {
+                    opts.settings_section = Some(s);
+                }
+            }
             "--open-url" => {
                 if let Some(u) = args.next() {
                     opts.open_url = Some(u);
@@ -211,12 +234,27 @@ struct BrowserApp {
 }
 
 /// Decouples CEF `was_resized()` from per-frame sidebar/window animations.
-/// Fires exactly once when animations stop and `desired` has been stable for `debounce`.
-#[derive(Default, Debug)]
+/// Fires exactly once when animations stop and `desired` has been stable for `debounce`,
+/// then runs a short cubic-out fade veil (`fade_duration`) before settling to idle.
+#[derive(Debug)]
 pub(crate) struct DeferredCefResize {
     pending: Option<(u32, u32, f32)>,
     applied: Option<(u32, u32, f32)>,
     last_change_at: Option<Instant>,
+    fade_started_at: Option<Instant>,
+    fade_duration: Duration,
+}
+
+impl Default for DeferredCefResize {
+    fn default() -> Self {
+        Self {
+            pending: None,
+            applied: None,
+            last_change_at: None,
+            fade_started_at: None,
+            fade_duration: Duration::from_millis(95),
+        }
+    }
 }
 
 impl DeferredCefResize {
@@ -242,9 +280,13 @@ impl DeferredCefResize {
         }
         let changed_at = self.last_change_at?;
         if now.duration_since(changed_at) >= debounce {
+            let had_prev = self.applied.is_some();
             self.applied = Some(desired);
             self.pending = None;
             self.last_change_at = None;
+            if had_prev {
+                self.fade_started_at = Some(now);
+            }
             return Some(desired);
         }
         None
@@ -253,6 +295,22 @@ impl DeferredCefResize {
     #[allow(dead_code)]
     pub fn has_pending(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// Returns the end-of-resize crossfade veil alpha (`0.0..=1.0`), settling to `0.0`.
+    #[allow(dead_code)]
+    pub fn fade_alpha(&mut self, now: Instant) -> f32 {
+        let Some(started) = self.fade_started_at else {
+            return 0.0;
+        };
+        let dur = self.fade_duration.as_secs_f32().max(0.001);
+        let t = (now.duration_since(started).as_secs_f32() / dur).clamp(0.0, 1.0);
+        if t >= 1.0 {
+            self.fade_started_at = None;
+            return 0.0;
+        }
+        // Fast cubic-out fade from 1.0 -> 0.0
+        (1.0 - t).powi(3)
     }
 }
 
@@ -275,10 +333,24 @@ impl BrowserApp {
         apply_fx_theme_to_ctx(&egui_ctx, &config.custom_theme_path);
         if let Some(layout) = cli.tab_layout {
             config.tab_layout = layout;
-            if layout == TabLayout::HorizontalTopBar {
+            if layout == TabLayout::HorizontalTopBar && cli.bookmarks_bar.is_none() {
                 config.show_bookmarks_bar = true;
                 config.bookmarks_bar_mode = config::BookmarksBarMode::Always;
             }
+        }
+        if cli.compact_mode {
+            config.compact_mode = true;
+        }
+        if let Some(show_bm) = cli.bookmarks_bar {
+            config.show_bookmarks_bar = show_bm;
+            config.bookmarks_bar_mode = if show_bm {
+                config::BookmarksBarMode::Always
+            } else {
+                config::BookmarksBarMode::Never
+            };
+        }
+        if let Some(pct) = cli.zoom_percent {
+            config.default_zoom_percent = pct;
         }
         let mut state = match config.startup_behavior {
             StartupBehavior::NewTab => clean_initial_state(),
@@ -361,6 +433,34 @@ impl BrowserApp {
         let url_draft = cli.query.unwrap_or_else(|| active_tab_url(&state));
         let bookmarks = load_bookmarks();
         let zoom_percent = config.default_zoom_percent;
+        let mut anim = SidebarAnimState::default();
+        if cli.open_extensions {
+            anim.extensions_popover_open = true;
+        }
+        if cli.open_downloads {
+            anim.downloads_popover_open = true;
+        }
+        if cli.open_site_info {
+            anim.site_info_open = true;
+        }
+        let mut page_state = InternalPageState::default();
+        if let Some(sec) = cli.settings_section.as_deref() {
+            page_state.settings_category = match sec.to_ascii_lowercase().as_str() {
+                "appearance" => ui::settings_page::SettingsCategory::Appearance,
+                "profiles" => ui::settings_page::SettingsCategory::Profiles,
+                "shields" => ui::settings_page::SettingsCategory::Shields,
+                "privacy" => ui::settings_page::SettingsCategory::Privacy,
+                "search" | "search-engine" => ui::settings_page::SettingsCategory::SearchEngine,
+                "extensions" => ui::settings_page::SettingsCategory::Extensions,
+                "downloads" => ui::settings_page::SettingsCategory::Downloads,
+                "languages" => ui::settings_page::SettingsCategory::Languages,
+                "performance" => ui::settings_page::SettingsCategory::Performance,
+                "system" => ui::settings_page::SettingsCategory::System,
+                "updates" => ui::settings_page::SettingsCategory::Updates,
+                "about" => ui::settings_page::SettingsCategory::About,
+                _ => ui::settings_page::SettingsCategory::GetStarted,
+            };
+        }
 
         Self {
             egui_ctx,
@@ -379,7 +479,7 @@ impl BrowserApp {
             omnibox: OmniboxState::default(),
             menu_open: cli.open_menu,
             zoom_percent,
-            anim: SidebarAnimState::default(),
+            anim,
             updater,
             adaptive_current: [[28.0, 30.0, 36.0]; 9],
             adaptive_target: None,
@@ -389,7 +489,7 @@ impl BrowserApp {
             history: load_history(),
             downloads: load_downloads(),
             recently_closed: Vec::new(),
-            page_state: InternalPageState::default(),
+            page_state,
             invaders: InvadersGame::default(),
             audio: RetroAudio::default(),
             find_bar: FindBarState::default(),
@@ -838,7 +938,9 @@ impl BrowserApp {
                 }
             }
             for ext_url in cef.take_external_protocols() {
-                if self.external_protocol_url.is_none() {
+                if crate::config::is_external_protocol_url(&ext_url)
+                    && self.external_protocol_url.is_none()
+                {
                     self.external_protocol_url = Some(ext_url);
                 }
             }
@@ -1176,26 +1278,7 @@ impl BrowserApp {
                 }
                 UiAction::NewTab => {
                     let ws = self.state.active_workspace_id();
-                    // Reuse an already-open blank New Tab instead of stacking duplicates.
-                    let active_is_blank = self
-                        .state
-                        .active_tab_id()
-                        .and_then(|id| self.state.tab(id))
-                        .is_some_and(|t| t.url.is_empty());
-                    if !active_is_blank {
-                        let existing_blank = self
-                            .state
-                            .active_workspace()
-                            .tab_ids
-                            .iter()
-                            .copied()
-                            .find(|id| self.state.tab(*id).is_some_and(|t| t.url.is_empty()));
-                        if let Some(blank_id) = existing_blank {
-                            self.state.activate_tab(blank_id);
-                        } else {
-                            self.state.open_tab(ws, "New Tab", "", true);
-                        }
-                    }
+                    self.state.open_tab(ws, "New Tab", "", true);
                     self.sync_url_draft();
                     self.activate_cef_for_current_tab();
                     self.focus_url_bar();
@@ -1359,6 +1442,31 @@ impl BrowserApp {
                     }
                     save_settings(&self.config);
                 }
+                UiAction::TriggerExtensionAction(path) => {
+                    let info = crate::config::read_extension_manifest(&path);
+                    if let Some(opt_url) = info.options_url() {
+                        self.apply_actions(vec![UiAction::OpenNewTabWithUrl(opt_url)]);
+                    } else {
+                        self.open_or_focus_internal("browser://extensions", "Extensions");
+                    }
+                }
+                UiAction::OpenExtensionPopup {
+                    popup_url,
+                    anchor_pos,
+                } => {
+                    #[cfg(feature = "cef")]
+                    if let Some(cef) = &self.cef_host {
+                        cef.open_extension_popup(
+                            &popup_url,
+                            anchor_pos.0,
+                            anchor_pos.1,
+                            360,
+                            520,
+                        );
+                    }
+                    #[cfg(not(feature = "cef"))]
+                    let _ = (popup_url, anchor_pos);
+                }
                 UiAction::SetMemorySaverMode(mode) => {
                     self.config.memory_saver_mode = mode;
                     self.config.auto_discard_minutes = mode.discard_minutes();
@@ -1400,10 +1508,12 @@ impl BrowserApp {
                             if self.bookmarks.iter().any(|b| b.url == url) {
                                 self.bookmarks.retain(|b| b.url != url);
                             } else {
+                                let clean_title = crate::storage::sanitize_bookmark_title(&tab.title);
                                 self.bookmarks.push(Bookmark {
-                                    title: tab.title.clone(),
+                                    title: clean_title,
                                     url,
                                     pinned_to_bar: true,
+                                    icon_only: false,
                                 });
                             }
                             save_bookmarks(&self.bookmarks);
@@ -1413,6 +1523,12 @@ impl BrowserApp {
                 UiAction::ToggleBookmarkPinned(url) => {
                     if let Some(b) = self.bookmarks.iter_mut().find(|b| b.url == url) {
                         b.pinned_to_bar = !b.pinned_to_bar;
+                        save_bookmarks(&self.bookmarks);
+                    }
+                }
+                UiAction::ToggleBookmarkIconOnly(url) => {
+                    if let Some(b) = self.bookmarks.iter_mut().find(|b| b.url == url) {
+                        b.icon_only = !b.icon_only;
                         save_bookmarks(&self.bookmarks);
                     }
                 }
@@ -1694,10 +1810,12 @@ impl BrowserApp {
                 }
                 UiAction::AddBookmark { title, url } => {
                     if !self.bookmarks.iter().any(|b| b.url == url) {
+                        let clean_title = crate::storage::sanitize_bookmark_title(&title);
                         self.bookmarks.push(Bookmark {
-                            title,
+                            title: clean_title,
                             url,
                             pinned_to_bar: true,
+                            icon_only: false,
                         });
                         save_bookmarks(&self.bookmarks);
                     }
@@ -1802,10 +1920,12 @@ impl BrowserApp {
                 UiAction::ContextBookmarkPage => {
                     if let Some(tab) = self.state.active_tab_id().and_then(|id| self.state.tab(id)) {
                         if !tab.url.is_empty() && !self.bookmarks.iter().any(|b| b.url == tab.url) {
+                            let clean_title = crate::storage::sanitize_bookmark_title(&tab.title);
                             self.bookmarks.push(Bookmark {
-                                title: tab.title.clone(),
+                                title: clean_title,
                                 url: tab.url.clone(),
                                 pinned_to_bar: true,
+                                icon_only: false,
                             });
                             save_bookmarks(&self.bookmarks);
                         }
@@ -2008,6 +2128,44 @@ impl BrowserApp {
                 UiAction::RevokeSitePermission { origin, key } => {
                     self.config.revoke_site_permission(&origin, &key);
                     save_settings(&self.config);
+                }
+                UiAction::SetSitePermission {
+                    origin,
+                    key,
+                    decision,
+                } => {
+                    self.config.set_site_permission(&origin, &key, decision);
+                    save_settings(&self.config);
+                }
+                UiAction::CloseTabsToRight(tab_id) => {
+                    let ws_ids = self.state.active_workspace().tab_ids.clone();
+                    if let Some(idx) = ws_ids.iter().position(|id| *id == tab_id) {
+                        let to_close: Vec<TabId> = ws_ids.into_iter().skip(idx + 1).collect();
+                        for cid in to_close {
+                            self.state.close_tab(cid);
+                        }
+                        self.sync_url_draft();
+                        self.activate_cef_for_current_tab();
+                        changed = true;
+                    }
+                }
+                UiAction::CloseOtherTabs(tab_id) => {
+                    let ws_ids = self.state.active_workspace().tab_ids.clone();
+                    for cid in ws_ids {
+                        if cid != tab_id {
+                            self.state.close_tab(cid);
+                        }
+                    }
+                    self.state.activate_tab(tab_id);
+                    self.sync_url_draft();
+                    self.activate_cef_for_current_tab();
+                    changed = true;
+                }
+                UiAction::SavePage => {
+                    #[cfg(feature = "cef")]
+                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                        cef.start_download(tab_id, &self.state.tab(tab_id).map(|t| t.url.clone()).unwrap_or_default());
+                    }
                 }
                 UiAction::ClearAllSitePermissions => {
                     self.config.site_permissions.clear();
@@ -2398,6 +2556,29 @@ impl BrowserApp {
                     self.open_or_focus_internal("browser://downloads", "Downloads");
                     return true;
                 }
+                Key::Character(c) if c.eq_ignore_ascii_case("p") => {
+                    #[cfg(feature = "cef")]
+                    if let (Some(cef), Some(tab_id)) = (&self.cef_host, self.state.active_tab_id()) {
+                        cef.print(tab_id);
+                    }
+                    return true;
+                }
+                Key::Character(c) if shift && c.eq_ignore_ascii_case("c") => {
+                    if let Some(tab) = self.state.active_tab_id().and_then(|id| self.state.tab(id)) {
+                        if !tab.url.is_empty() {
+                            self.egui_ctx.copy_text(tab.url.clone());
+                            return true;
+                        }
+                    }
+                }
+                Key::Character(c) if c.eq_ignore_ascii_case("s") && !shift => {
+                    self.apply_actions(vec![UiAction::SavePage]);
+                    return true;
+                }
+                Key::Named(NamedKey::Delete) if shift => {
+                    self.open_or_focus_internal("browser://settings", "Settings");
+                    return true;
+                }
                 Key::Character(c) if shift && c.eq_ignore_ascii_case("o") => {
                     self.open_or_focus_internal("browser://bookmarks", "Bookmarks");
                     return true;
@@ -2511,6 +2692,10 @@ impl BrowserApp {
         } = event
         {
             self.left_button_down = true;
+            #[cfg(feature = "cef")]
+            if let Some(cef) = &self.cef_host {
+                cef.close_extension_popup_if_unfocused();
+            }
             if in_viewport {
                 if self.context_menu.is_some() {
                     self.context_menu = None;
@@ -3007,6 +3192,10 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                     let h = (bottom_px - top_px).max(1.0) as u32;
                     let now = Instant::now();
                     let sidebar_anim = self.anim.prune_and_is_active(now);
+                    let pin_active = sidebar_anim || self.cef_resize.has_pending();
+                    self.egui_ctx.data_mut(|d| {
+                        d.insert_temp(Id::unique("viewport_resize_pin"), pin_active);
+                    });
                     if let Some((rw, rh, rscale)) = self.cef_resize.poll(
                         (w, h, scale),
                         sidebar_anim,
@@ -3014,9 +3203,16 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
                         Duration::from_millis(90),
                     ) {
                         cef.resize(rw, rh, rscale);
-                    } else if self.cef_resize.has_pending() {
+                    }
+                    let fade_alpha = self.cef_resize.fade_alpha(now);
+                    self.egui_ctx.data_mut(|d| {
+                        d.insert_temp(Id::unique("viewport_resize_fade"), fade_alpha);
+                    });
+                    if self.cef_resize.has_pending() {
                         self.egui_ctx
                             .request_repaint_after(Duration::from_millis(30));
+                    } else if fade_alpha > 0.005 {
+                        self.egui_ctx.request_repaint();
                     }
                 }
 
@@ -3134,7 +3330,30 @@ impl ApplicationHandler<AppEvent> for BrowserApp {
     }
 }
 
+/// Parses omnibox quick-search bang prefixes (`@g`, `@yt`, `@gh`, `@ddg`).
+/// Returns `Some((engine_label, target_url))` when a bang matches.
+#[must_use]
+pub(crate) fn parse_search_bang(raw: &str) -> Option<(&'static str, String)> {
+    let trimmed = raw.trim();
+    let (prefix, rest) = trimmed.split_once(char::is_whitespace)?;
+    let query = rest.trim();
+    if query.is_empty() {
+        return None;
+    }
+    let encoded = percent_encode_query(query);
+    match prefix.to_ascii_lowercase().as_str() {
+        "@g" => Some(("Google", format!("https://www.google.com/search?q={encoded}"))),
+        "@yt" => Some(("YouTube", format!("https://www.youtube.com/results?search_query={encoded}"))),
+        "@gh" => Some(("GitHub", format!("https://github.com/search?q={encoded}"))),
+        "@ddg" => Some(("DDG", format!("https://duckduckgo.com/?q={encoded}"))),
+        _ => None,
+    }
+}
+
 fn normalize_or_search_url(raw: &str, engine: SearchEngine) -> String {
+    if let Some((_, url)) = parse_search_bang(raw) {
+        return url;
+    }
     if raw.contains("://") {
         return raw.to_owned();
     }

@@ -13,10 +13,30 @@ pub struct Bookmark {
     pub url: String,
     #[serde(default = "default_pinned_to_bar")]
     pub pinned_to_bar: bool,
+    #[serde(default)]
+    pub icon_only: bool,
 }
 
 const fn default_pinned_to_bar() -> bool {
     true
+}
+
+/// Strips leading unread notification counters like `(2) Instagram` -> `Instagram`.
+#[must_use]
+pub fn sanitize_bookmark_title(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(after_open) = trimmed.strip_prefix('(') {
+        if let Some(close_idx) = after_open.find(')') {
+            let inside = &after_open[..close_idx];
+            if !inside.is_empty() && inside.bytes().all(|b| b.is_ascii_digit()) {
+                let rest = after_open[close_idx + 1..].trim_start();
+                if !rest.is_empty() {
+                    return rest.to_owned();
+                }
+            }
+        }
+    }
+    trimmed.to_owned()
 }
 
 /// A browsing history entry persisted to `history.json`.
